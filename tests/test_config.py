@@ -239,7 +239,7 @@ def test_validate_manifest_structure():
 
 
 def test_validate_manifest_subticket_suffix():
-    m = {"tickets": [_ticket("T7a", deps=["T7"])]}
+    m = {"tickets": [_ticket("T7a")]}
     assert config.validate_manifest(m)  # default: suffix rejected
     assert config.validate_manifest(m, allow_subticket_suffix=True) == []
     m2 = {"tickets": [_ticket("T7ab")]}

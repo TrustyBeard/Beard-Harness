@@ -21,8 +21,8 @@ import harness
 ATTEMPT_KEYS = {"temp", "try", "passed", "passed_count", "failed_count",
                 "skipped_count", "error_count", "fingerprint", "output", "files"}
 
-GOOD_REPLY = '<file path="mod.py">\nVALUE: int = 1\n'
-BROKEN_REPLY = '<file path="mod.py">\ndef broken(:\n'
+GOOD_REPLY = '<file path="mod.py">\nVALUE: int = 1\n</file>\n'
+BROKEN_REPLY = '<file path="mod.py">\ndef broken(:\n</file>\n'
 
 
 def _cfg(**over):
@@ -104,6 +104,10 @@ class FakeRunCmd:
         self.staged = False
 
     def _next(self, script, default):
+        if script is None:
+            return default
+        if isinstance(script, tuple):
+            return script
         if isinstance(script, list) and script:
             return script.pop(0) if len(script) > 1 else script[0]
         return default
@@ -167,13 +171,15 @@ def _seams(monkeypatch):
     monkeypatch.setattr(harness, "stop_active_server",
                         lambda cfg: log["events"].append(("stop",)))
 
+    RealDateTime = dt.datetime  # capture the real class BEFORE patching
+
     class Clock:
         hour = 0
         minute = 0
 
         @staticmethod
         def now():
-            return dt.datetime(2000, 1, 1, Clock.hour, Clock.minute)
+            return RealDateTime(2000, 1, 1, Clock.hour, Clock.minute)
 
     monkeypatch.setattr(harness.datetime, "datetime", Clock)
     log["clock"] = Clock
@@ -345,10 +351,10 @@ def test_past_cutoff_with_clock(_seams):
     assert harness.parse_cutoff("14:30") == (14, 30)
     assert harness.parse_cutoff("00:05") == (0, 5)
     _seams["clock"].hour, _seams["clock"].minute = 14, 30
-    assert harness.past_cutoff(_cfg(cutoff="14:30")) is True
-    assert harness.past_cutoff(_cfg(cutoff="14:31")) is False
+    assert harness.past_cutoff(_cfg(schedule={"cutoff": "14:30"})) is True
+    assert harness.past_cutoff(_cfg(schedule={"cutoff": "14:31"})) is False
     _seams["clock"].hour, _seams["clock"].minute = 9, 0
-    assert harness.past_cutoff(_cfg(cutoff="14:30")) is False
+    assert harness.past_cutoff(_cfg(schedule={"cutoff": "14:30"})) is False
 
 
 def test_setup_worktree_naming(tmp_path, _seams, monkeypatch):
@@ -453,7 +459,7 @@ def test_synthesize_merges_complementary_drafts(tmp_path, _seams, monkeypatch):
     wt = _wt(tmp_path)
     t = _ticket()
     attempts = _snapshots(wt)
-    merged = '<file path="mod.py">\nVALUE: int = 1\nVALUE2: int = 2\n'
+    merged = '<file path="mod.py">\nVALUE: int = 1\nVALUE2: int = 2\n</file>\n'
     chat = FakeChat(router=lambda messages, n: merged if "merge" in last_user(messages).lower() else None)
     fake = FakeRunCmd(t["verify_cmd"])
     monkeypatch.setattr(harness, "chat_completion", chat)
@@ -469,7 +475,7 @@ def test_synthesize_falls_back_when_merge_unparseable(tmp_path, _seams, monkeypa
     wt = _wt(tmp_path)
     t = _ticket()
     attempts = _snapshots(wt)
-    chat = FakeChat(replies=['<file path="mod.py">\ndef broken(:\n'])
+    chat = FakeChat(replies=['<file path="mod.py">\ndef broken(:\n</file>\n'])
     fake = FakeRunCmd(t["verify_cmd"])
     monkeypatch.setattr(harness, "chat_completion", chat)
     monkeypatch.setattr(harness, "run_cmd", fake)
@@ -510,7 +516,7 @@ def test_escalation_reflect_synthesis_flow(tmp_path, _seams, monkeypatch, capsys
     fails_a = (1, "1 passed, 1 failed in 0.4s\nFAILED tests/test_t9.py::test_a - boom\n")
     fails_b = (1, "2 passed, 1 failed in 0.4s\nFAILED tests/test_t9.py::test_b - other\n")
     fake = FakeRunCmd(vcmd, verify=[fails_a, fails_b])
-    merged = '<file path="mod.py">\nVALUE: int = 1\nVALUE2: int = 2\n'
+    merged = '<file path="mod.py">\nVALUE: int = 1\nVALUE2: int = 2\n</file>\n'
 
     def router(messages, n):
         last = last_user(messages)

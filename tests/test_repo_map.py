@@ -135,8 +135,9 @@ def test_map_max_chars_clipping(tmp_path):
 
 
 def test_map_max_chars_large_unchanged(tmp_path):
-    full = repo_map.build_repo_map(_tree(tmp_path))
-    m = repo_map.build_repo_map(_tree(tmp_path), max_chars=10_000_000)
+    root = _tree(tmp_path)
+    full = repo_map.build_repo_map(root)
+    m = repo_map.build_repo_map(root, max_chars=10_000_000)
     assert m == full
     assert "[middle truncated]" not in m
 
