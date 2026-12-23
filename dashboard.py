@@ -688,7 +688,7 @@ def spawn_queue_runner():
 # ---------------------------------------------------------------------------
 
 def index_html():
-    return """<!DOCTYPE html>
+    return r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
