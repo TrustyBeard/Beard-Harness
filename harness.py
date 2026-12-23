@@ -337,6 +337,7 @@ def summarize_temp_failures(cfg, temp, failure_logs):
         "(architectural alternatives, not per-test micromanagement) for the next round:\n\n"
         + combined
     )
+    ensure_server(cfg, "planner_and_triage")
     url, model = config.resolve_endpoint(cfg, "planner_and_triage")
     role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
     try:
@@ -399,6 +400,7 @@ def synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts):
         f"=== Complementary draft (temp={comp['temp']}, try={comp['try']}, passed={comp['passed_count']}) ===\n"
         f"{_draft_text(comp)}"
     )
+    ensure_server(cfg, "planner_and_triage")
     url, model = config.resolve_endpoint(cfg, "planner_and_triage")
     role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
     try:
@@ -513,9 +515,15 @@ def execute_ticket(cfg, wt_dir, ticket):
             # §3.5.2 syntax pre-gate: broken source never reaches pytest (<1ms).
             broken = []
             for rel in written:
-                ok, serr = boa.syntax_gate((wt_dir / rel).read_text(encoding="utf-8"))
-                if not ok:
-                    broken.append(f"{rel}: {serr}")
+                if rel.endswith(".py"):
+                    ok, serr = boa.syntax_gate((wt_dir / rel).read_text(encoding="utf-8"))
+                    if not ok:
+                        broken.append(f"{rel}: {serr}")
+                elif rel.endswith(".json"):
+                    try:
+                        json.loads((wt_dir / rel).read_text(encoding="utf-8"))
+                    except Exception as jexc:
+                        broken.append(f"{rel}: JSON error: {jexc}")
             if broken:
                 err = "SyntaxError: " + "; ".join(broken)
                 attempts.append({"temp": temp, "try": try_no, "passed": False,
@@ -610,6 +618,7 @@ def execute_ticket(cfg, wt_dir, ticket):
             rolling_summary = (rolling_summary + f"\n### Failures at temp={temp}\n" + summary).strip()[-3500:]
             if best is not None and best["passed_count"] > 0:
                 synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts)
+            ensure_server(cfg, "implementer")
 
     # Final failure: reflect + synthesize when partial progress exists (§3.2.3-4).
     if best is not None and best["passed_count"] > 0:
@@ -646,6 +655,7 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
     blocked = [t for t in tickets if t.get("status") == "blocked"]
     if not blocked:
         return False
+    ensure_server(cfg, "planner_and_triage")
     ensure_server(cfg, "planner_and_triage")
     url, model = config.resolve_endpoint(cfg, "planner_and_triage")
     role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
