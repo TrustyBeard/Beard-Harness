@@ -1,0 +1,27 @@
+{
+  "projects": [
+    {
+      "name": "smoke",
+      "path": "~/projects/beard-harness/examples",
+      "tasks": "smoke_test_tasks.json",
+      "priority": 1,
+      "allow_expansion": false,
+      "config_overrides": {
+        "escalation": {
+          "tries_per_temp": 1
+        },
+        "expansion": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "name": "beard-harness",
+      "path": "~/projects/beard-harness",
+      "tasks": "tasks.json",
+      "priority": 2,
+      "allow_expansion": true,
+      "config_overrides": {}
+    }
+  ]
+}

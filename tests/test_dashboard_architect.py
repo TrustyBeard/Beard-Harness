@@ -116,6 +116,7 @@ def test_compile_ok(monkeypatch, base_url, tmp_path):
 
     monkeypatch.setattr(dashboard, "architect_compile", fake_compile)
     target = str(tmp_path / "proj")
+    print("debug", target)
     status, body = _request("POST", base_url + "/api/architect/compile",
                             {"transcript": [{"role": "user", "content": "idea"}],
                              "target_path": target})

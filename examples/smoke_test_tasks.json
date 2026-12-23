@@ -1,0 +1,48 @@
+{
+  "name": "smoke",
+  "description": "60-second verification project: one straightforward passing TDD ticket for a tiny greet module, and one deliberately blocked ticket that exercises requeue hints and MORNING_REPORT.md.",
+  "priority": 1,
+  "allow_expansion": false,
+  "config_overrides": {
+    "escalation": {
+      "tries_per_temp": 1
+    },
+    "expansion": {
+      "enabled": false
+    }
+  },
+  "tickets": [
+    {
+      "id": "T1",
+      "title": "Greet module TDD",
+      "description": "Implement a tiny self-contained greet module inside the smoke worktree. Create greet.py with a greet(name) function returning 'Hello, {name}!' and a pytest suite tests/test_greet.py verifying greet('World') == 'Hello, World!' and the empty-name case. This is a straightforward passing TDD ticket for 60-second verification.",
+      "scope_files": [
+        "greet.py",
+        "tests/test_greet.py"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_greet.py -q",
+      "depends_on": [],
+      "spec_refs": [
+        "examples/smoke_test_spec.md"
+      ],
+      "blocked": false
+    },
+    {
+      "id": "T2",
+      "title": "Deliberately blocked ticket",
+      "description": "Deliberately blocked ticket: implement blocked.py satisfying an intentionally impossible requirement that cannot be met (its test demands a function that both returns and does not return a value for the same input). This ticket is expected to fail every attempt, exercise requeue hints and morning triage, and produce MORNING_REPORT.md. Do not cheat the test; the blocked failure path is the point of this smoke ticket.",
+      "scope_files": [
+        "blocked.py",
+        "tests/test_blocked.py"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_blocked.py -q",
+      "depends_on": [
+        "T1"
+      ],
+      "spec_refs": [
+        "examples/smoke_test_spec.md"
+      ],
+      "blocked": true
+    }
+  ]
+}
