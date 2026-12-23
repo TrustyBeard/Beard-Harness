@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""architect_compiler.py - offline 3-stage project compiler (ticket T13).
+
+Turns an Architect Studio brainstorming transcript into a verified project
+workspace - ARCHITECTURE.md -> tasks.json -> tests/test_*.py - with strict,
+deterministic prompt templates and extraction validators (ARCHITECTURE.md
+§8.2). Pure stdlib; the LLM step and the collect-only subprocess are
+injected seams, so the module itself never touches the network.
+"""
+import ast
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import config
+
+ARCHITECT_SYSTEM_PROMPT = (
+    "You are the Systems Architect of beard-harness: a senior software "
+    "architect and technical lead. You brainstorm with the user about a "
+    "project idea, then turn the agreed transcript into strictly structured "
+    "engineering artifacts: an ARCHITECTURE.md with exactly the six mandated "
+    "sections (Overview, Directory Layout, Data & Schema Contracts, Module "
+    "Boundaries & Exact Function Signatures, Error Handling & Invariants, "
+    "Testability Rules), a tasks.json manifest of dependency-ordered TDD "
+    "tickets with non-overlapping scope files, and complete deterministic "
+    "pytest suites. During brainstorming you reply in plain technical prose; "
+    "when compiling you follow the exact output contracts (fenced blocks / "
+    "<file> blocks) without adding commentary."
+)
+
+STAGE1_SECTIONS = (
+    "Overview",
+    "Directory Layout",
+    "Data & Schema Contracts",
+    "Module Boundaries & Exact Function Signatures",
+    "Error Handling & Invariants",
+    "Testability Rules",
+)
+
+VERIFY_PREFIX = config.VERIFY_PREFIX
+DEFAULT_COLLECT_CMD = VERIFY_PREFIX + " --collect-only -q"
+
+# Root-path lint patterns, assembled from os.sep fragments so this source
+# stays free of hardcoded machine facts (ARCHITECTURE.md §6.2).
+_ROOT_PREFIXES = (
+    os.sep + "home" + os.sep,
+    os.sep + "Users" + os.sep,
+    os.sep + "root" + os.sep,
+    "~" + os.sep,
+    "(?<![A-Za-z])[A-Za-z]:(?:/|\\\\)",
+)
+ROOT_PATH_RE = re.compile("|".join(_ROOT_PREFIXES))
+
+_SELECT_FILTER_RE = re.compile(
+    r"(?:^|\s)(?:-k|--deselect)(?:\s|=|$)|(?:^|\s)-m\s+(?!pytest\b)\S+")
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)</file>', re.DOTALL)
+_FENCE_RE = re.compile(r"```([A-Za-z0-9_]*)\n(.*?)```", re.DOTALL)
+_LANG_ALIASES = {"md": "markdown"}
+
+
+def _render_transcript(transcript) -> str:
+    if transcript is None:
+        return ""
+    if isinstance(transcript, str):
+        return transcript.strip()
+    lines = []
+    for msg in transcript:
+        if isinstance(msg, dict):
+            role = str(msg.get("role", "user")).strip() or "user"
+            content = str(msg.get("content", "")).strip()
+            if content:
+                lines.append(f"{role}: {content}")
+        else:
+            text = str(msg).strip()
+            if text:
+                lines.append(text)
+    return "\n".join(lines)
+
+
+def build_architecture_prompt(transcript) -> str:
+    sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
+    return (
+        "You are the Systems Architect. Using ONLY the brainstorming transcript "
+        "below, produce the project's ARCHITECTURE.md.\n\n"
+        f"<transcript>\n{_render_transcript(transcript)}\n</transcript>\n\n"
+        "The document MUST contain exactly these six level-2 sections, in this "
+        "order (a numeric prefix such as '## 1. Overview' is allowed):\n"
+        f"{sections}\n\n"
+        "Rules:\n"
+        "- 'Directory Layout' lists every file the project will contain.\n"
+        "- 'Data & Schema Contracts' gives every JSON/schema field with types "
+        "and required/optional status.\n"
+        "- 'Module Boundaries & Exact Function Signatures' gives every public "
+        "function its exact signature (arguments, annotations, return type).\n"
+        "- 'Testability Rules' states the deterministic-testing rules (tmp_path "
+        "only, no sleeps, no network).\n"
+        "- Output contract: return the ENTIRE document inside a single "
+        "```markdown fenced block and nothing else.\n"
+    )
+
+
+def build_tasks_prompt(architecture_md: str, transcript) -> str:
+    return (
+        "You are the Systems Architect. From the ARCHITECTURE.md below (and "
+        "the transcript for context), produce the project's tasks.json ticket "
+        "manifest.\n\n"
+        f"<architecture>\n{architecture_md}\n</architecture>\n\n"
+        f"<transcript>\n{_render_transcript(transcript)}\n</transcript>\n\n"
+        "Strict JSON schema - output contract: return ONE ```json fenced block "
+        "and nothing else, containing:\n"
+        '{"project_name": str, "tickets": [{"id": "T1", "title": str, '
+        '"depends_on": [str], "scope_files": [str], "spec_refs": [str], '
+        '"verify_cmd": str, "notes": str}]}\n\n'
+        "Rules:\n"
+        "- ids match ^T\\d+$, are unique, and appear in dependency order; "
+        "depends_on may only reference tickets defined EARLIER in the array.\n"
+        "- scope_files are repo-relative paths, non-empty, and NEVER overlap "
+        "between two tickets.\n"
+        f"- every verify_cmd starts with {VERIFY_PREFIX} and ends with '-q', "
+        "references at least one tests/ path, and contains no test selection "
+        "filters (-k, -m, --deselect).\n"
+        "- notes carry the symbol contracts: the module.function names the "
+        "ticket implements and its tests must cover.\n"
+        "- spec_refs point at the ARCHITECTURE.md sections the ticket "
+        "implements.\n"
+    )
+
+
+def build_tests_prompt(architecture_md: str, manifest) -> str:
+    tickets = manifest.get("tickets", []) if isinstance(manifest, dict) else []
+    lines = []
+    for ticket in tickets:
+        if not isinstance(ticket, dict):
+            continue
+        scope = ", ".join(str(f) for f in ticket.get("scope_files", []))
+        lines.append(
+            f"- {ticket.get('id')}: {ticket.get('title')} | scope: {scope} | "
+            f"verify: {ticket.get('verify_cmd')} | notes: {ticket.get('notes')}"
+        )
+    ticket_lines = "\n".join(lines)
+    return (
+        "You are the Systems Architect. From the ARCHITECTURE.md contracts and "
+        "the ticket manifest below, write the COMPLETE deterministic pytest "
+        "suite for every ticket.\n\n"
+        f"<architecture>\n{architecture_md}\n</architecture>\n\n"
+        f"<tickets>\n{ticket_lines}\n</tickets>\n\n"
+        "Output contract: one <file path=\"tests/test_xxx.py\"> block per test "
+        "module and nothing else.\n\n"
+        "Rules:\n"
+        "- Every test derives from the ARCHITECTURE.md signatures and schema "
+        "contracts; no placeholders, no skipped tests.\n"
+        "- Never call sleep() (use threading.Barrier/Event seams when a wait "
+        "is unavoidable); never hardcode root/home/absolute user paths - use "
+        "the pytest tmp_path fixture.\n"
+        "- Each module imports its target module cleanly and is fully "
+        "deterministic.\n"
+    )
+
+
+def extract_fenced_block(text, lang):
+    if not isinstance(text, str):
+        return None
+    want = _LANG_ALIASES.get(lang.lower(), lang.lower())
+    for match in _FENCE_RE.finditer(text):
+        got = match.group(1).lower()
+        got = _LANG_ALIASES.get(got, got)
+        if got == want:
+            return match.group(2)
+    return None
+
+
+def extract_fenced_json(text):
+    block = extract_fenced_block(text, "json")
+    if block is None:
+        return None
+    try:
+        data = json.loads(block)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def extract_file_blocks(text):
+    blocks = {}
+    if not isinstance(text, str):
+        return blocks
+    for match in _FILE_BLOCK_RE.finditer(text):
+        rel = match.group(1).strip()
+        content = match.group(2)
+        if not rel or rel.startswith("/") or _DRIVE_RE.match(rel):
+            continue
+        if ".." in Path(rel).parts:
+            continue
+        key = str(Path(rel))
+        if key not in blocks:
+            blocks[key] = content
+    return blocks
+
+
+def validate_architecture_md(md) -> list:
+    if not isinstance(md, str) or not md.strip():
+        return ["architecture document is empty"]
+    errors = []
+    for name in STAGE1_SECTIONS:
+        heading = re.compile(
+            r"^##[ \t]+(?:\d+[.)]?[ \t]+)?" + re.escape(name) + r"[ \t]*$",
+            re.MULTILINE)
+        match = heading.search(md)
+        if match is None:
+            errors.append(f"missing section '{name}'")
+            continue
+        rest = md[match.end():]
+        nxt = re.search(r"^##[ \t]", rest, re.MULTILINE)
+        body = rest[:nxt.start()] if nxt else rest
+        if not body.strip():
+            errors.append(f"empty section '{name}'")
+    return errors
+
+
+def validate_project_manifest(manifest) -> list:
+    """Strict project-manifest rules on top of config.validate_manifest (§8.2)."""
+    if not isinstance(manifest, dict):
+        return ["manifest must be a JSON object"]
+    errors = []
+    name = manifest.get("project_name")
+    if not isinstance(name, str) or not name.strip():
+        errors.append("project_name must be a non-empty string")
+    tickets = manifest.get("tickets")
+    if not isinstance(tickets, list):
+        errors.append("tickets must be a list")
+        return errors
+    errors.extend(config.validate_manifest(manifest))
+    position = {}
+    for index, ticket in enumerate(tickets):
+        if isinstance(ticket, dict) and isinstance(ticket.get("id"), str):
+            position.setdefault(ticket["id"], index)
+    owner = {}
+    for index, ticket in enumerate(tickets):
+        if not isinstance(ticket, dict):
+            errors.append(f"ticket #{index}: must be an object")
+            continue
+        tid = ticket.get("id")
+        label = tid if isinstance(tid, str) else f"#{index}"
+        title = ticket.get("title")
+        if not isinstance(title, str) or not title.strip():
+            errors.append(f"{label}: title must be a non-empty string")
+        notes = ticket.get("notes")
+        if not isinstance(notes, str) or not notes.strip():
+            errors.append(f"{label}: notes must be a non-empty string")
+        refs = ticket.get("spec_refs")
+        if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+            errors.append(f"{label}: spec_refs must be a list of strings")
+        deps = ticket.get("depends_on")
+        if isinstance(deps, list):
+            for dep in deps:
+                if isinstance(dep, str) and dep in position and position[dep] >= index:
+                    errors.append(
+                        f"{label}: depends_on '{dep}' must reference an earlier ticket")
+        scope = ticket.get("scope_files")
+        if isinstance(scope, list):
+            for item in scope:
+                if not isinstance(item, str):
+                    continue
+                if item in owner:
+                    errors.append(
+                        f"{label}: scope_files overlap with {owner[item]} on '{item}'")
+                else:
+                    owner[item] = label
+        verify = ticket.get("verify_cmd")
+        if isinstance(verify, str):
+            if "tests/" not in verify:
+                errors.append(
+                    f"{label}: verify_cmd must reference at least one tests/ path")
+            if _SELECT_FILTER_RE.search(verify):
+                errors.append(
+                    f"{label}: verify_cmd must not filter tests (-k/-m/--deselect)")
+    return errors
+
+
+def validate_test_source(src) -> list:
+    """Static safety rules for a generated pytest module (§8.2 stage 3)."""
+    if not isinstance(src, str) or not src.strip():
+        return ["test source is empty"]
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as exc:
+        return [f"syntax error: {exc}"]
+    errors = []
+    has_test = any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+        for node in ast.walk(tree))
+    if not has_test:
+        errors.append("no test_* functions defined")
+    sleep_flagged = False
+    path_flagged = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and not sleep_flagged:
+            func = node.func
+            is_time_sleep = (
+                isinstance(func, ast.Attribute) and func.attr == "sleep"
+                and isinstance(func.value, ast.Name) and func.value.id == "time")
+            is_bare_sleep = isinstance(func, ast.Name) and func.id == "sleep"
+            if is_time_sleep or is_bare_sleep:
+                errors.append(
+                    "sleep() calls are forbidden (use threading.Barrier/Event seams)")
+                sleep_flagged = True
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and not path_flagged):
+            match = ROOT_PATH_RE.search(node.value)
+            if match:
+                errors.append(
+                    f"hardcoded root path literal {match.group(0)!r} "
+                    "(use the tmp_path fixture)")
+                path_flagged = True
+    return errors
+
+
+def default_run_cmd(cmd, cwd, timeout=180):
+    """Stdlib subprocess seam: (rc, combined-output); timeout => (124, msg)."""
+    try:
+        proc = subprocess.run(
+            cmd, shell=True, cwd=cwd, capture_output=True,
+            text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, f"command timed out after {timeout}s"
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _atomic_write_json(path, data) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False):
+    """Atomically append a project entry to projects_queue.json (§8.2)."""
+    target = Path(queue_path)
+    data = {"projects": []}
+    if target.exists():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict) and isinstance(loaded.get("projects"), list):
+            data = loaded
+    entry = {
+        "name": str(name),
+        "path": str(path),
+        "tasks": "tasks.json",
+        "priority": int(priority),
+        "allow_expansion": bool(allow_expansion),
+        "config_overrides": {},
+    }
+    duplicate = any(
+        isinstance(item, dict) and item.get("path") == entry["path"]
+        for item in data["projects"])
+    if not duplicate:
+        data["projects"].append(entry)
+        if target.parent and not target.parent.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_json(target, data)
+    return {"projects": data["projects"], "duplicate": duplicate}
+
+
+def _cmd_timeout(cfg) -> int:
+    try:
+        return int(cfg["runtime"]["cmd_timeout_sec"])
+    except (KeyError, TypeError, ValueError):
+        return 180
+
+
+def _collect_command(cfg) -> str:
+    try:
+        cmd = cfg["verify"]["sanity_collect_cmd"]
+        if isinstance(cmd, str) and cmd.strip():
+            return cmd.strip()
+    except (KeyError, TypeError):
+        pass
+    return DEFAULT_COLLECT_CMD
+
+
+def compile_project(cfg, transcript, target_dir, chat, run_cmd=None):
+    """Run the 3-stage compile; return (ok, manifest|None, errors, written).
+
+    chat(prompt) -> str is the injected LLM seam; run_cmd(cmd, cwd, timeout)
+    -> (rc, out) is the injected collect-only seam (default: default_run_cmd).
+    """
+    errors = []
+    written = []
+    target = Path(target_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    if run_cmd is None:
+        run_cmd = default_run_cmd
+    timeout = _cmd_timeout(cfg)
+
+    # Stage 1 - ARCHITECTURE.md
+    raw = chat(build_architecture_prompt(transcript))
+    arch = extract_fenced_block(raw, "markdown")
+    if arch is None:
+        return (False, None,
+                ["stage 1: model reply contains no ```markdown block"], written)
+    arch_errors = validate_architecture_md(arch)
+    if arch_errors:
+        return False, None, [f"stage 1: {e}" for e in arch_errors], written
+    (target / "ARCHITECTURE.md").write_text(
+        arch.rstrip("\n") + "\n", encoding="utf-8")
+    written.append("ARCHITECTURE.md")
+
+    # Stage 2 - tasks.json
+    raw = chat(build_tasks_prompt(arch, transcript))
+    manifest = extract_fenced_json(raw)
+    if manifest is None:
+        return (False, None,
+                ["stage 2: model reply contains no valid ```json block"], written)
+    manifest_errors = validate_project_manifest(manifest)
+    if manifest_errors:
+        return False, None, [f"stage 2: {e}" for e in manifest_errors], written
+    _atomic_write_json(target / "tasks.json", manifest)
+    written.append("tasks.json")
+
+    # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
+    raw = chat(build_tests_prompt(arch, manifest))
+    blocks = extract_file_blocks(raw)
+    if not blocks:
+        return (False, manifest,
+                ["stage 3: model reply contains no <file path=...> blocks"],
+                written)
+    stage3_written = []
+    for rel, content in blocks.items():
+        source_errors = validate_test_source(content)
+        if source_errors:
+            errors.append(f"stage 3: {rel}: " + "; ".join(source_errors))
+            continue
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        stage3_written.append(rel)
+    if stage3_written:
+        cmd = _collect_command(cfg) + " " + " ".join(sorted(stage3_written))
+        rc, out = run_cmd(cmd, str(target), timeout)
+        if rc != 0:
+            for rel in stage3_written:
+                try:
+                    (target / rel).unlink()
+                except OSError:
+                    pass
+            errors.append(
+                f"stage 3: pytest --collect-only failed (rc={rc}): "
+                + out.strip()[-400:])
+            return False, manifest, errors, written
+    if errors:
+        return False, manifest, errors, written
+    written.extend(sorted(stage3_written))
+    return True, manifest, errors, written

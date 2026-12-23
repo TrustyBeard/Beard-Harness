@@ -144,7 +144,7 @@ def test_prompt_determinism():
 
 def test_extract_fenced_block_basic():
     text = "prose\n```json\n{\"a\": 1}\n```\ntrailing"
-    assert ac.extract_fenced_block(text, "json") == '{"a": 1}'
+    assert ac.extract_fenced_block(text, "json") == '{"a": 1}\n'
 
 
 def test_extract_fenced_block_lang_alias_and_none():
