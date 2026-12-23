@@ -1,7 +1,7 @@
-# Local TDD Harness (`local-tdd-harness`) — Architecture & Upgrade Specification
+# Local TDD Harness (`beard-harness`) — Architecture & Upgrade Specification
 
 ## 1. Mission & Design Constraints
-Extract and generalize the existing `harness.py` and `server_ctl.py` into a standalone, zero-external-dependency Python 3.11+ autonomous coding harness (`local-tdd-harness`).
+Extract and generalize the existing `harness.py` and `server_ctl.py` into a standalone, zero-external-dependency Python 3.11+ autonomous coding harness (`beard-harness`).
 - **Zero External Python Dependencies:** Use Python standard library (`urllib.request`, `subprocess`, `json`, `re`, `pathlib`, `http.server`, `ast`, `datetime`, `time`, `os`, `shutil`) + `git` + `pytest` only. No LangChain, AutoGen, CrewAI, Flask, or FastAPI.
 - **No Hardcoded User Paths or Models:** Expand all paths via `os.path.expanduser()` and load all models, endpoints, ports, temperature schedules, and thermal limits from `harness_config.json`.
 - **Single-GPU & Multi-Backend Friendly:** Support both managed local engine swapping (`backend.managed_by_harness: true`, e.g., Basalt) and pre-running OpenAI-compatible servers (`managed_by_harness: false`, e.g., Ollama, LM Studio, llama.cpp, vLLM), including single-model mode where all roles point to one endpoint.
