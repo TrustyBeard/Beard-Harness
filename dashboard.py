@@ -692,119 +692,535 @@ def index_html():
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>beard-harness dashboard</title>
 <style>
-body { font-family: monospace; margin: 1em; }
-table { border-collapse: collapse; }
-td, th { border: 1px solid #888; padding: 4px; }
-details { margin: 4px 0; }
-.tabs button { margin-right: 6px; }
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --panel-2: #1c222b;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #58a6ff;
+  --accent-hover: #79c0ff;
+  --green: #3fb950;
+  --green-bg: rgba(63, 185, 80, 0.14);
+  --red: #f85149;
+  --red-bg: rgba(248, 81, 73, 0.14);
+  --yellow: #d29922;
+  --yellow-bg: rgba(210, 153, 34, 0.14);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  line-height: 1.5;
+}
+header {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  padding: 14px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand h1 { margin: 0; font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }
+.brand .tag {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--accent);
+  background: rgba(88, 166, 255, 0.12);
+  border: 1px solid rgba(88, 166, 255, 0.3);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.tabs { display: flex; gap: 8px; }
+.tabs button {
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.tabs button:hover { color: var(--text); border-color: var(--accent); }
+.tabs button.active {
+  background: var(--accent);
+  color: #0d1117;
+  border-color: var(--accent);
+}
+main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+}
+.kpi-card { margin-bottom: 0; }
+.kpi-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 6px; }
+.kpi-value { font-size: 1.35rem; font-weight: 700; font-family: var(--mono); }
+.kpi-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
+.bar-bg { height: 6px; background: var(--panel-2); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+.bar-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.3s ease; }
+h2 { margin: 0 0 12px; font-size: 1.05rem; font-weight: 600; display: flex; align-items: center; justify-content: space-between; }
+h3 { margin: 0 0 10px; font-size: 0.95rem; color: var(--accent); }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+.mono { font-family: var(--mono); font-size: 0.84rem; }
+.pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.pill-done { color: var(--green); background: var(--green-bg); border: 1px solid rgba(63,185,80,0.35); }
+.pill-blocked, .pill-failed { color: var(--red); background: var(--red-bg); border: 1px solid rgba(248,81,73,0.35); }
+.pill-pending, .pill-skipped_dep { color: var(--yellow); background: var(--yellow-bg); border: 1px solid rgba(210,153,34,0.35); }
+details summary { cursor: pointer; color: var(--accent); font-size: 0.84rem; font-weight: 500; }
+pre {
+  background: #0b0e14;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  color: #c9d1d9;
+  white-space: pre-wrap;
+  margin: 8px 0 0;
+}
+.studio-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 18px; }
+@media (max-width: 900px) { .studio-grid { grid-template-columns: 1fr; } }
+.chat-box {
+  height: 420px;
+  overflow-y: auto;
+  background: #0b0e14;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.msg {
+  padding: 10px 14px;
+  border-radius: 8px;
+  max-width: 90%;
+  font-size: 0.9rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-user { align-self: flex-end; background: rgba(88, 166, 255, 0.16); border: 1px solid rgba(88, 166, 255, 0.35); }
+.msg-assistant { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); }
+.msg-role { font-size: 0.72rem; font-family: var(--mono); color: var(--muted); margin-bottom: 4px; text-transform: uppercase; }
+.row { display: flex; gap: 8px; align-items: center; }
+input[type="text"], textarea {
+  width: 100%;
+  background: #0b0e14;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+}
+input[type="text"]:focus, textarea:focus { outline: none; border-color: var(--accent); }
+button.primary {
+  background: var(--accent);
+  color: #0d1117;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 16px;
+  font-weight: 600;
+  font-size: 0.88rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button.primary:hover { background: var(--accent-hover); }
+button.primary:disabled { opacity: 0.55; cursor: wait; }
+button.secondary {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.field { margin-bottom: 10px; }
+.field label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; }
+.status-box { margin-top: 10px; font-family: var(--mono); font-size: 0.82rem; }
+.ok-text { color: var(--green); }
+.err-text { color: var(--red); }
+.muted { color: var(--muted); font-size: 0.86rem; }
 </style>
 </head>
 <body>
-<h1>beard-harness dashboard</h1>
-<nav class="tabs">
-  <button onclick="switchTab('monitor')">Monitor</button>
-  <button onclick="switchTab('architect')">Architect Studio</button>
-</nav>
-<div id="tab-monitor">
-<section id="gpu"></section>
-<section id="config"></section>
-<h2>Tickets</h2>
-<div id="tasks"></div>
-<h2>Commits</h2>
-<div id="commits"></div>
-<h2>Morning report</h2>
-<div id="report"></div>
-</div>
-<div id="tab-architect" style="display:none">
-<h2>Architect Studio</h2>
-<h3>Chat</h3>
-<div id="chat-messages"></div>
-<input id="chat-input" type="text" placeholder="idea">
-<button id="chat-send" onclick="sendChat()">Send</button>
-<h3>Compile</h3>
-<input id="compile-target" type="text" placeholder="target workspace path">
-<button id="compile-btn" onclick="compileProject()">Compile</button>
-<div id="compile-output"></div>
-<h3>Queue</h3>
-<input id="queue-name" type="text" placeholder="name">
-<input id="queue-path" type="text" placeholder="path">
-<input id="queue-priority" type="text" placeholder="priority">
-<button id="queue-btn" onclick="enqueueProject()">Enqueue</button>
-<div id="queue-output"></div>
-</div>
+<header>
+  <div class="brand">
+    <h1>beard-harness dashboard</h1>
+    <span class="tag">100% offline · stdlib</span>
+  </div>
+  <nav class="tabs">
+    <button id="btn-monitor" class="active" onclick="switchTab('monitor')">Monitor</button>
+    <button id="btn-architect" onclick="switchTab('architect')">Architect Studio</button>
+  </nav>
+</header>
+
+<main>
+  <div id="tab-monitor">
+    <section id="gpu" class="kpi-grid"></section>
+
+    <section class="card">
+      <h2>
+        <span>Tickets</span>
+        <span id="ticket-summary" class="muted mono"></span>
+      </h2>
+      <div id="tasks"></div>
+    </section>
+
+    <section class="card">
+      <h2>Recent Commits</h2>
+      <div id="commits"></div>
+    </section>
+
+    <section class="card">
+      <h2>Morning Report</h2>
+      <div id="report"></div>
+    </section>
+
+    <section id="config" class="card"></section>
+  </div>
+
+  <div id="tab-architect" style="display:none">
+    <div class="studio-grid">
+      <div class="card">
+        <h2>
+          <span>1. Brainstorm With Systems Architect</span>
+          <button class="secondary" onclick="clearChat()">Clear Chat</button>
+        </h2>
+        <div id="chat-messages" class="chat-box">
+          <div class="msg msg-assistant">
+            <div class="msg-role">Systems Architect</div>
+            Describe the project or feature you want to build. Once we refine the requirements, compile it on the right into verified ARCHITECTURE.md, tasks.json, and pytest suites.
+          </div>
+        </div>
+        <div class="row">
+          <input id="chat-input" type="text" placeholder="Describe your idea, inputs, outputs, or constraints..." onkeydown="if(event.key==='Enter'){sendChat();}">
+          <button id="chat-send" class="primary" onclick="sendChat()">Send</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h3>2. Compile Offline Spec &amp; Test Suite</h3>
+          <p class="muted">Generates ARCHITECTURE.md &rarr; tasks.json &rarr; validated pytest files in your target workspace.</p>
+          <div class="field">
+            <label for="compile-target">Target Workspace Path</label>
+            <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app">
+          </div>
+          <button id="compile-btn" class="primary" onclick="compileProject()">Compile Project</button>
+          <div id="compile-output" class="status-box"></div>
+        </div>
+
+        <div class="card">
+          <h3>3. Enqueue Autonomous Run</h3>
+          <div class="field">
+            <label for="queue-name">Project Name</label>
+            <input id="queue-name" type="text" placeholder="my-new-app">
+          </div>
+          <div class="field">
+            <label for="queue-path">Workspace Path</label>
+            <input id="queue-path" type="text" placeholder="/home/user/projects/my-new-app">
+          </div>
+          <div class="row" style="margin-bottom:12px;">
+            <div style="flex:1;">
+              <label for="queue-priority" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Priority (1 = highest)</label>
+              <input id="queue-priority" type="text" value="1" placeholder="priority">
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;margin-top:18px;cursor:pointer;">
+              <input id="queue-run-now" type="checkbox"> Run immediately
+            </label>
+          </div>
+          <button id="queue-btn" class="primary" onclick="enqueueProject()">Enqueue</button>
+          <div id="queue-output" class="status-box"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
 <script>
+let chatHistory = [];
+
 function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+
 function switchTab(name) {
   document.getElementById('tab-monitor').style.display = name === 'monitor' ? '' : 'none';
   document.getElementById('tab-architect').style.display = name === 'architect' ? '' : 'none';
+  document.getElementById('btn-monitor').classList.toggle('active', name === 'monitor');
+  document.getElementById('btn-architect').classList.toggle('active', name === 'architect');
 }
+
+function pillClass(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'done') return 'pill pill-done';
+  if (s === 'blocked' || s === 'failed') return 'pill pill-blocked';
+  return 'pill pill-pending';
+}
+
 async function loadState() {
   try {
     const resp = await fetch('/api/state');
     const data = await resp.json();
-    document.getElementById('gpu').textContent = JSON.stringify(data.gpu || {});
-    document.getElementById('config').textContent = JSON.stringify(data.config || {});
-    let html = '<table><tr><th>id</th><th>title</th><th>status</th><th>high_water_mark</th></tr>';
-    (data.tasks || []).forEach(function (t) {
-      html += '<tr><td>' + esc(t.id) + '</td><td>' + esc(t.title || '') + '</td><td>' + esc(t.status || '') + '</td><td>' + esc(t.high_water_mark) + '</td></tr>';
+    const gpu = data.gpu || {};
+    const cfg = data.config || {};
+    const tasks = data.tasks || [];
+    const roles = cfg.roles || {};
+    const implModel = (roles.implementer && roles.implementer.model) || 'n/a';
+    const planModel = (roles.planner_and_triage && roles.planner_and_triage.model) || 'n/a';
+    const cutoff = (cfg.schedule && cfg.schedule.cutoff) || '--:--';
+    const doneCount = tasks.filter(t => t.status === 'done').length;
+
+    const vramUsed = gpu.memory_used_mb ?? 0;
+    const vramTotal = gpu.memory_total_mb ?? 0;
+    const vramPct = vramTotal > 0 ? Math.min(100, Math.round((vramUsed / vramTotal) * 100)) : 0;
+
+    document.getElementById('gpu').innerHTML =
+      '<div class="card kpi-card">' +
+        '<div class="kpi-label">GPU Telemetry</div>' +
+        '<div class="kpi-value">' + (gpu.available ? esc(gpu.temperature_c) + '&deg;C' : 'Unavailable') + '</div>' +
+        '<div class="kpi-sub">' + (gpu.available ? esc(vramUsed) + ' / ' + esc(vramTotal) + ' MiB VRAM (' + vramPct + '%)' : 'nvidia-smi not detected') + '</div>' +
+        '<div class="bar-bg"><div class="bar-fill" style="width:' + vramPct + '%"></div></div>' +
+      '</div>' +
+      '<div class="card kpi-card">' +
+        '<div class="kpi-label">Ticket Progress</div>' +
+        '<div class="kpi-value">' + doneCount + ' / ' + tasks.length + '</div>' +
+        '<div class="kpi-sub">Cutoff schedule: ' + esc(cutoff) + '</div>' +
+      '</div>' +
+      '<div class="card kpi-card">' +
+        '<div class="kpi-label">Implementer</div>' +
+        '<div class="kpi-value" style="font-size:0.95rem;">' + esc(implModel) + '</div>' +
+        '<div class="kpi-sub">Fast code generation</div>' +
+      '</div>' +
+      '<div class="card kpi-card">' +
+        '<div class="kpi-label">Planner &amp; Architect</div>' +
+        '<div class="kpi-value" style="font-size:0.95rem;">' + esc(planModel) + '</div>' +
+        '<div class="kpi-sub">Reflection, synthesis &amp; triage</div>' +
+      '</div>';
+
+    document.getElementById('ticket-summary').textContent = doneCount + ' done · ' + (tasks.length - doneCount) + ' remaining';
+
+    let html = '<table><tr><th>ID</th><th>Title</th><th>Status</th><th>Best Pass</th></tr>';
+    tasks.forEach(function (t) {
+      html += '<tr>' +
+        '<td class="mono"><strong>' + esc(t.id) + '</strong></td>' +
+        '<td>' + esc(t.title || '') + '</td>' +
+        '<td><span class="' + pillClass(t.status) + '">' + esc(t.status || '') + '</span></td>' +
+        '<td class="mono">' + esc(t.high_water_mark) + '</td>' +
+      '</tr>';
       if (t.expandable) {
-        html += '<tr><td colspan="4"><details><summary>failure / hint logs</summary><pre>' + esc(t.notes || '') + esc(t.result || '') + '</pre></details></td></tr>';
+        html += '<tr><td colspan="4" style="padding-top:0;"><details><summary>failure / hint logs &amp; notes</summary><pre>' +
+          esc((t.notes || '') + (t.result ? '\n\nResult:\n' + t.result : '')) +
+          '</pre></details></td></tr>';
       }
     });
     html += '</table>';
     document.getElementById('tasks').innerHTML = html;
+
+    document.getElementById('config').innerHTML =
+      '<details><summary>Active Configuration (harness_config.json)</summary><pre>' +
+      esc(JSON.stringify(cfg, null, 2)) +
+      '</pre></details>';
   } catch (e) {
     document.getElementById('tasks').textContent = String(e);
   }
 }
+
 async function loadCommits() {
   try {
     const resp = await fetch('/api/commits?n=20');
     const data = await resp.json();
-    document.getElementById('commits').textContent = JSON.stringify(data.commits || []);
+    const list = Array.isArray(data) ? data : (data.commits || []);
+    if (!list.length) {
+      document.getElementById('commits').innerHTML = '<p class="muted">No commits found.</p>';
+      return;
+    }
+    let html = '<table><tr><th>Commit</th><th>Message</th><th>Author</th><th>Date</th></tr>';
+    list.forEach(function (c) {
+      html += '<tr>' +
+        '<td class="mono" style="color:var(--accent);">' + esc(c.short_hash || (c.hash || '').slice(0, 7)) + '</td>' +
+        '<td>' + esc(c.subject || c.message || '') + '</td>' +
+        '<td class="muted">' + esc(c.author || '') + '</td>' +
+        '<td class="mono muted">' + esc(c.date || '') + '</td>' +
+      '</tr>';
+    });
+    html += '</table>';
+    document.getElementById('commits').innerHTML = html;
   } catch (e) {
     document.getElementById('commits').textContent = String(e);
   }
 }
+
 async function loadReport() {
   try {
     const resp = await fetch('/api/report');
-    document.getElementById('report').innerHTML = resp.ok ? await resp.text() : 'no report';
+    document.getElementById('report').innerHTML = resp.ok
+      ? await resp.text()
+      : '<p class="muted">No MORNING_REPORT.md generated yet.</p>';
   } catch (e) {
     document.getElementById('report').textContent = String(e);
   }
 }
+
 function loadAll() { loadState(); loadCommits(); loadReport(); }
+
+function renderChat() {
+  const box = document.getElementById('chat-messages');
+  if (!chatHistory.length) return;
+  box.innerHTML = chatHistory.map(function (m) {
+    const cls = m.role === 'user' ? 'msg msg-user' : 'msg msg-assistant';
+    const label = m.role === 'user' ? 'You' : 'Systems Architect';
+    return '<div class="' + cls + '"><div class="msg-role">' + label + '</div>' + esc(m.content) + '</div>';
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function clearChat() {
+  chatHistory = [];
+  document.getElementById('chat-messages').innerHTML =
+    '<div class="msg msg-assistant"><div class="msg-role">Systems Architect</div>Conversation cleared. Describe what you want to build next.</div>';
+}
+
 async function sendChat() {
   const input = document.getElementById('chat-input');
-  const content = input.value;
+  const btn = document.getElementById('chat-send');
+  const content = input.value.trim();
   if (!content) return;
-  const resp = await fetch('/api/architect/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({messages: [{role: 'user', content: content}]})});
-  const data = await resp.json();
-  document.getElementById('chat-messages').textContent = data.reply || JSON.stringify(data);
+  input.value = '';
+  chatHistory.push({role: 'user', content: content});
+  renderChat();
+  btn.disabled = true;
+  btn.textContent = 'Thinking...';
+  try {
+    const resp = await fetch('/api/architect/chat', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({messages: chatHistory})
+    });
+    const data = await resp.json();
+    const reply = data.reply || data.error || JSON.stringify(data);
+    chatHistory.push({role: 'assistant', content: reply});
+    renderChat();
+  } catch (e) {
+    chatHistory.push({role: 'assistant', content: 'Error: ' + String(e)});
+    renderChat();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Send';
+  }
 }
+
 async function compileProject() {
-  const target = document.getElementById('compile-target').value;
-  const resp = await fetch('/api/architect/compile', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({transcript: [{role: 'user', content: target}], target_path: target})});
-  document.getElementById('compile-output').textContent = JSON.stringify(await resp.json());
+  const target = document.getElementById('compile-target').value.trim();
+  const btn = document.getElementById('compile-btn');
+  const out = document.getElementById('compile-output');
+  if (!target) {
+    out.innerHTML = '<span class="err-text">Please enter a target workspace path.</span>';
+    return;
+  }
+  const transcript = chatHistory.length ? chatHistory : [{role: 'user', content: target}];
+  btn.disabled = true;
+  btn.textContent = 'Compiling...';
+  out.textContent = 'Running 3-stage compiler (ARCHITECTURE.md -> tasks.json -> pytest)...';
+  try {
+    const resp = await fetch('/api/architect/compile', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({transcript: transcript, target_path: target})
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      const nameGuess = target.split('/').filter(Boolean).pop() || 'project';
+      if (!document.getElementById('queue-name').value) document.getElementById('queue-name').value = nameGuess;
+      if (!document.getElementById('queue-path').value) document.getElementById('queue-path').value = target;
+      out.innerHTML = '<span class="ok-text">Compiled successfully:</span><pre>' + esc(JSON.stringify(data.written || [], null, 2)) + '</pre>';
+    } else {
+      out.innerHTML = '<span class="err-text">Compilation errors:</span><pre>' + esc(JSON.stringify(data.errors || data, null, 2)) + '</pre>';
+    }
+  } catch (e) {
+    out.innerHTML = '<span class="err-text">' + esc(String(e)) + '</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Compile Project';
+  }
 }
+
 async function enqueueProject() {
-  const name = document.getElementById('queue-name').value;
-  const path = document.getElementById('queue-path').value;
+  const name = document.getElementById('queue-name').value.trim();
+  const path = document.getElementById('queue-path').value.trim();
   const priority = parseInt(document.getElementById('queue-priority').value || '1', 10);
-  const resp = await fetch('/api/architect/queue', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: name, path: path, priority: priority})});
-  document.getElementById('queue-output').textContent = JSON.stringify(await resp.json());
+  const runNow = document.getElementById('queue-run-now').checked;
+  const out = document.getElementById('queue-output');
+  try {
+    const resp = await fetch('/api/architect/queue', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name: name, path: path, priority: priority, run_now: runNow})
+    });
+    const data = await resp.json();
+    if (resp.ok) {
+      out.innerHTML = '<span class="ok-text">Queued! Total projects in queue: ' + esc(data.projects) + (data.duplicate ? ' (already queued)' : '') + '</span>';
+    } else {
+      out.innerHTML = '<span class="err-text">' + esc(data.error || JSON.stringify(data)) + '</span>';
+    }
+  } catch (e) {
+    out.innerHTML = '<span class="err-text">' + esc(String(e)) + '</span>';
+  }
 }
+
 setInterval(loadAll, 3000);
 loadAll();
 </script>
 </body>
 </html>
 """
+
 
 
 # ---------------------------------------------------------------------------
