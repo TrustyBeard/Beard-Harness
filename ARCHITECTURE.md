@@ -7,7 +7,7 @@ Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracte
 - Runtime is 100% Python standard library (§6 invariant 1). The only third-party tool is **pytest**, used exclusively for tests and verification commands — never imported by runtime code.
 - Dev venv: `python3 -m venv .venv` (this machine: Python 3.14.4). pytest must be importable inside it — `.venv/bin/python -m pytest --version` must succeed. The seeded `.venv` already carries pytest 9.2.0 and has no `pip` module inside; when rebuilding, install pytest via system site-packages or an external installer.
 - Committed bootstrap files at the repo root (pre-existing for every ticket — do not recreate or modify):
-  - `.gitignore` — `.venv/`, `.pytest_cache/`, `__pycache__/`, `*.tmp`
+  - `.gitignore` — `.venv/`, `.pytest_cache/`, `__pycache__/`, `*.tmp`; the T15 release ticket extends it with the runtime artifacts of §9 (it is the only ticket allowed to modify the bootstrap file)
   - `conftest.py` — puts the repo root on `sys.path` so `import config`, `import boa`, ... work under every pytest invocation style.
   - `pytest.ini` — `testpaths = tests`, so collection never wanders into `examples/`, worktrees, or scratch dirs. The T12 full-suite gate and the §4 stage-3 sanity gate rely on this.
 - Every `verify_cmd` in `tasks.json` is a shell string of the form `.venv/bin/python -m pytest <paths> -q`, executed inside the ticket worktree (§3.1). Zero skips everywhere (§6 invariant 4).
@@ -22,11 +22,12 @@ Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracte
 | `server_ctl.py` | Config-driven model-server lifecycle: health polling, clean unload/reload on role switch, session recycling; no-op when `managed_by_harness: false` | `config`; stdlib `subprocess`, `urllib.request`, `signal`, `time` | Hardcoded binaries/ports/paths; running prompts; two resident servers at once |
 | `harness.py` | Core isolated-worktree execution engine: BoA attempt loop (§3.2), escalation & synthesis, 4-stage VRAM-batched expansion (§4), requeue/hints & morning triage (§3.3) | `config`, `boa`, `repo_map`, `server_ctl`; stdlib | Hardcoded user paths/models; bypassing zero-skip (§6.4) or regression (§3.5.3) gates; committing outside `scope_files` |
 | `queue_runner.py` | Priority-ordered multi-project driver over `projects_queue.json` | `harness`, `config`; stdlib `subprocess`, `json` | Project-specific logic; parallel model servers; editing project repos beyond the harness's own worktree flow |
-| `dashboard.py` | Zero-dependency local web UI on `http.server` (§5) | `config`; stdlib `http.server`, `json`, `subprocess` (nvidia-smi), `pathlib` | Binding anything other than `dashboard.host`; mutating repo/state; importing harness internals beyond reading files |
+| `dashboard.py` | Zero-dependency local web UI on `http.server` (§5) + the Architect Studio tab (§8.1) | `config`, `architect_compiler`, `server_ctl`, the harness chat client; stdlib `http.server`, `json`, `subprocess` (nvidia-smi), `pathlib` | Binding anything other than `dashboard.host`; mutating repo/state beyond the explicit §8.1 compile target + `projects_queue.json`; importing harness internals beyond the chat client |
+| `architect_compiler.py` | Offline 3-stage project compiler (§8.2): deterministic prompt templates + extraction validators turning a brainstorm transcript into verified `ARCHITECTURE.md` / `tasks.json` / `tests/test_*.py` | `config`; stdlib `ast`, `json`, `os`, `re`, `subprocess`, `pathlib` | Its own network/LLM calls (chat + collect are injected seams); writing outside the compile target; skipping any stage validation |
 
-Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_map`} → `config`. Tests may import any module.
+Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_map`} → `config`; `dashboard` → {`config`, `server_ctl`, harness chat client, `architect_compiler`}; `architect_compiler` → `config`. Tests may import any module.
 
-**Runtime/dev boundary:** `pytest` appears only inside `tests/`, `verify_cmd` strings, and documentation — never in the runtime import graph of the seven modules above.
+**Runtime/dev boundary:** `pytest` appears only inside `tests/`, `verify_cmd` strings, and documentation — never in the runtime import graph of the eight modules above.
 
 ## 2. Configuration Schema
 
@@ -234,23 +235,27 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 
 | Route | Method | Response |
 |---|---|---|
-| `/` | GET | The dashboard page: ticket board with pass high-water marks & expandable failure/hint logs, live `git log` feed, active config view, GPU telemetry, rendered report |
+| `/` | GET | The dashboard page: **Monitor** tab (ticket board with pass high-water marks & expandable failure/hint logs, live `git log` feed, active config view, GPU telemetry, rendered report) + **Architect Studio** tab (§8.1) |
 | `/api/state` | GET | JSON: active `harness_config.json` view, state file contents, tasks board (per-ticket status + high-water marks + notes/result) |
 | `/api/commits?n=N` | GET | JSON: last N commits from `git log` (default N=20, bounds-checked) |
 | `/api/report` | GET | Rendered `MORNING_REPORT.md`; 404 JSON when absent |
-| anything else | any | 404 JSON; non-GET on API routes ⇒ 405 JSON |
+| `/api/architect/chat` | POST | Studio brainstorming turn (§8.1): forwards `messages` + the embedded Systems Architect system prompt to the `planner_and_triage` endpoint; 200 `{"reply": str}`, 400 bad body, 502 model failure |
+| `/api/architect/compile` | POST | Runs the 3-stage offline compiler (§8.2) over the transcript into the target workspace; 200 `{"ok", "errors", "written"}` |
+| `/api/architect/queue` | POST | Appends the compiled workspace to `projects_queue.json` (§8.1); 200 `{"queued", "projects", "duplicate"}` |
+| anything else | any | 404 JSON; unsupported methods on API routes (e.g. GET on `/api/architect/*`, POST on `/api/state`) ⇒ 405 JSON |
 
 - GPU telemetry: `nvidia-smi` temp/VRAM via `subprocess`, rendered as "unavailable" when the command is missing or fails (timeout-bounded, injectable).
 - Markdown rendering: minimal stdlib renderer (headings, bullets, code fences, bold, inline code) — no third-party markdown library, no external JS frameworks or CDNs.
-- Read-only: the dashboard never mutates the repo, state, or servers.
+- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json`.
+- Test seams (§8.1): `create_server(host, port, cfg=None)` returns the `ThreadingHTTPServer` (port 0 allowed) so tests serve on 127.0.0.1 without binding the default port; the Studio handler defaults `architect_chat_send` / `architect_compile` / `architect_enqueue` / `spawn_queue_runner` are module-level and monkeypatchable.
 
 ## 6. Strict Invariants
 
-1. **Zero external Python dependencies at runtime.** The seven runtime modules (`config.py`, `boa.py`, `repo_map.py`, `server_ctl.py`, `harness.py`, `queue_runner.py`, `dashboard.py`) import only the Python standard library; `git` and `pytest` are the only external tools, and pytest is dev/test-only. No LangChain, AutoGen, CrewAI, Flask, FastAPI, or any other third-party package may appear in a runtime import graph. Enforced by an AST scan in `tests/test_invariants.py` (T12).
+1. **Zero external Python dependencies at runtime.** The eight runtime modules (`config.py`, `boa.py`, `repo_map.py`, `server_ctl.py`, `harness.py`, `queue_runner.py`, `dashboard.py`, `architect_compiler.py`) import only the Python standard library; `git` and `pytest` are the only external tools, and pytest is dev/test-only. No LangChain, AutoGen, CrewAI, Flask, FastAPI, or any other third-party package may appear in a runtime import graph. Enforced by an AST scan in `tests/test_invariants.py` (T12).
 2. **Zero hardcoded machine facts.** No user paths, home directories, hostnames, ports, URLs, model names, or absolute paths in runtime source; every machine fact comes from `harness_config.json` and is expanded via `os.path.expanduser`. Enforced by regex/AST scans in `tests/test_invariants.py` (T12).
 3. **Scoped isolation.** All ticket work happens in a dedicated `git worktree`; commits stage only the ticket's `scope_files` (path-scoped `git add --`); `apply_file_blocks` rejects any path escaping the worktree; worktrees are never shared across roles or projects.
 4. **Zero-skip verification.** Every ticket's scoped verify runs `.venv/bin/python -m pytest <paths> -q` in the worktree venv; a non-zero skipped count (any `verify.zero_skip_patterns` match) fails the attempt. The zero-skip rule applies to the ticket's scoped run only — never to the full suite.
-5. **Test hygiene.** Tests never call `time.sleep(` (use `threading.Barrier`/`Event` for concurrency), never touch the network or a real GPU, and use `tmp_path`/monkeypatch injection seams; every test file must import its target module cleanly so pytest is red until the ticket lands.
+5. **Test hygiene.** Tests never call `time.sleep(` (use `threading.Barrier`/`Event` for concurrency), never touch the network (loopback `127.0.0.1` servers/clients for the dashboard are allowed) or a real GPU, and use `tmp_path`/monkeypatch injection seams; every test file must import its target module cleanly so pytest is red until the ticket lands.
 6. **Atomic, resumable state.** `tasks.json`, the state file, and `MORNING_REPORT.md` are written via `atomic_write` (tmp + `os.replace`); recorded phase/worktree/branch let a crashed run be resumed or cleaned.
 7. **Single-residency VRAM batching & thermal safety.** At most one model server is resident at a time; every expansion round's planner stages complete within one residency before the implementer server starts; `thermal_guard` (config soft/hard limits + cooldowns) runs before every LLM call.
 
@@ -258,6 +263,48 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 
 - Every ticket ships pytest tests under `tests/`; the ticket's scoped gate **is** its `verify_cmd` (`.venv/bin/python -m pytest … -q`, zero skips).
 - `tests/test_harness.py` is created in T5 and **append-only** in T6–T9: later tickets add tests but never rewrite or delete existing ones. Because each scoped gate re-runs the whole file, the shared harness suite doubles as a built-in regression gate for every wiring ticket.
-- T3/T4 (`boa.py`, `repo_map.py`) and T10/T11 (`queue_runner.py`, `dashboard.py`) are parallel-safe leaves; the strictly serial chain is T5 → T6 → T7 → T8, with T12 as the final gate.
+- T3/T4 (`boa.py`, `repo_map.py`), T10/T11 (`queue_runner.py`, `dashboard.py`), T13 (`architect_compiler.py`) and T15 (release polish) are parallel-safe (T13/T15 hang off T1); the strictly serial core chain is T5 → T6 → T7 → T8, T14 (Architect Studio endpoints) follows T11+T13, and T12 remains the final full-suite gate after all fifteen tickets.
 - T12 adds `tests/test_invariants.py` (repo-wide §6 scans with generalized ticket-id checks: `^T\d+$`, unique, acyclic deps, `verify_cmd` prefix) and runs the **full suite** (`.venv/bin/python -m pytest -q`) as the closing gate.
+- End-to-end workflow suites: `tests/test_architect_compiler.py` (T13), `tests/test_dashboard_architect.py` (T14 — committed red up-front, stays red until T11+T14 land per §6.5) and `tests/test_release.py` (T15). The compiler suite is hermetic: fake `chat`/`run_cmd` seams plus one trivial `echo` subprocess check.
 - `pytest.ini` (`testpaths = tests`) keeps `examples/` and scratch dirs out of collection; pre-committed red/expansion suites never block a ticket (§3.5.3 blocks only on regressions vs baseline).
+
+## 8. Architect Studio & Offline Compiler
+
+The end-to-end workflow: brainstorm an idea in the Studio → compile it into a verified project workspace → enqueue it → the overnight harness executes it TDD-first (§3) → morning triage reports (§3.3). Every step stays 100% offline (localhost model endpoints only) and stdlib-only.
+
+### 8.1 Studio tab & endpoints (`dashboard.py`, ticket T14)
+
+The single page (§5) carries two tabs: **Monitor** (the live execution view) and **Architect Studio** — a chat pane (message list + composer), a compile panel (target workspace path + Compile button + artifact/validation output), and a queue panel (name/path/priority + Enqueue button). Vanilla JS only; no CDNs or external frameworks.
+
+| Endpoint | Request body | Response |
+|---|---|---|
+| `POST /api/architect/chat` | `{"messages": [{"role", "content"}]}` | `200 {"reply": str}`; `400` malformed body; `502 {"error"}` on model/transport failure |
+| `POST /api/architect/compile` | `{"transcript": [...] or str, "target_path": str}` | `200 {"ok": bool, "errors": [str], "written": [str]}` (`ok=false` is a valid 200 result); `400` missing fields |
+| `POST /api/architect/queue` | `{"name": str, "path": str, "priority"?: int, "allow_expansion"?: bool, "run_now"?: bool}` | `200 {"queued": true, "projects": int, "duplicate": bool}`; `400` missing name/path |
+
+- **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature.
+- **Compile wiring** (default `architect_compile`): `architect_compiler.compile_project` with the planner chat as the stage seam and the default `run_cmd`.
+- **Queue wiring** (default `architect_enqueue`): `architect_compiler.append_queue_entry` against `projects_queue.json`, deduped by exact path; `run_now: true` additionally spawns `queue_runner.py` detached via the module-level `spawn_queue_runner` seam.
+- The four handler defaults are module-level functions so tests monkeypatch them; the default chat wiring imports `chat_completion`, `ensure_server`, `resolve_endpoint` into the dashboard namespace for the same reason.
+
+### 8.2 `architect_compiler.py` — the 3-stage offline compiler (ticket T13)
+
+Pure stdlib (`ast`, `json`, `os`, `re`, `subprocess`, `pathlib`, plus `config`). The module never calls the network itself: the LLM step and the collect-only subprocess are injected seams — `chat(prompt) -> str` and `run_cmd(cmd, cwd, timeout) -> (rc, out)` (default runner: `subprocess.run` with `capture_output`). Prompt builders are deterministic pure functions of their inputs and teach any local model (Qwen4, Glimmer, Llama, Mistral, ...) the exact output contracts:
+
+1. **Stage 1 — `ARCHITECTURE.md`.** `build_architecture_prompt(transcript)`; the model must return the entire document inside a single fenced `markdown` block. `validate_architecture_md` requires all six sections as level-2 headings (numeric prefixes like `## 1. Overview` allowed) with non-empty bodies: **Overview; Directory Layout; Data & Schema Contracts; Module Boundaries & Exact Function Signatures; Error Handling & Invariants; Testability Rules**.
+2. **Stage 2 — `tasks.json`.** `build_tasks_prompt(architecture_md, transcript)`; the model must return a single fenced `json` block. `extract_fenced_json` + `validate_project_manifest` enforce: top-level `project_name` (non-empty str); every ticket carries `id` (`^T\d+$`, unique), non-empty `title`, `depends_on` referencing only earlier tickets (strict ordering ⇒ acyclic), non-empty `scope_files` that never overlap between two tickets, `spec_refs` list[str], non-empty `notes` (symbol contracts), and a zero-skip `verify_cmd`: starts with `.venv/bin/python -m pytest`, ends with `-q`, references at least one `tests/` path, and contains no selection filters (`-k`, `-m`, `--deselect`). Base rules delegate to `config.validate_manifest`.
+3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), and no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail.
+
+`compile_project(cfg, transcript, target_dir, chat, run_cmd=None) -> (ok, manifest | None, errors, written)`: stages run 1→2→3 with early return on the first stage failure; errors are stage-prefixed; each artifact is written only after its own validation passes; stage-3 files are reverted on collect failure. `append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False) -> {"projects": [...], "duplicate": bool}` atomically read-modify-writes `{"projects": [...]}`; entries carry `tasks: "tasks.json"` so `config.load_queue` accepts them.
+
+### 8.3 End-to-end offline flow
+
+Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tests/` in the target workspace) → enqueue (`projects_queue.json`) → `queue_runner.py` (T10) picks the project up by priority → the harness executes its tickets TDD-first (§3) → morning triage + `MORNING_REPORT.md` (§3.3). No step ever leaves localhost.
+
+## 9. Open-Source Release Hygiene (ticket T15)
+
+- `LICENSE` — MIT, copyright trustybeard.
+- `.gitignore` — the §0 bootstrap entries plus `harness_config.json` (the real config is never committed), `.harness_state.json`, `.harness_attempts/`, `MORNING_REPORT.md`. T15 is the only ticket allowed to extend the bootstrap file.
+- `harness_config.example.json` — the full default config mirroring §2; it must load cleanly through `config.load_config`.
+- `CONTRIBUTING.md` — venv bootstrap, config setup, the Two-Step TDD convention, the §6 invariants summary, worktree flow, Studio pointer.
+- `examples/sample_morning_report.md` — a filled example of the §3.3 report format (date header, counts, LOCAL triage, SYSTEMIC audit, squash-merge command).

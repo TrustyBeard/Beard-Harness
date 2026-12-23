@@ -1,6 +1,6 @@
 {
   "project": "beard-harness",
-  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 12 tickets (T1-T12), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify; tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T12 is the final full-suite gate. See ARCHITECTURE.md.",
+  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md.",
   "tickets": [
     {
       "id": "T1",
@@ -214,7 +214,10 @@
         "T8",
         "T9",
         "T10",
-        "T11"
+        "T11",
+        "T13",
+        "T14",
+        "T15"
       ],
       "scope_files": [
         "README.md",
@@ -223,11 +226,70 @@
         "examples/smoke_test_spec.md"
       ],
       "spec_refs": [
-        "ARCHITECTURE.md §0, §6, §7",
+        "ARCHITECTURE.md §0, §6, §7, §8",
         "HARNESS_UPGRADE_SPEC.md §2"
       ],
-      "notes": "Closing gate ticket (ARCHITECTURE.md §6, §7; spec §2). (1) examples/smoke_test_tasks.json + examples/smoke_test_spec.md - a 60-second verification project with two tickets: one straightforward passing TDD ticket (a tiny self-contained greet module implemented inside the smoke worktree) and one deliberately blocked ticket whose failure path exercises requeue hints -> MORNING_REPORT.md; the smoke config override sets escalation.tries_per_temp 1 and expansion disabled. (2) README.md - quickstart (venv bootstrap per §0, config setup, running a queue, dashboard URL), hardware notes (Pop!_OS Linux · Single RTX 5070 Ti 12GB + 32GB RAM · Basalt · Pure Python stdlib), the VRAM-batched swap architecture summary, and the Contact & Availability footer (@trustybeard on Discord). (3) tests/test_invariants.py - repo-wide scans with the GENERALIZED ticket-id checks (not hardcoded T1-T7): every ticket id in tasks.json matches ^T\\d+$, ids unique, depends_on entries exist and the graph is acyclic, every verify_cmd starts with '.venv/bin/python -m pytest' and ends with '-q'; plus a runtime-module import scan (the seven runtime modules import stdlib only - AST-based, no third-party names), a hardcoded-machine-fact regex scan over runtime source (no /home/<name> literals, no C:\\Users paths, no host:port literals outside config), and a pytest.ini testpaths assertion. (4) Full-suite gate: this ticket's verify_cmd runs the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) - the plan merges only when green. APPEND no harness tests; tests/test_invariants.py is new. No network, no GPU, no real sleeps.",
+      "notes": "Closing gate ticket (ARCHITECTURE.md §6, §7; spec §2). (1) examples/smoke_test_tasks.json + examples/smoke_test_spec.md - a 60-second verification project with two tickets: one straightforward passing TDD ticket (a tiny self-contained greet module implemented inside the smoke worktree) and one deliberately blocked ticket whose failure path exercises requeue hints -> MORNING_REPORT.md; the smoke config override sets escalation.tries_per_temp 1 and expansion disabled. (2) README.md - quickstart (venv bootstrap per §0, config setup, running a queue, dashboard URL), hardware notes (Pop!_OS Linux · Single RTX 5070 Ti 12GB + 32GB RAM · Basalt · Pure Python stdlib), the VRAM-batched swap architecture summary, and the Contact & Availability footer (@trustybeard on Discord). (3) tests/test_invariants.py - repo-wide scans with the GENERALIZED ticket-id checks (not hardcoded T1-T7): every ticket id in tasks.json matches ^T\\d+$, ids unique, depends_on entries exist and the graph is acyclic, every verify_cmd starts with '.venv/bin/python -m pytest' and ends with '-q'; plus a runtime-module import scan (the eight runtime modules (config.py, boa.py, repo_map.py, server_ctl.py, harness.py, queue_runner.py, dashboard.py, architect_compiler.py) import stdlib only - AST-based, no third-party names), a hardcoded-machine-fact regex scan over runtime source (no /home/<name> literals, no C:\\Users paths, no host:port literals outside config), and a pytest.ini testpaths assertion. (4) Full-suite gate: this ticket's verify_cmd runs the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) - the plan merges only when green. APPEND no harness tests; tests/test_invariants.py is new. No network, no GPU, no real sleeps. The gate now runs after T13-T15 land as well; T14's Studio suite (tests/test_dashboard_architect.py) is committed red up-front and stays red until T11+T14 land (ARCHITECTURE.md section 6.5).",
       "verify_cmd": ".venv/bin/python -m pytest -q"
+    },
+    {
+      "id": "T13",
+      "title": "architect_compiler.py: offline 3-stage project compiler (prompt templates + extraction validators)",
+      "status": "pending",
+      "depends_on": [
+        "T1"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "tests/test_architect_compiler.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §1, §8.2"
+      ],
+      "notes": "Create architect_compiler.py - the pure-stdlib offline 3-stage project compiler (ARCHITECTURE.md §8.2; §1 module table). Deterministic prompt templates + extraction validators that teach any local model how to emit verified artifacts from an Architect Studio brainstorm transcript. Frozen API: ARCHITECT_SYSTEM_PROMPT (the embedded Systems Architect persona string prepended by the §8.1 chat endpoint); STAGE1_SECTIONS (the six exact section names, in order); build_architecture_prompt(transcript), build_tasks_prompt(architecture_md, transcript), build_tests_prompt(architecture_md, manifest) - transcript is a list of {role, content} dicts or a plain string, builders are pure (same inputs => byte-identical prompts) and embed the exact output contracts (fenced markdown/json blocks, <file path=...> blocks, the zero-skip verify_cmd rules, the no-sleep / tmp_path-only test rules); extract_fenced_block(text, lang) -> str|None (first matching fence, 'md' aliases 'markdown'); extract_fenced_json(text) -> dict|None (None on missing fence, bad JSON, or non-object); extract_file_blocks(text) -> dict path->content (rejects absolute and traversal paths, first block wins on duplicates); validate_architecture_md(md) -> list[str] (six level-2 headings, numeric prefixes like '## 1. Overview' allowed, non-empty bodies); validate_project_manifest(manifest) -> list[str] (delegates base rules to config.validate_manifest, then enforces: project_name non-empty str; per-ticket non-empty title, non-empty notes, spec_refs list[str], depends_on referencing only EARLIER tickets (strict ordering implies acyclicity), pairwise-disjoint non-empty scope_files across tickets, verify_cmd referencing at least one tests/ path and free of -k/-m/--deselect selection filters); validate_test_source(src) -> list[str] (ast.parse success; at least one test_* function; no sleep() calls - AST Attribute time.sleep or bare sleep Name; no root-path string literals - patterns assembled from os.sep fragments (/home/, /Users/, /root/, ~/, drive letters) so the compiler source itself stays §6.2-clean); default_run_cmd(cmd, cwd, timeout=180) -> (rc, out) via subprocess.run shell + capture_output, TimeoutExpired => (124, message); append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False) -> {'projects': list, 'duplicate': bool} (atomic tmp+os.replace read-modify-write of {'projects': [...]}; appended entries carry tasks 'tasks.json' so config.load_queue accepts them; dedupe by exact path); compile_project(cfg, transcript, target_dir, chat, run_cmd=None) -> (ok, manifest|None, errors, written) implementing §8.2 stages 1-3: early return on the first stage failure, stage-prefixed error strings ('stage 2: ...'), each artifact written only after its own validation passes, stage-3 collect check via cfg.verify.sanity_collect_cmd (fallback '.venv/bin/python -m pytest --collect-only -q') scoped to the generated files and run through the run_cmd seam in the target dir - a non-zero rc deletes the generated test files (revert) and fails the compile with the clipped output tail. No network, no LLM calls of its own (chat is the injected seam), no config-file IO beyond the passed cfg dict. Tests in tests/test_architect_compiler.py (create): hermetic - fake chat seam returning scripted fenced replies, fake run_cmd recording; prompt determinism + contract markers (six section names, schema fields, fences, <file> contract, safety rules); every extractor edge (no fence, invalid JSON, non-object JSON, duplicate/absolute/traversal file blocks); validator positive/negative cases per rule above (dep ordering, scope overlap, verify filters, sleep AST, root-path literals, no test_* functions); append_queue_entry dedupe + atomicity + preserves existing entries; compile_project success path (ARCHITECTURE.md + tasks.json + tests written into tmp_path target), each stage failure path, stage-3 invalid-source and collect-failure reverts, chat exception propagation; one trivial real-subprocess check for default_run_cmd (echo). No network, no real sleeps.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_architect_compiler.py -q",
+      "result": ""
+    },
+    {
+      "id": "T14",
+      "title": "dashboard.py: Architect Studio tab + chat/compile/queue endpoints",
+      "status": "pending",
+      "depends_on": [
+        "T11",
+        "T13"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "tests/test_dashboard_architect.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §5, §8.1"
+      ],
+      "notes": "Add the Architect Studio tab + three POST endpoints to dashboard.py (ARCHITECTURE.md §8.1; extends spec §3C). Depends on T11 (dashboard.py exists) and T13 (architect_compiler.py exists). The single page gains a second tab 'Architect Studio' beside the Monitor (vanilla JS, inline assets, no CDNs): chat pane (message list + composer), compile panel (target workspace path + Compile button + artifact/validation output), queue panel (name/path/priority + Enqueue button). Endpoints per the §8.1 table: POST /api/architect/chat - validates the messages list, default architect_chat_send prepends architect_compiler.ARCHITECT_SYSTEM_PROMPT as the system message, calls server_ctl.ensure_server(cfg, 'planner_and_triage') (no-op when unmanaged / single_model_mode), config.resolve_endpoint, and the harness chat client at the role temperature; 200 {reply}, 400 malformed body, 502 {error} on model/transport failure; GET => 405 JSON. POST /api/architect/compile - body {transcript, target_path}; default architect_compile calls architect_compiler.compile_project with the planner chat wired as the stage seam and the default run_cmd; 200 {ok, errors, written} (ok=false is a valid result), 400 missing fields. POST /api/architect/queue - body {name, path, priority?=1, allow_expansion?=false, run_now?=false}; default architect_enqueue calls architect_compiler.append_queue_entry on projects_queue.json (dedupe by path); run_now additionally calls the module-level spawn_queue_runner seam (detached Popen); 200 {queued, projects, duplicate}, 400 missing name/path. dashboard.py must expose create_server(host, port, cfg=None) -> ThreadingHTTPServer (port 0 allowed) and keep the four handler defaults as module-level monkeypatchable functions; the default chat wiring imports chat_completion / ensure_server / resolve_endpoint into the dashboard namespace. §5 read-only holds for repo/state/servers - only the explicit compile target and projects_queue.json are written. Tests in tests/test_dashboard_architect.py (create; committed red up-front - stays red until T11+T14 land per §6.5): loopback-only server fixture on port 0 with thread + Event teardown; Studio tab marker in '/'; every endpoint happy path + 400/502/405 shapes; system-prompt prepending and ensure_server('planner_and_triage') via namespace fakes; queue dedupe + run_now seam recording. No external network; Event waits instead of sleeps.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_architect.py -q",
+      "result": ""
+    },
+    {
+      "id": "T15",
+      "title": "open-source release polish: LICENSE, .gitignore, example config, CONTRIBUTING, sample report",
+      "status": "pending",
+      "depends_on": [
+        "T1"
+      ],
+      "scope_files": [
+        "LICENSE",
+        ".gitignore",
+        "harness_config.example.json",
+        "CONTRIBUTING.md",
+        "examples/sample_morning_report.md",
+        "tests/test_release.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §0, §9"
+      ],
+      "notes": "Open-source release polish (ARCHITECTURE.md §9). (1) LICENSE - full MIT text, 'Copyright (c) 2026 trustybeard'. (2) .gitignore - EXTEND the pre-existing bootstrap file (T15 is the only ticket allowed to modify it per §0): keep .venv/, .pytest_cache/, __pycache__/, *.tmp and add harness_config.json, .harness_state.json, .harness_attempts/, MORNING_REPORT.md. (3) harness_config.example.json - the complete default config mirroring ARCHITECTURE.md §2 (backend, the three required roles, escalation, schedule, expansion, thermal, runtime, clipping, context, verify, dashboard, state_file); it must load cleanly through config.load_config (the tests assert this) while the real harness_config.json stays gitignored. (4) CONTRIBUTING.md - venv bootstrap (§0), copy-the-example config setup, running .venv/bin/python -m pytest -q, the Two-Step TDD convention (red suites first, then green implementations; every test file imports its target module cleanly so pytest is red until the ticket lands; never skip), a §6 invariants summary (stdlib-only runtime, zero hardcoded machine facts, zero-skip verification, atomic state writes, single model residency), the worktree flow, and a pointer to the dashboard Studio. (5) examples/sample_morning_report.md - a filled example of the §3.3 MORNING_REPORT.md format: date header, worktree/branch line, Completed/Blocked/Skipped counts, a LOCAL blocked-ticket section with diagnosis + suggested fix, a SYSTEMIC audit section, and the ready-to-merge 'git merge --squash' command; no user-specific paths. Tests in tests/test_release.py (create): LICENSE text markers; .gitignore entries (the four runtime artifacts + the bootstrap dirs); harness_config.example.json parses and config.load_config accepts it with all three roles + default temperatures; CONTRIBUTING keyword coverage (pytest, stdlib, TDD/Two-Step, the example config name); sample report structure markers. No network, no subprocess, no sleeps.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_release.py -q",
+      "result": ""
     }
   ]
 }
