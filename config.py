@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""config.py - config-driven schema loader + manifest validation (ticket T1).
+
+Pure stdlib (json, os, re, pathlib, copy). IO is limited to reading the two
+config files; no subprocess, no network, no LLM calls (ARCHITECTURE.md §1).
+Defaults mirror the seed constants exactly (§2). Frozen API (tasks.json T1):
+load_config, load_queue, get_role, resolve_endpoint, validate_manifest.
+"""
+import copy
+import json
+import os
+import re
+from pathlib import Path
+
+REQUIRED_ROLES = ("implementer", "planner_and_triage", "deep_audit")
+CUTOFF_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+TICKET_ID_RE = re.compile(r"^T\d+$")
+TICKET_ID_SUFFIX_RE = re.compile(r"^T\d+[a-z]?$")
+VERIFY_PREFIX = ".venv/bin/python -m pytest"
+
+DEFAULT_CONFIG = {
+    "backend": {
+        "host": "127.0.0.1",
+        "managed_by_harness": True,
+        "engine_dir": "~/ai/basalt",
+        "binary": "bin/basalt",
+        "serve_args": ["serve", "--config"],
+        "health_timeout_sec": 180,
+        "health_poll_interval_sec": 1.5,
+        "stop_timeout_sec": 15,
+        "max_tickets_per_session": 12,
+    },
+    "single_model_mode": False,
+    "single_model": {"url": "http://127.0.0.1:1234/v1/chat/completions", "model": "local-model"},
+    "roles": {
+        "implementer": {
+            "managed_by_harness": True,
+            "managed": {"port": 8081, "engine_config": "glimmer_32k.json"},
+            "url": "http://127.0.0.1:8081/v1/chat/completions",
+            "model": "Muse-Glimmer-1.5-30B-STQ-2.50bpw-Attn3.00",
+            "temperature": 0.7,
+            "reasoning_effort": "medium",
+        },
+        "planner_and_triage": {
+            "managed_by_harness": True,
+            "managed": {"port": 8080, "engine_config": "qwen4_128k.json"},
+            "url": "http://127.0.0.1:8080/v1/chat/completions",
+            "model": "Qwen4-35B-A3B",
+            "temperature": 0.35,
+            "reasoning_effort": "high",
+        },
+        "deep_audit": {
+            "managed_by_harness": True,
+            "managed": {"port": 8081, "engine_config": "glimmer_128k.json"},
+            "url": "http://127.0.0.1:8081/v1/chat/completions",
+            "model": "Muse-Glimmer-1.5-30B-STQ-2.50bpw-Attn3.00",
+            "temperature": 0.7,
+            "reasoning_effort": "high",
+        },
+    },
+    "escalation": {"temperatures": [0.7, 0.95, 1.15], "tries_per_temp": 3},
+    "schedule": {"cutoff": "14:30", "max_ticket_passes": 3},
+    "expansion": {"enabled": True, "rounds_max": 4},
+    "thermal": {
+        "enabled": True,
+        "soft_limit_c": 78,
+        "hard_limit_c": 86,
+        "soft_cooldown_sec": 15,
+        "hard_cooldown_sec": 45,
+        "poll_command": ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+    },
+    "runtime": {"cmd_timeout_sec": 180, "chat_timeout_sec": 1800},
+    "clipping": {"pytest_head": 1300, "pytest_tail": 1800, "result_head": 1000,
+                 "result_tail": 2000, "doc_head": 9000},
+    "context": {
+        "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md"],
+        "extra_context_globs": [],
+        "repo_map": {"enabled": True, "max_chars": 12000, "include_globs": ["*.py"],
+                     "exclude_dirs": [".venv", ".git", "__pycache__", "build", "dist"]},
+    },
+    "verify": {
+        "zero_skip_patterns": [r"\b[1-9]\d*\s+skipped\b"],
+        "sanity_collect_cmd": ".venv/bin/python -m pytest --collect-only -q",
+        "regression_cmd": None,
+    },
+    "dashboard": {"host": "127.0.0.1", "port": 8090},
+    "state_file": ".harness_state.json",
+}
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_str(v):
+    return isinstance(v, str)
+
+
+def _deep_merge(base, over):
+    out = dict(base)
+    for key, val in over.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], val)
+        else:
+            out[key] = val
+    return out
+
+
+def _validate_config(cfg):
+    errs = []
+    b = cfg.get("backend", {})
+    if not isinstance(b, dict):
+        return ["backend must be an object"]
+    if not _is_str(b.get("host")):
+        errs.append("backend.host must be a string")
+    if not isinstance(b.get("managed_by_harness"), bool):
+        errs.append("backend.managed_by_harness must be a bool")
+    if not _is_str(b.get("engine_dir")) or not b.get("engine_dir", "").strip():
+        errs.append("backend.engine_dir must be a non-empty string")
+    if not _is_str(b.get("binary")) or not b.get("binary", "").strip():
+        errs.append("backend.binary must be a non-empty string")
+    sa = b.get("serve_args")
+    if not isinstance(sa, list) or not all(isinstance(x, str) for x in sa):
+        errs.append("backend.serve_args must be a list of strings")
+    for key in ("health_timeout_sec", "health_poll_interval_sec", "stop_timeout_sec"):
+        if not _is_num(b.get(key)) or b.get(key) <= 0:
+            errs.append(f"backend.{key} must be a number > 0")
+    if not _is_int(b.get("max_tickets_per_session")) or b.get("max_tickets_per_session", 0) < 1:
+        errs.append("backend.max_tickets_per_session must be an int >= 1")
+    if not isinstance(cfg.get("single_model_mode"), bool):
+        errs.append("single_model_mode must be a bool")
+    if cfg.get("single_model_mode"):
+        sm = cfg.get("single_model", {})
+        if not isinstance(sm, dict) or not _is_str(sm.get("url")) or not sm.get("url", "").strip():
+            errs.append("single_model.url must be a non-empty string when single_model_mode")
+        if not isinstance(sm, dict) or not _is_str(sm.get("model")) or not sm.get("model", "").strip():
+            errs.append("single_model.model must be a non-empty string when single_model_mode")
+    roles = cfg.get("roles", {})
+    if not isinstance(roles, dict):
+        errs.append("roles must be an object")
+    else:
+        for rname in REQUIRED_ROLES:
+            r = roles.get(rname)
+            if not isinstance(r, dict):
+                errs.append(f"roles.{rname} must be an object")
+                continue
+            if not _is_str(r.get("model")) or not r.get("model", "").strip():
+                errs.append(f"roles.{rname}.model must be a non-empty string")
+            if "url" in r and (not _is_str(r["url"]) or not r["url"].strip()):
+                errs.append(f"roles.{rname}.url must be a non-empty string")
+            if "url" not in r and not isinstance(r.get("managed"), dict):
+                errs.append(f"roles.{rname} needs an explicit url or a managed port")
+            if not _is_num(r.get("temperature")):
+                errs.append(f"roles.{rname}.temperature must be a number")
+            if "managed_by_harness" in r and not isinstance(r["managed_by_harness"], bool):
+                errs.append(f"roles.{rname}.managed_by_harness must be a bool")
+            m = r.get("managed")
+            if m is not None:
+                if not isinstance(m, dict):
+                    errs.append(f"roles.{rname}.managed must be an object")
+                else:
+                    if not _is_int(m.get("port")) or not (1 <= m.get("port", 0) <= 65535):
+                        errs.append(f"roles.{rname}.managed.port must be an int port")
+                    if not _is_str(m.get("engine_config")) or not m.get("engine_config", "").strip():
+                        errs.append(f"roles.{rname}.managed.engine_config must be a non-empty string")
+            if "reasoning_effort" in r and not _is_str(r["reasoning_effort"]):
+                errs.append(f"roles.{rname}.reasoning_effort must be a string")
+    esc = cfg.get("escalation", {})
+    temps = esc.get("temperatures")
+    if not isinstance(temps, list) or not temps:
+        errs.append("escalation.temperatures must be a non-empty list")
+    elif not all(_is_num(t) for t in temps):
+        errs.append("escalation.temperatures must be numbers")
+    elif any(temps[i] >= temps[i + 1] for i in range(len(temps) - 1)):
+        errs.append("escalation.temperatures must be strictly ascending")
+    if not _is_int(esc.get("tries_per_temp")) or esc.get("tries_per_temp", 0) < 1:
+        errs.append("escalation.tries_per_temp must be an int >= 1")
+    sch = cfg.get("schedule", {})
+    cutoff = sch.get("cutoff")
+    if not _is_str(cutoff) or not CUTOFF_RE.fullmatch(cutoff):
+        errs.append("schedule.cutoff must be 'HH:MM' in 24-hour form")
+    if not _is_int(sch.get("max_ticket_passes")) or sch.get("max_ticket_passes", 0) < 1:
+        errs.append("schedule.max_ticket_passes must be an int >= 1")
+    exp = cfg.get("expansion", {})
+    if not isinstance(exp.get("enabled"), bool):
+        errs.append("expansion.enabled must be a bool")
+    if not _is_int(exp.get("rounds_max")) or exp.get("rounds_max", 0) < 0:
+        errs.append("expansion.rounds_max must be an int >= 0")
+    th = cfg.get("thermal", {})
+    if not isinstance(th.get("enabled"), bool):
+        errs.append("thermal.enabled must be a bool")
+    for key in ("soft_limit_c", "hard_limit_c"):
+        if not _is_num(th.get(key)):
+            errs.append(f"thermal.{key} must be a number")
+    for key in ("soft_cooldown_sec", "hard_cooldown_sec"):
+        if not _is_num(th.get(key)) or th.get(key, -1) < 0:
+            errs.append(f"thermal.{key} must be a number >= 0")
+    pc = th.get("poll_command")
+    if not isinstance(pc, list) or not pc or not all(isinstance(x, str) for x in pc):
+        errs.append("thermal.poll_command must be a non-empty list of strings")
+    rt = cfg.get("runtime", {})
+    for key in ("cmd_timeout_sec", "chat_timeout_sec"):
+        if not _is_int(rt.get(key)) or rt.get(key, 0) <= 0:
+            errs.append(f"runtime.{key} must be an int > 0")
+    cl = cfg.get("clipping", {})
+    for key in ("pytest_head", "pytest_tail", "result_head", "result_tail", "doc_head"):
+        if not _is_int(cl.get(key)) or cl.get(key, 0) <= 0:
+            errs.append(f"clipping.{key} must be an int > 0")
+    ctx = cfg.get("context", {})
+    for key in ("default_docs", "extra_context_globs"):
+        val = ctx.get(key)
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            errs.append(f"context.{key} must be a list of strings")
+    rm = ctx.get("repo_map", {})
+    if not isinstance(rm, dict):
+        errs.append("context.repo_map must be an object")
+    else:
+        if not isinstance(rm.get("enabled"), bool):
+            errs.append("context.repo_map.enabled must be a bool")
+        if not _is_int(rm.get("max_chars")) or rm.get("max_chars", 0) <= 0:
+            errs.append("context.repo_map.max_chars must be an int > 0")
+        for key in ("include_globs", "exclude_dirs"):
+            val = rm.get(key)
+            if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                errs.append(f"context.repo_map.{key} must be a list of strings")
+    v = cfg.get("verify", {})
+    zsp = v.get("zero_skip_patterns")
+    if not isinstance(zsp, list) or not all(isinstance(x, str) for x in zsp):
+        errs.append("verify.zero_skip_patterns must be a list of regex strings")
+    else:
+        for pat in zsp:
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                errs.append(f"verify.zero_skip_patterns invalid regex {pat!r}: {exc}")
+    if not _is_str(v.get("sanity_collect_cmd")) or not v.get("sanity_collect_cmd", "").strip():
+        errs.append("verify.sanity_collect_cmd must be a non-empty string")
+    if v.get("regression_cmd") is not None and not _is_str(v.get("regression_cmd")):
+        errs.append("verify.regression_cmd must be null or a string")
+    d = cfg.get("dashboard", {})
+    if not _is_str(d.get("host")):
+        errs.append("dashboard.host must be a string")
+    if not _is_int(d.get("port")) or not (1 <= d.get("port", 0) <= 65535):
+        errs.append("dashboard.port must be an int port")
+    if not _is_str(cfg.get("state_file")) or not cfg.get("state_file", "").strip():
+        errs.append("state_file must be a non-empty string")
+    return errs
+
+
+def load_config(path="harness_config.json"):
+    """Load, deep-merge defaults into, validate, and expand path-like values."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("config root must be a JSON object")
+    cfg = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), data)
+    errs = _validate_config(cfg)
+    if errs:
+        raise ValueError("invalid harness config: " + "; ".join(errs))
+    cfg["backend"]["engine_dir"] = os.path.expanduser(cfg["backend"]["engine_dir"])
+    return cfg
+
+
+def load_queue(path="projects_queue.json"):
+    """Load + validate projects_queue.json -> list of project dicts (paths expanded)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
+        raise ValueError("projects queue must be an object with a 'projects' list")
+    out = []
+    for i, proj in enumerate(data["projects"]):
+        if not isinstance(proj, dict):
+            raise ValueError(f"queue entry {i} must be an object")
+        for key in ("name", "path", "tasks"):
+            if not _is_str(proj.get(key)) or not proj.get(key, "").strip():
+                raise ValueError(f"queue entry {i}: '{key}' must be a non-empty string")
+        if not _is_int(proj.get("priority")) or proj["priority"] < 1:
+            raise ValueError(f"queue entry {i}: 'priority' must be an int >= 1")
+        if not isinstance(proj.get("allow_expansion"), bool):
+            raise ValueError(f"queue entry {i}: 'allow_expansion' must be a bool")
+        overrides = proj.get("config_overrides", {})
+        if not isinstance(overrides, dict):
+            raise ValueError(f"queue entry {i}: 'config_overrides' must be an object")
+        proj = dict(proj)
+        proj["config_overrides"] = overrides
+        proj["path"] = os.path.expanduser(proj["path"])
+        out.append(proj)
+    return out
+
+
+def get_role(cfg, role):
+    roles = cfg.get("roles", {})
+    if role not in REQUIRED_ROLES or not isinstance(roles.get(role), dict):
+        raise ValueError(f"unknown or invalid role: {role}")
+    return roles[role]
+
+
+def resolve_endpoint(cfg, role):
+    """(url, model) for a role, honoring single_model_mode / single_model."""
+    if cfg.get("single_model_mode"):
+        sm = cfg.get("single_model", {})
+        return sm["url"], sm["model"]
+    r = get_role(cfg, role)
+    url = r.get("url")
+    if not url:
+        managed = r.get("managed") or {}
+        if managed.get("port"):
+            url = f"http://{cfg['backend']['host']}:{managed['port']}/v1/chat/completions"
+        else:
+            raise ValueError(f"role '{role}' has neither url nor managed.port")
+    return url, r["model"]
+
+
+def validate_manifest(manifest, allow_subticket_suffix=False):
+    """Return a list of error strings; empty list = valid manifest (§6, §7).
+
+    With allow_subticket_suffix=True, ticket ids may carry one lowercase
+    suffix (^T\\d+[a-z]?$) for runtime re-scoped sub-tickets (§3.3).
+    """
+    if not isinstance(manifest, dict):
+        return ["manifest must be a JSON object"]
+    tickets = manifest.get("tickets")
+    if not isinstance(tickets, list):
+        return ["manifest must have a 'tickets' list"]
+    id_re = TICKET_ID_SUFFIX_RE if allow_subticket_suffix else TICKET_ID_RE
+    errs = []
+    ids = []
+    deps_map = {}
+    for i, t in enumerate(tickets):
+        if not isinstance(t, dict):
+            errs.append(f"ticket {i}: must be an object")
+            continue
+        tid = t.get("id")
+        if not _is_str(tid) or not id_re.fullmatch(tid):
+            errs.append(f"ticket {i}: id {tid!r} invalid (pattern {id_re.pattern})")
+            continue
+        ids.append(tid)
+        scope = t.get("scope_files")
+        if not isinstance(scope, list) or not scope or not all(_is_str(s) and s for s in scope):
+            errs.append(f"ticket {tid}: scope_files must be a non-empty list of strings")
+        verify = t.get("verify_cmd")
+        if not _is_str(verify):
+            errs.append(f"ticket {tid}: verify_cmd must be a string")
+        else:
+            v = verify.strip()
+            if not v.startswith(VERIFY_PREFIX) or not v.endswith("-q"):
+                errs.append(f"ticket {tid}: verify_cmd must start with {VERIFY_PREFIX!r} and end with '-q'")
+        deps = t.get("depends_on", [])
+        if not isinstance(deps, list) or not all(_is_str(d) for d in deps):
+            errs.append(f"ticket {tid}: depends_on must be a list of strings")
+        else:
+            deps_map[tid] = deps
+    seen = set()
+    for tid in ids:
+        if tid in seen:
+            errs.append(f"duplicate ticket id: {tid}")
+        seen.add(tid)
+    idset = set(ids)
+    for tid, deps in deps_map.items():
+        for d in deps:
+            if d not in idset:
+                errs.append(f"ticket {tid}: depends_on unknown id {d}")
+    graph = {tid: set() for tid in idset}
+    indeg = {tid: 0 for tid in idset}
+    for tid, deps in deps_map.items():
+        for d in deps:
+            if d in idset and d != tid and tid not in graph[d]:
+                graph[d].add(tid)
+                indeg[tid] += 1
+    for tid, deps in deps_map.items():
+        if tid in deps:
+            errs.append(f"ticket {tid}: depends_on itself")
+    queue = [tid for tid in sorted(idset) if indeg[tid] == 0]
+    processed = 0
+    while queue:
+        node = queue.pop()
+        processed += 1
+        for nxt in graph[node]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                queue.append(nxt)
+    if processed < len(idset):
+        stuck = sorted(tid for tid in idset if indeg[tid] > 0)
+        errs.append("dependency cycle among tickets: " + ", ".join(stuck))
+    return errs

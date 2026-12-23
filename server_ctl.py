@@ -1,4 +1,14 @@
 #!/usr/bin/env python3
+"""server_ctl.py - config-driven model-server lifecycle manager (ticket T2).
+
+ARCHITECTURE.md §1-§2, invariant §6.7 (at most one resident server). No
+hardcoded binaries/ports/paths; when single_model_mode or the role/backend
+managed_by_harness is false, ensure_server/stop_active_server are no-ops.
+Frozen API (tasks.json T2): ensure_server, stop_active_server,
+note_ticket_completed, role_url. Module-level ACTIVE_PROC/ACTIVE_ROLE/
+TICKETS_SINCE_RESTART globals support test injection + session recycling;
+_sleep indirection keeps unit tests from ever really waiting.
+"""
 import json
 import os
 import signal
@@ -7,40 +17,48 @@ import time
 import urllib.request
 from pathlib import Path
 
-BASALT_DIR = Path.home() / "ai" / "basalt"
-BASALT_BIN = BASALT_DIR / "bin" / "basalt"
-HOST = "127.0.0.1"
-
-CONFIG_MAP = {
-    "glimmer_32k": (8081, BASALT_DIR / "glimmer_32k.json"),
-    "glimmer_128k": (8081, BASALT_DIR / "glimmer_128k.json"),
-    "qwen4": (8080, BASALT_DIR / "qwen4_128k.json"),
-}
+from config import get_role
 
 ACTIVE_PROC: subprocess.Popen | None = None
 ACTIVE_ROLE: str | None = None
 TICKETS_SINCE_RESTART: int = 0
-MAX_TICKETS_PER_SESSION: int = 12
 
-def stop_active_server() -> None:
-    global ACTIVE_PROC, ACTIVE_ROLE, TICKETS_SINCE_RESTART
-    if ACTIVE_PROC and ACTIVE_PROC.poll() is None:
-        os.killpg(os.getpgid(ACTIVE_PROC.pid), signal.SIGTERM)
-        try:
-            ACTIVE_PROC.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            os.killpg(os.getpgid(ACTIVE_PROC.pid), signal.SIGKILL)
-    ACTIVE_PROC = None
-    ACTIVE_ROLE = None
-    TICKETS_SINCE_RESTART = 0
-    time.sleep(2)
+SETTLE_SLEEP_SEC = 2.0
+_sleep = time.sleep  # test seam: injected fake never really sleeps
 
-def wait_for_health(port: int, timeout_sec: int = 180) -> None:
-    url = f"http://{HOST}:{port}/v1/models"
-    deadline = time.time() + timeout_sec
+
+def _managed(cfg, role_dict):
+    backend = cfg.get("backend", {})
+    return bool(backend.get("managed_by_harness", True)) and bool(role_dict.get("managed_by_harness", True))
+
+
+def role_url(cfg, role):
+    """Chat-completions URL for a role (single_model_mode collapses all roles)."""
+    if cfg.get("single_model_mode"):
+        return cfg["single_model"]["url"]
+    r = get_role(cfg, role)
+    url = r.get("url")
+    if url:
+        return url
+    managed = r.get("managed") or {}
+    if managed.get("port"):
+        return f"http://{cfg['backend']['host']}:{managed['port']}/v1/chat/completions"
+    raise ValueError(f"role '{role}' has neither url nor managed.port")
+
+
+def wait_for_health(cfg, role):
+    """Poll http://{host}:{port}/v1/models until 200 with non-empty data."""
+    role_dict = get_role(cfg, role)
+    managed = role_dict.get("managed") or {}
+    port = managed.get("port")
+    if port is None:
+        raise ValueError(f"role '{role}' has no managed.port to health-poll")
+    url = f"http://{cfg['backend']['host']}:{port}/v1/models"
+    backend = cfg["backend"]
+    deadline = time.time() + backend["health_timeout_sec"]
     while time.time() < deadline:
         if ACTIVE_PROC is not None and ACTIVE_PROC.poll() is not None:
-            raise RuntimeError(f"Basalt server exited prematurely with code {ACTIVE_PROC.returncode}")
+            raise RuntimeError(f"model server exited prematurely with code {ACTIVE_PROC.returncode}")
         try:
             with urllib.request.urlopen(url, timeout=2) as resp:
                 if resp.status == 200:
@@ -49,30 +67,64 @@ def wait_for_health(port: int, timeout_sec: int = 180) -> None:
                         return
         except Exception:
             pass
-        time.sleep(1.5)
-    raise TimeoutError(f"Basalt server on port {port} failed health check within {timeout_sec}s")
+        _sleep(backend["health_poll_interval_sec"])
+    raise TimeoutError(f"model server on port {port} failed health check within {backend['health_timeout_sec']}s")
 
-def ensure_server(role: str, force_restart: bool = False) -> None:
+
+def stop_active_server(cfg):
+    """SIGTERM the resident server (SIGKILL after stop_timeout_sec); reset globals.
+
+    True no-op when nothing is resident: no signals, no settle sleep.
+    """
     global ACTIVE_PROC, ACTIVE_ROLE, TICKETS_SINCE_RESTART
-    if role not in CONFIG_MAP:
-        raise ValueError(f"Unknown server role: {role}")
-
-    if (
-        not force_restart
-        and ACTIVE_ROLE == role
-        and ACTIVE_PROC is not None
-        and ACTIVE_PROC.poll() is None
-        and TICKETS_SINCE_RESTART < MAX_TICKETS_PER_SESSION
-    ):
+    if ACTIVE_PROC is None and ACTIVE_ROLE is None:
         return
+    backend = cfg.get("backend", {}) if isinstance(cfg, dict) else {}
+    stop_timeout = backend.get("stop_timeout_sec", 15)
+    if ACTIVE_PROC is not None and ACTIVE_PROC.poll() is None:
+        try:
+            os.killpg(os.getpgid(ACTIVE_PROC.pid), signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            ACTIVE_PROC.wait(timeout=stop_timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(ACTIVE_PROC.pid), signal.SIGKILL)
+            except OSError:
+                pass
+    ACTIVE_PROC = None
+    ACTIVE_ROLE = None
+    TICKETS_SINCE_RESTART = 0
+    _sleep(SETTLE_SLEEP_SEC)
 
-    stop_active_server()
-    port, cfg_path = CONFIG_MAP[role]
-    cmd = [str(BASALT_BIN), "serve", "--config", str(cfg_path)]
-    ACTIVE_PROC = subprocess.Popen(cmd, cwd=BASALT_DIR, start_new_session=True)
+
+def ensure_server(cfg, role, force_restart=False):
+    """Make `role` the single resident server (reuse when healthy, recycle by session)."""
+    global ACTIVE_PROC, ACTIVE_ROLE
+    role_dict = get_role(cfg, role)
+    if cfg.get("single_model_mode") or not _managed(cfg, role_dict):
+        return  # endpoint is externally managed: no-op
+    backend = cfg["backend"]
+    max_tickets = backend.get("max_tickets_per_session", 12)
+    if (not force_restart
+            and ACTIVE_ROLE == role
+            and ACTIVE_PROC is not None
+            and ACTIVE_PROC.poll() is None
+            and TICKETS_SINCE_RESTART < max_tickets):
+        return  # reuse the resident server
+    stop_active_server(cfg)
+    managed = role_dict.get("managed") or {}
+    engine_dir = Path(os.path.expanduser(backend["engine_dir"]))
+    engine_config = managed.get("engine_config")
+    if not engine_config:
+        raise ValueError(f"role '{role}' is managed but has no managed.engine_config")
+    cmd = [backend["binary"], *backend["serve_args"], str(engine_dir / engine_config)]
+    ACTIVE_PROC = subprocess.Popen(cmd, cwd=str(engine_dir), start_new_session=True)
     ACTIVE_ROLE = role
-    wait_for_health(port)
+    wait_for_health(cfg, role)
 
-def note_ticket_completed() -> None:
+
+def note_ticket_completed():
     global TICKETS_SINCE_RESTART
     TICKETS_SINCE_RESTART += 1

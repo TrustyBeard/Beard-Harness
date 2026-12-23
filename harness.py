@@ -1,4 +1,14 @@
 #!/usr/bin/env python3
+"""harness.py - core isolated-worktree execution engine (tickets T5-T7).
+
+Config-driven: every machine fact comes from harness_config.json via config.py
+(ARCHITECTURE.md §6.2 - no hardcoded user paths/models). Frozen contract
+(tasks.json T5): execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts)
+with AttemptRecord dicts per §3.1. BoA escalation/synthesis/re-scoping
+(§3.2-§3.3, T6) and the four stdlib primitives' wiring (§3.5, T7) are
+implemented here. The 4-stage expansion loop (§4, T8) and generalized morning
+triage (§3.3, T9) are clearly-marked single-point hooks for their tickets.
+"""
 import datetime
 import json
 import os
@@ -9,69 +19,55 @@ import time
 import urllib.request
 from pathlib import Path
 
+import boa
+import config
+import repo_map
 from server_ctl import ensure_server, note_ticket_completed, stop_active_server
 
-HOST = "127.0.0.1"
-GLIMMER_URL = f"http://{HOST}:8081/v1/chat/completions"
-QWEN_URL = f"http://{HOST}:8080/v1/chat/completions"
-GLIMMER_MODEL = "Muse-Glimmer-1.5-30B-STQ-2.50bpw-Attn3.00"
-QWEN_MODEL = "Qwen4-35B-A3B"
-
-CUTOFF_HOUR = 14
-CUTOFF_MINUTE = 30
-TEMPERATURES = (0.7, 0.95, 1.15)
-TRIES_PER_TEMP = 3
-EXPANSION_ROUNDS_MAX = 4
-MAX_TICKET_PASSES = 3
-CMD_TIMEOUT_SEC = 180
-GPU_TEMP_SOFT_LIMIT_C = 78
-GPU_TEMP_HARD_LIMIT_C = 86
-
 FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)\n?</file>', re.DOTALL)
+ATTEMPTS_DIR = ".harness_attempts"
+_sleep = time.sleep  # test seam for thermal cooldowns
 
-def atomic_write(path: Path, content: str) -> None:
+
+def atomic_write(path, content):
+    path = Path(path)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, path)
 
-def get_gpu_temp() -> int | None:
+
+def get_gpu_temp(cfg):
     try:
         out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
-            text=True,
-            timeout=5,
+            cfg["thermal"]["poll_command"], text=True, timeout=5,
         ).strip()
         return int(out.splitlines()[0])
     except Exception:
         return None
 
-def thermal_guard() -> None:
-    temp = get_gpu_temp()
+
+def thermal_guard(cfg):
+    """§6.7: run before every LLM call; config soft/hard limits + cooldowns."""
+    thermal = cfg.get("thermal", {})
+    if not thermal.get("enabled", False):
+        return
+    temp = get_gpu_temp(cfg)
     if temp is None:
         return
-    if temp >= GPU_TEMP_HARD_LIMIT_C:
-        print(f"[thermal] GPU at {temp}C (>= {GPU_TEMP_HARD_LIMIT_C}C hard limit); cooling for 45s...")
-        time.sleep(45)
-    elif temp >= GPU_TEMP_SOFT_LIMIT_C:
-        print(f"[thermal] GPU at {temp}C (>= {GPU_TEMP_SOFT_LIMIT_C}C); brief 15s cooldown...")
-        time.sleep(15)
+    if temp >= thermal["hard_limit_c"]:
+        print(f"[thermal] GPU at {temp}C (>={thermal['hard_limit_c']}C hard limit); "
+              f"cooling for {thermal['hard_cooldown_sec']}s...")
+        _sleep(thermal["hard_cooldown_sec"])
+    elif temp >= thermal["soft_limit_c"]:
+        print(f"[thermal] GPU at {temp}C (>={thermal['soft_limit_c']}C); "
+              f"brief {thermal['soft_cooldown_sec']}s cooldown...")
+        _sleep(thermal["soft_cooldown_sec"])
 
-def run_cmd(
-    cmd: list[str] | str,
-    cwd: Path,
-    shell: bool = False,
-    timeout: int = CMD_TIMEOUT_SEC,
-    env: dict[str, str] | None = None,
-) -> tuple[int, str]:
+
+def run_cmd(cmd, cwd, shell=False, timeout=180, env=None):
     proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        shell=shell,
-        text=True,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
+        cmd, cwd=cwd, shell=shell, text=True, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
     )
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
@@ -81,7 +77,8 @@ def run_cmd(
         proc.communicate()
         return 124, f"Command timed out after {timeout}s and process group was killed."
 
-def chat_completion(url: str, model: str, messages: list[dict], temperature: float = 1.0) -> str:
+
+def chat_completion(url, model, messages, temperature=1.0, timeout=1800):
     payload = json.dumps({
         "model": model,
         "messages": messages,
@@ -93,15 +90,23 @@ def chat_completion(url: str, model: str, messages: list[dict], temperature: flo
         data=payload,
         headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
     )
-    with urllib.request.urlopen(req, timeout=1800) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return data["choices"][0]["message"]["content"]
 
-def past_cutoff() -> bool:
-    now = datetime.datetime.now()
-    return (now.hour, now.minute) >= (CUTOFF_HOUR, CUTOFF_MINUTE)
 
-def setup_worktree(repo_root: Path) -> tuple[Path, str]:
+def parse_cutoff(cutoff_str):
+    hour, minute = cutoff_str.split(":")
+    return int(hour), int(minute)
+
+
+def past_cutoff(cfg):
+    now = datetime.datetime.now()
+    return (now.hour, now.minute) >= parse_cutoff(cfg["schedule"]["cutoff"])
+
+
+def setup_worktree(repo_root):
+    repo_root = Path(repo_root)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M")
     tag = f"pre-overnight-{stamp}"
     branch = f"agent/overnight-{stamp}"
@@ -112,39 +117,89 @@ def setup_worktree(repo_root: Path) -> tuple[Path, str]:
         raise RuntimeError(f"Failed to create worktree: {out}")
     return wt_dir, branch
 
-def extract_doc_paths(spec_refs: list[str]) -> list[str]:
+
+def verify_env(wt_dir):
+    """Environment for running a ticket's verify_cmd inside the worktree.
+
+    Callers must pass cwd=wt_dir so the relative `.venv/bin/python` in
+    verify_cmd and PYTHONPATH="." resolve inside the worktree. Never
+    resolve() the venv python symlink: it chains to the system interpreter
+    (which has no pytest) - that broke every scoped verification in the
+    seed's overnight runs.
+    """
+    wt_venv = Path(wt_dir) / ".venv"
+    env = dict(os.environ)
+    env["VIRTUAL_ENV"] = str(wt_venv)
+    env["PATH"] = f"{wt_venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    env["PYTHONPATH"] = "."
+    return env
+
+
+def run_scoped_verify(wt_dir, ticket, timeout=180):
+    """Run the ticket's verify_cmd verbatim inside the worktree's .venv."""
+    return run_cmd(ticket["verify_cmd"], cwd=wt_dir, shell=True,
+                   env=verify_env(wt_dir), timeout=timeout)
+
+
+def commit_scope(wt_dir, ticket, message=None, timeout=180):
+    """Stage only the ticket's scope_files and commit them (path-scoped)."""
+    add_rc, add_out = run_cmd(["git", "add", "--", *ticket["scope_files"]], cwd=wt_dir, timeout=timeout)
+    if add_rc != 0:
+        return False, f"git add failed: {add_out}"
+    staged_rc, _ = run_cmd(["git", "diff", "--cached", "--quiet"], cwd=wt_dir, timeout=timeout)
+    if staged_rc == 0:
+        return True, f"already committed on HEAD ({', '.join(ticket['scope_files'])})"
+    msg = message or f"agent({ticket['id']}): {ticket['title']}"
+    commit_rc, commit_out = run_cmd(["git", "commit", "-m", msg], cwd=wt_dir, timeout=timeout)
+    if commit_rc != 0:
+        return False, f"git commit failed: {commit_out}"
+    return True, f"committed {', '.join(ticket['scope_files'])}"
+
+
+def extract_doc_paths(spec_refs, cfg):
     seen = []
-    for ref in spec_refs:
+    for ref in spec_refs or []:
         fname = ref.split()[0].strip()
-        if fname not in seen:
+        if fname and fname not in seen:
             seen.append(fname)
-    for default_doc in ("ARCHITECTURE.md", "docs/API_SPECS.md"):
+    for default_doc in cfg.get("context", {}).get("default_docs", []):
         if default_doc not in seen:
             seen.append(default_doc)
     return seen
 
-def build_ticket_prompt(wt_dir: Path, ticket: dict, prior_summary: str = "") -> list[dict]:
+
+def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=None):
+    wt_dir = Path(wt_dir)
+    doc_head = cfg.get("clipping", {}).get("doc_head", 9000)
     system_prompt = (
         "You are an autonomous software engineer executing a single scoped ticket.\n"
         "Output ONLY complete updated files wrapped in exact XML tags:\n"
         '<file path="relative/path.py">\n...full file contents...\n</file>\n'
         "Do not omit lines or use placeholders. Edit only the ticket's scope_files."
     )
-
     static_docs = []
-    for doc_rel in extract_doc_paths(ticket.get("spec_refs", [])):
+    seen_docs = set()
+
+    def _add_doc(rel, text):
+        if rel in seen_docs:
+            return
+        seen_docs.add(rel)
+        static_docs.append(f'<doc path="{rel}">\n{boa.clip(text, doc_head, 0)}\n</doc>')
+
+    for doc_rel in extract_doc_paths(ticket.get("spec_refs", []), cfg):
         p = wt_dir / doc_rel
         if p.exists():
-            static_docs.append(f'<doc path="{doc_rel}">\n{p.read_text(encoding="utf-8")}\n</doc>')
-
-    models_p = wt_dir / "voxsnip" / "models.py"
-    if models_p.exists() and "voxsnip/models.py" not in ticket.get("scope_files", []):
-        static_docs.append(f'<doc path="voxsnip/models.py">\n{models_p.read_text(encoding="utf-8")}\n</doc>')
-
+            _add_doc(doc_rel, p.read_text(encoding="utf-8"))
+    for glob in cfg.get("context", {}).get("extra_context_globs", []):
+        for p in sorted(wt_dir.glob(glob)):
+            if p.is_file():
+                _add_doc(p.relative_to(wt_dir).as_posix(), p.read_text(encoding="utf-8"))
     for test_rel in re.findall(r"(tests/[^\s]+\.py)", ticket.get("verify_cmd", "")):
         tp = wt_dir / test_rel
         if tp.exists():
-            static_docs.append(f'<doc path="{test_rel}">\n{tp.read_text(encoding="utf-8")}\n</doc>')
+            _add_doc(test_rel, tp.read_text(encoding="utf-8"))
+    if repo_map_blob:
+        static_docs.append(f'<doc path="repo-map">\n{repo_map_blob}\n</doc>')
 
     target_blobs = []
     for f_rel in ticket["scope_files"]:
@@ -158,15 +213,17 @@ def build_ticket_prompt(wt_dir: Path, ticket: dict, prior_summary: str = "") -> 
         "## Target Files (Only Edit These)\n" + "\n\n".join(target_blobs),
     ]
     if prior_summary:
-        user_parts.append(f"## Summary of Prior Temperature Round Failures (Avoid Repeating)\n{prior_summary}")
-
+        user_parts.append(
+            "## Summary of Prior Temperature Round Failures (Avoid Repeating)\n" + prior_summary
+        )
     return [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": "\n\n".join(p for p in user_parts if p.strip())},
     ]
 
-def apply_file_blocks(wt_dir: Path, response_text: str, allowed_files: set[str]) -> list[str]:
-    # Strip any <think>...</think> reasoning block if present
+
+def apply_file_blocks(wt_dir, response_text, allowed_files):
+    wt_dir = Path(wt_dir)
     cleaned = re.sub(r"<think>.*?</think>", "", response_text, flags=re.DOTALL).strip()
     written = []
     for rel_path, content in FILE_BLOCK_RE.findall(cleaned):
@@ -179,8 +236,7 @@ def apply_file_blocks(wt_dir: Path, response_text: str, allowed_files: set[str])
         dest.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(dest, content + ("\n" if not content.endswith("\n") else ""))
         written.append(rel_clean)
-
-    # Fallback: if model used standard ```python fenced block on a single-file ticket
+    # Fallback: standard fenced block on a single-file ticket.
     if not written and len(allowed_files) == 1:
         fenced = re.findall(r"```(?:python)?\n(.*?)\n```", cleaned, flags=re.DOTALL)
         if fenced:
@@ -191,237 +247,497 @@ def apply_file_blocks(wt_dir: Path, response_text: str, allowed_files: set[str])
             written.append(rel_clean)
     return written
 
-def verify_passed(rc: int, test_out: str) -> bool:
-    if rc != 0:
-        return False
-    # Zero-skip rule (tasks.json done_rule) applies to the ticket's scoped test
-    # run only — never to the full suite. A skipped scoped test means the
-    # module's importorskip guard still fired, i.e. the ticket did not land.
-    if re.search(r"\b[1-9]\d*\s+skipped\b", test_out):
-        return False
-    return True
 
+def snapshot_attempt(wt_dir, ticket, temp, try_no):
+    """Save this attempt's scope-file contents under .harness_attempts/ (§3.2).
 
-def verify_env(wt_dir: Path) -> dict[str, str]:
-    """Environment for running a ticket's verify_cmd inside the worktree.
-
-    Callers must pass cwd=wt_dir so the relative `.venv/bin/python` in
-    verify_cmd and PYTHONPATH="." resolve inside the worktree.
-
-    - VIRTUAL_ENV/PATH point at the worktree's .venv (a symlink to the shared
-      venv) so `.venv/bin/python` and any bare python/pytest land in the venv.
-    - Never resolve() the venv python symlink: it chains to the system
-      interpreter (/usr/bin/python3.x), which has no pytest — that is what
-      broke every scoped verification in the 2026-12-23 overnight runs.
-    - PYTHONPATH="." keeps `import voxsnip` on the worktree checkout, ahead
-      of the shared venv's editable install (which maps to the main repo).
+    Returns the worktree-relative snapshot dir path (recorded as
+    AttemptRecord["files"]); the dir is excluded from commits and from
+    per-temp `git clean`.
     """
-    wt_venv = wt_dir / ".venv"
-    env = dict(os.environ)
-    env["VIRTUAL_ENV"] = str(wt_venv)
-    env["PATH"] = f"{wt_venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env["PYTHONPATH"] = "."
-    return env
+    wt_dir = Path(wt_dir)
+    rel_dir = Path(ATTEMPTS_DIR) / ticket["id"] / f"{temp}-{try_no}"
+    snap_dir = wt_dir / rel_dir
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    for rel in ticket["scope_files"]:
+        p = wt_dir / rel
+        if p.exists():
+            dest = snap_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(dest, p.read_text(encoding="utf-8"))
+    return rel_dir.as_posix()
 
 
-def run_scoped_verify(wt_dir: Path, ticket: dict) -> tuple[int, str]:
-    """Run the ticket's verify_cmd verbatim inside the worktree's .venv."""
-    return run_cmd(ticket["verify_cmd"], cwd=wt_dir, shell=True, env=verify_env(wt_dir))
+def parse_failure_keys(out):
+    """Test node ids from FAILED/ERROR lines (regression-gate keys, §3.5.3)."""
+    keys = set()
+    for ln in out.splitlines():
+        m = re.match(r"^(?:FAILED|ERROR)\s+(\S+)", ln.strip())
+        if m:
+            keys.add(m.group(1))
+    return keys
 
 
-def commit_scope(wt_dir: Path, ticket: dict) -> tuple[bool, str]:
-    """Stage only the ticket's scope_files and commit them.
+def capture_regression_baseline(cfg, wt_dir, ticket, timeout=180):
+    """Baseline failure keys from verify.regression_cmd in the pristine worktree.
 
-    Path-scoped staging on purpose: `git add -A` would also sweep in the
-    worktree's untracked .venv/.ref_docs symlinks (the .gitignore directory
-    patterns do not match symlinks) plus harness bookkeeping (tasks.json).
+    Returns None when the gate is disabled (regression_cmd null) - then the
+    scoped gate alone decides (§3.5.3).
     """
-    add_rc, add_out = run_cmd(["git", "add", "--", *ticket["scope_files"]], cwd=wt_dir)
-    if add_rc != 0:
-        return False, f"git add failed: {add_out}"
-    staged_rc, _ = run_cmd(["git", "diff", "--cached", "--quiet"], cwd=wt_dir)
-    if staged_rc == 0:
-        return True, f"already committed on HEAD ({', '.join(ticket['scope_files'])})"
-    commit_rc, commit_out = run_cmd(
-        ["git", "commit", "-m", f"agent({ticket['id']}): {ticket['title']}"], cwd=wt_dir
-    )
-    if commit_rc != 0:
-        return False, f"git commit failed: {commit_out}"
-    return True, f"committed {', '.join(ticket['scope_files'])}"
+    reg_cmd = cfg.get("verify", {}).get("regression_cmd")
+    if not reg_cmd:
+        return None
+    _, out = run_cmd(reg_cmd, cwd=wt_dir, shell=True, env=verify_env(wt_dir), timeout=timeout)
+    return parse_failure_keys(out)
 
 
-def summarize_temp_failures(temp: float, failure_logs: list[str]) -> str:
+def select_top(attempts):
+    """Most passed_count; ties broken by latest attempt (§3.2.4)."""
+    best = None
+    for rec in attempts:
+        if best is None or rec.get("passed_count", 0) >= best.get("passed_count", 0):
+            best = rec
+    return best
+
+
+def select_complement(attempts, top):
+    """Highest-passing draft complementary to the top snapshot.
+
+    pytest -q never lists passed test ids, so "passes tests the top draft
+    missed" is operationalized as a different failure fingerprint (a
+    different assertion surface) with passed_count > 0; ties -> latest.
+    """
+    if top is None:
+        return None
+    best = None
+    for rec in attempts:
+        if rec is top:
+            continue
+        if rec.get("passed_count", 0) <= 0:
+            continue
+        if rec.get("fingerprint") == top.get("fingerprint"):
+            continue
+        if best is None or rec.get("passed_count", 0) >= best.get("passed_count", 0):
+            best = rec
+    return best
+
+
+def summarize_temp_failures(cfg, temp, failure_logs):
+    """§3.2.3: planner reflection - 3-bullet root cause + 3 alternate strategies.
+
+    Printed live with a [reflect] prefix and injected into the fresh context;
+    never per-test micromanagement. Falls back to the clipped raw tail when
+    the planner call fails.
+    """
     combined = "\n---\n".join(f"Try {i}: {err[-900:]}" for i, err in enumerate(failure_logs, 1))
-    summary_prompt = (
-        f"Concisely summarize the root causes of why these {len(failure_logs)} coding attempts failed "
-        f"at temperature={temp} in 5-8 bullet points so a fresh attempt avoids every pitfall:\n\n{combined}"
+    prompt = (
+        f"Concisely diagnose why these {len(failure_logs)} coding attempts failed "
+        f"at temperature={temp}. Return: (1) a 3-bullet structural root-cause "
+        "diagnosis, then (2) 3 distinct high-level alternate strategies "
+        "(architectural alternatives, not per-test micromanagement) for the next round:\n\n"
+        + combined
     )
+    url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+    role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
     try:
-        return chat_completion(GLIMMER_URL, GLIMMER_MODEL, [{"role": "user", "content": summary_prompt}], temperature=0.3)
-    except Exception:
-        return combined[-1800:]
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp, timeout=cfg["runtime"]["chat_timeout_sec"])
+        summary = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+        print(f"[reflect] temp={temp} root-cause diagnosis + alternate strategies:\n{summary}")
+        return summary
+    except Exception as exc:
+        print(f"[reflect] temp={temp}: planner summary unavailable ({exc}); using raw failure tail")
+        return boa.clip(combined, 0, cfg["clipping"]["result_tail"])
 
-def execute_ticket(wt_dir: Path, ticket: dict) -> tuple[bool, str]:
+
+def _restore_top_snapshot(cfg, wt_dir, ticket, top):
+    wt_dir = Path(wt_dir)
+    snap = wt_dir / top.get("files", "")
+    for rel in ticket["scope_files"]:
+        p = snap / rel
+        if p.exists():
+            atomic_write(wt_dir / rel, p.read_text(encoding="utf-8"))
+    committed, detail = commit_scope(
+        wt_dir, ticket,
+        message=f"boa(synthesis): {ticket['id']} top snapshot restored",
+    )
+    return True, (f"restored top snapshot (temp={top['temp']}, try={top['try']}, "
+                  f"passed={top['passed_count']}) ({detail})")
+
+
+def synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts):
+    """§3.2.4 / spec §3A.2: merge complementary drafts or restore the top snapshot.
+
+    The result is path-scoped committed (`boa(synthesis): ...`) so it survives
+    per-temp worktree resets and becomes the on-disk starting point for the
+    next attempt and any re-scoped sub-tickets (§3.3).
+    """
+    wt_dir = Path(wt_dir)
+    top = select_top(attempts)
+    if top is None or top.get("passed_count", 0) <= 0:
+        return False, "no partial progress; nothing to synthesize"
+    comp = select_complement(attempts, top)
+    if comp is None:
+        return _restore_top_snapshot(cfg, wt_dir, ticket, top)
+
+    def _draft_text(rec):
+        snap = wt_dir / rec.get("files", "")
+        parts = []
+        for rel in ticket["scope_files"]:
+            p = snap / rel
+            if p.exists():
+                parts.append(f'<file path="{rel}">\n{p.read_text(encoding="utf-8")}\n</file>')
+        return "\n\n".join(parts)
+
+    prompt = (
+        f"Two coding attempts for ticket {ticket['id']} each pass a different subset "
+        "of the tests (complementary drafts). Merge their passing logic into ONE "
+        "valid, syntax-checked Python starting boilerplate for the scope files "
+        "below. Output the complete merged files as <file path=...> blocks.\n\n"
+        f"=== Top draft (temp={top['temp']}, try={top['try']}, passed={top['passed_count']}) ===\n"
+        f"{_draft_text(top)}\n\n"
+        f"=== Complementary draft (temp={comp['temp']}, try={comp['try']}, passed={comp['passed_count']}) ===\n"
+        f"{_draft_text(comp)}"
+    )
+    url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+    role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+    try:
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp, timeout=cfg["runtime"]["chat_timeout_sec"])
+        written = apply_file_blocks(wt_dir, raw, set(ticket["scope_files"]))
+        broken = []
+        for rel in written:
+            ok, serr = boa.syntax_gate((wt_dir / rel).read_text(encoding="utf-8"))
+            if not ok:
+                broken.append(f"{rel}: {serr}")
+        if written and not broken:
+            committed, detail = commit_scope(
+                wt_dir, ticket, message=f"boa(synthesis): {ticket['id']} merged draft",
+            )
+            return True, f"merged complementary drafts into boilerplate ({detail})"
+    except Exception:
+        pass
+    return _restore_top_snapshot(cfg, wt_dir, ticket, top)
+
+
+def attach_scorecard(ticket, attempts):
+    """Persist the §3.1 scorecard summaries + high-water mark onto the ticket dict."""
+    ticket["_attempts"] = [
+        {"temp": a.get("temp"), "try": a.get("try"), "passed": a.get("passed"),
+         "passed_count": a.get("passed_count", 0), "fingerprint": a.get("fingerprint", ""),
+         "files": a.get("files", "")}
+        for a in attempts
+    ]
+    best = None
+    for a in attempts:
+        if best is None or a.get("passed_count", 0) >= best.get("passed_count", 0):
+            best = a
+    if best is not None:
+        ticket["best_passed_count"] = best.get("passed_count", 0)
+        ticket["high_water"] = {"temp": best.get("temp"), "try": best.get("try")}
+    return ticket
+
+
+def execute_ticket(cfg, wt_dir, ticket):
+    """Frozen contract (T5): (ok, detail, attempts) for one ticket.
+
+    attempts is a list of AttemptRecord dicts (§3.1): temp, try, passed,
+    passed_count, failed_count, skipped_count, error_count, fingerprint,
+    output (clipped), files (snapshot dir). Escalation (§3.2), synthesis
+    (§3.2.4), the primitives' wiring (§3.5) and cutoff halting are all here.
+    """
+    wt_dir = Path(wt_dir)
+    clipping = cfg["clipping"]
+    zero_skip = cfg["verify"]["zero_skip_patterns"]
+    temps = cfg["escalation"]["temperatures"]
+    tries = cfg["escalation"]["tries_per_temp"]
+    cto = cfg["runtime"]["cmd_timeout_sec"]
+    attempts = []
+
+    # 1. Pre-check shortcut: scope files already present and scoped verify passes.
     if all((wt_dir / f).exists() for f in ticket["scope_files"]):
-        pre_rc, pre_out = run_scoped_verify(wt_dir, ticket)
-        if verify_passed(pre_rc, pre_out):
-            commit_scope(wt_dir, ticket)
-            return True, "Already verified on branch (0 LLM tokens used)"
-    ensure_server("glimmer_32k")
-    allowed = set(ticket["scope_files"])
+        pre_rc, pre_out = run_scoped_verify(wt_dir, ticket, timeout=cto)
+        pre = boa.parse_verify_output(pre_rc, pre_out, zero_skip)
+        if pre["passed"]:
+            committed, detail = commit_scope(wt_dir, ticket, timeout=cto)
+            return True, f"Already verified on branch (0 LLM tokens used) ({detail})", []
+
+    impl_url, impl_model = config.resolve_endpoint(cfg, "implementer")
+    ensure_server(cfg, "implementer")
+    baseline = capture_regression_baseline(cfg, wt_dir, ticket, timeout=cto)
+
+    repo_blob = None
+    rm_cfg = cfg.get("context", {}).get("repo_map", {})
+    if rm_cfg.get("enabled", False):
+        repo_blob = repo_map.build_repo_map(
+            wt_dir,
+            include_globs=rm_cfg.get("include_globs", ["*.py"]),
+            exclude_dirs=rm_cfg.get("exclude_dirs", []),
+            max_chars=rm_cfg.get("max_chars", 12000),
+        )
+
     rolling_summary = ""
     last_error = ""
+    best = None  # {temp, try, passed_count} high-water mark (§3.2.5)
+    temp_failures = []
 
-    for temp in TEMPERATURES:
-        if past_cutoff():
-            return False, "Halted due to cutoff time during temperature escalation."
+    for temp in temps:
+        if past_cutoff(cfg):
+            return False, "Halted due to cutoff time during temperature escalation.", attempts
+        run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
+        run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR], cwd=wt_dir, timeout=cto)
+        messages = build_ticket_prompt(cfg, wt_dir, ticket,
+                                       prior_summary=rolling_summary, repo_map_blob=repo_blob)
+        temp_failures = []
+        prev_fp = ""
 
-        run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir)
-        run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ".ref_docs"], cwd=wt_dir)
-        messages = build_ticket_prompt(wt_dir, ticket, prior_summary=rolling_summary)
-        temp_failures: list[str] = []
-
-        for attempt in range(1, TRIES_PER_TEMP + 1):
-            thermal_guard()
-            reply = chat_completion(GLIMMER_URL, GLIMMER_MODEL, messages, temperature=temp)
-            written = apply_file_blocks(wt_dir, reply, allowed)
+        for try_no in range(1, tries + 1):
+            if past_cutoff(cfg):
+                return False, "Halted due to cutoff time during temperature escalation.", attempts
+            thermal_guard(cfg)
+            reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
+                                    timeout=cfg["runtime"]["chat_timeout_sec"])
+            written = apply_file_blocks(wt_dir, reply, set(ticket["scope_files"]))
             if not written:
                 err = "Model produced no valid <file path=...> blocks for scope_files."
+                attempts.append({"temp": temp, "try": try_no, "passed": False,
+                                 "passed_count": 0, "failed_count": 0, "skipped_count": 0,
+                                 "error_count": 0, "fingerprint": "", "output": err, "files": ""})
                 temp_failures.append(err)
                 last_error = err
                 messages.append({"role": "assistant", "content": reply})
-                messages.append({"role": "user", "content": f"Error: {err} Output complete files in <file> tags."})
+                messages.append({"role": "user",
+                                 "content": f"Error: {err} Output complete files in <file> tags."})
                 continue
 
-            rc, test_out = run_scoped_verify(wt_dir, ticket)
-            if verify_passed(rc, test_out):
-                committed, commit_detail = commit_scope(wt_dir, ticket)
+            # §3.5.2 syntax pre-gate: broken source never reaches pytest (<1ms).
+            broken = []
+            for rel in written:
+                ok, serr = boa.syntax_gate((wt_dir / rel).read_text(encoding="utf-8"))
+                if not ok:
+                    broken.append(f"{rel}: {serr}")
+            if broken:
+                err = "SyntaxError: " + "; ".join(broken)
+                attempts.append({"temp": temp, "try": try_no, "passed": False,
+                                 "passed_count": 0, "failed_count": 0, "skipped_count": 0,
+                                 "error_count": 0, "fingerprint": "", "output": err,
+                                 "files": snapshot_attempt(wt_dir, ticket, temp, try_no)})
+                temp_failures.append(err)
+                last_error = err
+                print(f"  [fail] temp={temp}, try {try_no}/{tries}: {err}")
+                messages.append({"role": "assistant", "content": reply})
+                messages.append({"role": "user",
+                                 "content": f"Error: {err}\nFix the syntax and output complete <file> blocks."})
+                continue
+
+            snap = snapshot_attempt(wt_dir, ticket, temp, try_no)
+            rc, out = run_scoped_verify(wt_dir, ticket, timeout=cto)
+            parsed = boa.parse_verify_output(rc, out, zero_skip)
+            eff_out = out
+            if parsed["violation"]:
+                eff_out = parsed["violation"] + " (tests skipped instead of running):\n" + out
+            rec = {"temp": temp, "try": try_no, "passed": parsed["passed"],
+                   "passed_count": parsed["passed_count"], "failed_count": parsed["failed_count"],
+                   "skipped_count": parsed["skipped_count"], "error_count": parsed["error_count"],
+                   "fingerprint": "", "files": snap,
+                   "output": boa.clip(eff_out, clipping["pytest_head"], clipping["pytest_tail"])}
+            if not parsed["passed"]:
+                rec["fingerprint"] = boa.failure_fingerprint(eff_out)
+            attempts.append(rec)
+            if best is None or rec["passed_count"] > best["passed_count"]:
+                best = {"temp": temp, "try": try_no, "passed_count": rec["passed_count"]}
+
+            if parsed["passed"]:
+                # §3.5.3 regression gate: only NEW failures vs baseline block the commit.
+                if baseline is not None:
+                    _, reg_out = run_cmd(cfg["verify"]["regression_cmd"], cwd=wt_dir, shell=True,
+                                         env=verify_env(wt_dir), timeout=cto)
+                    regressions = parse_failure_keys(reg_out) - baseline
+                    if regressions:
+                        rec["passed"] = False
+                        rec["fingerprint"] = boa.failure_fingerprint(eff_out + reg_out)
+                        reg_msg = ("REGRESSION: newly failing tests vs baseline: "
+                                   + ", ".join(sorted(regressions)))
+                        rec["output"] = boa.clip(reg_msg + "\n" + rec["output"],
+                                                 clipping["pytest_head"], clipping["pytest_tail"])
+                        temp_failures.append(reg_msg)
+                        last_error = reg_msg
+                        print(f"  [fail] temp={temp}, try {try_no}/{tries}: {reg_msg}")
+                        messages.append({"role": "assistant", "content": reply})
+                        messages.append({"role": "user",
+                                         "content": f"{reg_msg}\nFix the regressed tests and output complete <file> blocks."})
+                        continue
+                committed, commit_detail = commit_scope(wt_dir, ticket, timeout=cto)
                 if committed:
                     note_ticket_completed()
-                    return True, f"Passed on temp={temp}, try {attempt}/{TRIES_PER_TEMP} ({commit_detail})"
-                # Infra failure, not a model failure: surface it and retry.
-                test_out = f"VERIFY PASSED BUT COMMIT FAILED:\n{commit_detail}"
-                rc = 1
-
-            if rc == 0 and re.search(r"\b[1-9]\d*\s+skipped\b", test_out):
-                test_out = f"ZERO-SKIP VIOLATION (tests skipped instead of running):\n{test_out}"
-
-            err_tail = "\n".join(test_out.splitlines()[-6:])
-            print(f"  [fail] temp={temp}, try {attempt}/{TRIES_PER_TEMP}:\n{err_tail}")
-            temp_failures.append(test_out)
-            last_error = test_out
-            if attempt < TRIES_PER_TEMP:
+                    hw = (f" [high-water temp={best['temp']}, try={best['try']}, "
+                          f"passed={best['passed_count']}]")
+                    return True, (f"Passed on temp={temp}, try {try_no}/{tries} "
+                                  f"({commit_detail}){hw}"), attempts
+                eff_out = f"VERIFY PASSED BUT COMMIT FAILED:\n{commit_detail}"
+                rec["passed"] = False
+                rec["fingerprint"] = boa.failure_fingerprint(eff_out)
+                rec["output"] = boa.clip(eff_out, clipping["pytest_head"], clipping["pytest_tail"])
+                temp_failures.append(rec["output"])
+                last_error = rec["output"]
                 messages.append({"role": "assistant", "content": reply})
-                messages.append({
-                    "role": "user",
-                    "content": f"Verification `{ticket['verify_cmd']}` failed (try {attempt}/{TRIES_PER_TEMP} at temp={temp}):\n```\n{test_out[-2500:]}\n```\nFix all errors and output complete <file> blocks.",
-                })
+                messages.append({"role": "user",
+                                 "content": f"Verification passed but commit failed:\n{commit_detail}\nRetry."})
+                continue
 
-        # Summarize failures at this temperature before clearing context for the next temperature
-        if temp != TEMPERATURES[-1]:
-            print(f"  [escalate] temp={temp} exhausted {TRIES_PER_TEMP} tries; summarizing & clearing context...")
-            step_summary = summarize_temp_failures(temp, temp_failures)
-            rolling_summary = (rolling_summary + f"\n### Failures at temp={temp}\n" + step_summary).strip()[-3500:]
+            temp_failures.append(rec["output"])
+            last_error = rec["output"]
+            print(f"  [fail] temp={temp}, try {try_no}/{tries}:")
+            print("\n".join(rec["output"].splitlines()[-6:]))
+            if try_no < tries:
+                messages.append({"role": "assistant", "content": reply})
+                messages.append({"role": "user",
+                                 "content": (f"Verification `{ticket['verify_cmd']}` failed "
+                                             f"(try {try_no}/{tries} at temp={temp}):\n```\n{rec['output']}\n```\n"
+                                             "Fix all errors and output complete <file> blocks.")})
+            # §3.5.4 stuck-loop breaker: identical fingerprint twice at this temp.
+            fp = rec["fingerprint"]
+            if fp and fp == prev_fp:
+                print(f"  [fingerprint] temp={temp}: identical failure signature on consecutive "
+                      "attempts; breaking early to escalate.")
+                break
+            prev_fp = fp
 
-    run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir)
-    run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ".ref_docs"], cwd=wt_dir)
+        # §3.2.3/§3.2.4 escalation boundary: reflect, then synthesize when partial.
+        if temp != temps[-1]:
+            print(f"  [escalate] temp={temp} exhausted; reflecting before the next temp...")
+            summary = summarize_temp_failures(cfg, temp, temp_failures)
+            rolling_summary = (rolling_summary + f"\n### Failures at temp={temp}\n" + summary).strip()[-3500:]
+            if best is not None and best["passed_count"] > 0:
+                synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts)
+
+    # Final failure: reflect + synthesize when partial progress exists (§3.2.3-4).
+    if best is not None and best["passed_count"] > 0:
+        summarize_temp_failures(cfg, temps[-1], temp_failures)
+        synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts)
+    run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
+    run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR], cwd=wt_dir, timeout=cto)
     note_ticket_completed()
-    return False, last_error[-3000:]
-
-def maybe_expand_scope(wt_dir: Path, manifest_data: dict, round_num: int) -> list[dict]:
-    if round_num >= EXPANSION_ROUNDS_MAX or past_cutoff():
-        return []
-    tickets = manifest_data["tickets"]
-    if any(t["status"] != "done" for t in tickets):
-        return []
-
-    ensure_server("qwen4")
-    arch_text = (wt_dir / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    specs_text = (wt_dir / "docs" / "API_SPECS.md").read_text(encoding="utf-8")
-    completed_titles = "\n".join(f"- {t['id']}: {t['title']}" for t in tickets)
-    next_idx = len(tickets) + 1
-
-    prompt = (
-        f"Expansion Round {round_num + 1}/{EXPANSION_ROUNDS_MAX}: All {len(tickets)} existing tickets passed!\n"
-        f"Completed tickets so far:\n{completed_titles}\n\n"
-        f"Perform TWO-STEP TDD expansion starting at ticket ID 'T{next_idx}':\n"
-        "1. Propose 2 tightly scoped, high-value v1.1 tickets (e.g., zero-dependency local web UI in `voxsnip/web_ui.py` using stdlib `http.server` to preview/rename/re-slice `highlights.json`, "
-        "EDL/Premiere XML marker exporter in `voxsnip/exporters.py`, or comprehensive `README.md` + CLI helper).\n"
-        "2. Write the COMPLETE pytest test files (`tests/test_*.py`) for those 2 tickets wrapped in `<file path=\"tests/test_....py\">...</file>` tags!\n"
-        "3. Also output the ticket manifest JSON inside `<tickets_json>...</tickets_json>` tags as a JSON list of dicts with keys: "
-        "id, title, status ('pending'), depends_on, scope_files (ONLY implementation files, NOT the test files!), spec_refs, verify_cmd (`.venv/bin/python -m pytest tests/test_....py -q`), notes.\n"
-        "Strict Rules:\n"
-        "- Respect ARCHITECTURE.md non-goals (zero cloud, zero external JS frameworks).\n"
-        "- NEVER use `time.sleep(` in any test file (use threading.Barrier/Event if testing concurrency).\n"
-        "- Every test file MUST import the target module cleanly so pytest fails until Glimmer implements `scope_files`.\n\n"
-        f"ARCHITECTURE.md:\n{arch_text[:9000]}\n\nAPI_SPECS.md:\n{specs_text[:9000]}"
-    )
-
-    try:
-        raw = chat_completion(QWEN_URL, QWEN_MODEL, [{"role": "user", "content": prompt}], temperature=0.35)
-        cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-        t_match = re.search(r"<tickets_json>\s*(\[.*?\])\s*</tickets_json>", cleaned, re.DOTALL)
-        if not t_match:
-            t_match = re.search(r"(\[\s*\{.*?\}\s*\])", cleaned, re.DOTALL)
-        new_tickets = json.loads(t_match.group(1)) if t_match else []
-        if not new_tickets:
-            return []
-
-        test_files = []
-        for rel_path, content in FILE_BLOCK_RE.findall(cleaned):
-            rel_clean = rel_path.strip()
-            if rel_clean.startswith("tests/") and rel_clean.endswith(".py"):
-                dest = (wt_dir / rel_clean).resolve()
-                if str(dest).startswith(str(wt_dir.resolve())):
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    atomic_write(dest, content + ("\n" if not content.endswith("\n") else ""))
-                    test_files.append(rel_clean)
-
-        if not test_files:
-            print("[expand] Qwen4 emitted tickets without valid tests/test_*.py blocks; skipping round.")
-            return []
-
-        col_rc, col_out = run_cmd(".venv/bin/python -m pytest --collect-only -q", cwd=wt_dir, shell=True, env=verify_env(wt_dir))
-        if col_rc != 0:
-            print(f"[expand] Qwen4 test collection failed; reverting tests:\n{col_out[-800:]}")
-            run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ".ref_docs"], cwd=wt_dir)
-            return []
-
-        run_cmd(["git", "add", "--", *test_files], cwd=wt_dir)
-        run_cmd(["git", "commit", "-m", f"test(expand-{round_num + 1}): add TDD suites {', '.join(test_files)}"], cwd=wt_dir)
-
-        for t in new_tickets:
-            t["status"] = "pending"
-            t["auto_expanded_round"] = round_num + 1
-            t["scope_files"] = [f for f in t.get("scope_files", []) if not f.startswith("tests/")]
-        return new_tickets
-    except Exception as exc:
-        print(f"[expand] Qwen4 two-step TDD expansion skipped: {exc}")
-        return []
+    detail = last_error[-3000:]
+    if best is not None:
+        detail += (f"\n[high-water temp={best['temp']}, try={best['try']}, "
+                   f"passed={best['passed_count']}]")
+    return False, detail, attempts
 
 
-def requeue_blocked_with_hints(wt_dir: Path, manifest_data: dict, pass_num: int) -> bool:
-    if pass_num >= MAX_TICKET_PASSES or past_cutoff():
+def _nonempty_str(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
+def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
+    """§3.3: hints + AUTOMATIC STUCK-TICKET RE-SCOPING between passes.
+
+    For every blocked ticket the planner_and_triage role returns strict JSON
+    choosing EITHER a 4-bullet [Root-Cause Hint] OR a split into two smaller
+    dependency-ordered sub-tickets (<parent>a -> <parent>b) sharing scope_files
+    and starting from the synthesized Best-of-Attempts boilerplate on disk.
+    Split-eligible: still blocked after Pass 1 with partial progress
+    (best_passed_count > 0) or high complexity. Malformed verdicts fall back
+    to hint-only; a split that fails revalidation is reverted.
+    """
+    if pass_num >= cfg["schedule"]["max_ticket_passes"] or past_cutoff(cfg):
         return False
     tickets = manifest_data["tickets"]
     blocked = [t for t in tickets if t.get("status") == "blocked"]
     if not blocked:
         return False
+    ensure_server(cfg, "planner_and_triage")
+    url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+    role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+    clipping = cfg["clipping"]
+    print(f"=== Pass {pass_num} finished with {len(blocked)} blocked ticket(s); "
+          f"planner hints/re-scoping before Pass {pass_num + 1}... ===")
 
-    ensure_server("qwen4")
-    print(f"=== Pass {pass_num} finished with {len(blocked)} blocked ticket(s); asking Qwen4 for root-cause hints before Pass {pass_num + 1}... ===")
     for t in blocked:
-        hint_prompt = (
-            f"Ticket {t['id']} ({t['title']}) failed Pass {pass_num} with error:\n"
-            f"```\n{t.get('result', '')[-2200:]}\n```\n"
-            "Give a concise 4-bullet root-cause diagnosis and exact fix checklist so the next coding pass succeeds immediately."
-        )
+        best_passed = t.get("best_passed_count", 0) or 0
+        if not best_passed:
+            best_passed = max((a.get("passed_count", 0) for a in t.get("_attempts", [])), default=0)
+        if best_passed > 0:
+            # §3.3: synthesis before the requeue so the next pass starts from
+            # the merged/top boilerplate already on disk.
+            synthesize_best_boilerplate(cfg, wt_dir, t, t.get("_attempts", []))
+        eligible = (pass_num >= 1
+                    and (best_passed > 0
+                         or len(t.get("scope_files", [])) > 2
+                         or len(t.get("notes", "")) > 800))
+        err_tail = boa.clip(t.get("result", ""), 0, clipping["result_tail"])
+        if eligible:
+            prompt = (
+                f"Ticket {t['id']} ({t['title']}) is still blocked after Pass {pass_num}.\n"
+                f"Best attempt passed {best_passed} test(s); recent failure tail:\n```\n{err_tail}\n```\n"
+                "Reply with strict JSON choosing ONE action:\n"
+                '{"action": "hint", "hint": "4-bullet root-cause diagnosis + exact fix checklist"}\n'
+                '{"action": "split", "reason": "...", "sub_a": "instructions to solve the first half '
+                'of the assertions", "sub_b": "instructions to solve the second half"}\n'
+                "A split replaces the ticket with two smaller dependency-ordered sub-tickets "
+                "(<id>a then <id>b) sharing its scope_files, each starting from the "
+                "best-of-attempts boilerplate already on disk."
+            )
+        else:
+            prompt = (
+                f"Ticket {t['id']} ({t['title']}) failed Pass {pass_num} with error:\n"
+                f"```\n{err_tail}\n```\n"
+                "Give a concise 4-bullet root-cause diagnosis and exact fix checklist so the "
+                "next coding pass succeeds immediately."
+            )
         try:
-            hint = chat_completion(QWEN_URL, QWEN_MODEL, [{"role": "user", "content": hint_prompt}], temperature=0.3)
-            hint_clean = re.sub(r"<think>.*?</think>", "", hint, flags=re.DOTALL).strip()
-            t["notes"] = (t.get("notes", "") + f"\n\n[Qwen4 Pass {pass_num} Hint]:\n{hint_clean}").strip()
+            raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                                  temperature=role_temp, timeout=cfg["runtime"]["chat_timeout_sec"])
+            cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
         except Exception:
-            pass
+            cleaned = ""
+        hint_text = cleaned or err_tail
+        verdict = None
+        if eligible and cleaned:
+            m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+            if m:
+                try:
+                    verdict = json.loads(m.group(0))
+                except Exception:
+                    verdict = None
+        split = None
+        if eligible and isinstance(verdict, dict):
+            if verdict.get("action") == "split" \
+                    and _nonempty_str(verdict.get("sub_a")) and _nonempty_str(verdict.get("sub_b")):
+                split = verdict
+            elif verdict.get("action") == "hint" and _nonempty_str(verdict.get("hint")):
+                hint_text = verdict["hint"].strip()
+
+        if split is not None:
+            idx = tickets.index(t)
+            parent_id = t["id"]
+            sa_id, sb_id = parent_id + "a", parent_id + "b"
+            common = {
+                "status": "pending",
+                "scope_files": list(t.get("scope_files", [])),
+                "spec_refs": list(t.get("spec_refs", [])),
+                "verify_cmd": t.get("verify_cmd", ""),
+            }
+            sub_a = {"id": sa_id, "title": f"{t.get('title', '')} (part a)",
+                     "depends_on": list(t.get("depends_on", [])),
+                     "notes": (t.get("notes", "") + f"\n\n[Split part a of {parent_id}]: "
+                               + split["sub_a"].strip()).strip(), **common}
+            sub_b = {"id": sb_id, "title": f"{t.get('title', '')} (part b)",
+                     "depends_on": [sa_id],
+                     "notes": (t.get("notes", "") + f"\n\n[Split part b of {parent_id}]: "
+                               + split["sub_b"].strip()).strip(), **common}
+            original = list(tickets)
+            tickets[idx:idx + 1] = [sub_a, sub_b]
+            errs = config.validate_manifest(manifest_data, allow_subticket_suffix=True)
+            if errs:
+                tickets[:] = original  # revert; fall back to hint
+                split = None
+                print(f"[rescope] {parent_id} split reverted (manifest invalid: {'; '.join(errs)}); using hint")
+            else:
+                print(f"[rescope] {parent_id} split into {sa_id} -> {sb_id}: {split.get('reason', '')}")
+                continue
+
+        t["notes"] = (t.get("notes", "") + f"\n\n[hint] Root-Cause Hint (Pass {pass_num}):\n{hint_text}").strip()
         t["status"] = "pending"
 
     for t in tickets:
@@ -429,130 +745,78 @@ def requeue_blocked_with_hints(wt_dir: Path, manifest_data: dict, pass_num: int)
             t["status"] = "pending"
     return True
 
-def run_morning_triage(wt_dir: Path, manifest_data: dict, branch: str) -> None:
-    tickets = manifest_data["tickets"]
-    blocked = [t for t in tickets if t["status"] == "blocked"]
-    passed = [t for t in tickets if t["status"] == "done"]
-    skipped = [t for t in tickets if t["status"] == "skipped_dep"]
-    report = [
-        f"# Morning Overnight Report ({datetime.date.today()})",
-        f"- **Worktree:** `{wt_dir}` (branch `{branch}`)",
-        f"- **Completed:** {len(passed)} | **Blocked:** {len(blocked)} | **Skipped (Unmet Dep):** {len(skipped)}\n",
-    ]
 
-    if not blocked:
-        report.append("All runnable queued tickets passed verification cleanly.")
-        atomic_write(wt_dir / "MORNING_REPORT.md", "\n".join(report))
-        stop_active_server()
-        return
+def maybe_expand_scope(cfg, wt_dir, manifest_data, round_num):
+    """Single-point hook: the 4-stage VRAM-batched expansion loop lands in T8
+    (ARCHITECTURE.md §4). Until then no scope is ever auto-expanded."""
+    print("[expand] deferred: the 4-stage expansion loop lands in T8 (ARCHITECTURE.md §4)")
+    return []
 
-    ensure_server("qwen4")
-    arch_text = (wt_dir / "ARCHITECTURE.md").read_text(encoding="utf-8") if (wt_dir / "ARCHITECTURE.md").exists() else ""
-    triage_prompt = (
-        "Classify each blocked overnight ticket as 'local' (missing API doc, bad test, or ticket too large) "
-        "or 'systemic' (cross-module conflict, race condition, or ARCHITECTURE.md flaw). "
-        "Return strict JSON list: [{\"id\": \"...\", \"severity\": \"local|systemic\", \"diagnosis\": \"...\", \"proposed_fix\": \"...\"}].\n\n"
-        f"ARCHITECTURE.md:\n{arch_text[:12000]}\n\n"
-        f"Blocked Tickets:\n{json.dumps(blocked, indent=2)}"
-    )
 
-    try:
-        raw = chat_completion(QWEN_URL, QWEN_MODEL, [{"role": "user", "content": triage_prompt}], temperature=0.3)
-        json_match = re.search(r"\[.*\]", raw, re.DOTALL)
-        verdicts = json.loads(json_match.group(0)) if json_match else []
-    except Exception as exc:
-        verdicts = [{"id": t["id"], "severity": "local", "diagnosis": f"Triage call failed: {exc}", "proposed_fix": "Inspect error log manually."} for t in blocked]
+def run_morning_triage(cfg, wt_dir, manifest_data, branch):
+    """Single-point hook: generalized config-driven morning triage lands in T9
+    (ARCHITECTURE.md §3.3). Until then print the tallies."""
+    tickets = manifest_data.get("tickets", [])
+    done = sum(1 for t in tickets if t.get("status") == "done")
+    blocked = sum(1 for t in tickets if t.get("status") == "blocked")
+    skipped = sum(1 for t in tickets if t.get("status") == "skipped_dep")
+    print(f"[triage] deferred to T9: done={done} blocked={blocked} skipped={skipped} branch={branch}")
 
-    systemic = [v for v in verdicts if v.get("severity") == "systemic"]
-    local = [v for v in verdicts if v.get("severity") != "systemic"]
 
-    report.append(f"## Qwen4 Triage: {len(local)} Local | {len(systemic)} Systemic\n")
-    for item in local:
-        report.append(f"### [LOCAL] {item.get('id')}\n- **Diagnosis:** {item.get('diagnosis')}\n- **Suggested Fix:** {item.get('proposed_fix')}\n")
-
-    if systemic:
-        ensure_server("glimmer_128k")
-        report.append("## Systemic Escalations (High-Context Muse Glimmer 1.5 Audit)\n")
-        for item in systemic:
-            report.append(f"- **{item.get('id')}:** {item.get('diagnosis')}")
-        run_cmd(["python3", "pack_repo.py", "--stage", "1", "--out", "triage_bundle.xml"], cwd=wt_dir)
-        bundle = (wt_dir / "triage_bundle.xml").read_text(encoding="utf-8")
-        audit_prompt = (
-            "Perform a read-only architectural root-cause audit for these systemic blockers. "
-            "Identify cross-module conflicts, race conditions, or invariant violations and propose concrete ARCHITECTURE.md updates.\n\n"
-            f"Systemic Blockers:\n{json.dumps(systemic, indent=2)}\n\nRepository:\n{bundle}"
-        )
-        try:
-            audit = chat_completion(GLIMMER_URL, GLIMMER_MODEL, [{"role": "user", "content": audit_prompt}], temperature=0.7)
-            report.append("\n" + audit + "\n")
-        except Exception as exc:
-            report.append(f"\n*High-context Glimmer audit skipped/failed: {exc}*\n")
-
-    report.append(f"\n## Ready to Merge?\n```bash\ncd {wt_dir.parent / 'voxsnip'} && git merge --squash {branch}\n```\n")
-    stop_active_server()
-    atomic_write(wt_dir / "MORNING_REPORT.md", "\n".join(report))
-
-def main():
-    repo_root = Path.cwd()
+def main(repo_root=None, config_path=None):
+    repo_root = Path(repo_root) if repo_root else Path.cwd()
+    cfg_path = Path(config_path) if config_path else repo_root / "harness_config.json"
+    cfg = config.load_config(str(cfg_path))
     tasks_path = repo_root / "tasks.json"
     if not tasks_path.exists():
         raise FileNotFoundError("tasks.json not found in repository root.")
-
-    wt_dir, branch = setup_worktree(repo_root)
-    for shared_dir in (".venv", ".ref_docs"):
-        src = repo_root / shared_dir
-        dst = wt_dir / shared_dir
-        if src.exists() and not dst.exists():
-            dst.symlink_to(src)
-
-    wt_tasks_path = wt_dir / "tasks.json"
     manifest_data = json.loads(tasks_path.read_text(encoding="utf-8"))
+    wt_dir, branch = setup_worktree(repo_root)
+    shared_venv = repo_root / ".venv"
+    dst_venv = wt_dir / ".venv"
+    if shared_venv.exists() and not dst_venv.exists():
+        dst_venv.symlink_to(shared_venv)
+    wt_tasks_path = wt_dir / "tasks.json"
     tickets = manifest_data["tickets"]
-    expansion_round = 0
     pass_num = 1
-
     try:
-        while not past_cutoff():
+        while not past_cutoff(cfg):
             pending = [t for t in tickets if t.get("status") == "pending"]
             if not pending:
-                if requeue_blocked_with_hints(wt_dir, manifest_data, pass_num):
+                if requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
                     pass_num += 1
                     atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
                     continue
-                added = maybe_expand_scope(wt_dir, manifest_data, expansion_round)
+                added = maybe_expand_scope(cfg, wt_dir, manifest_data, 0)
                 if not added:
                     break
-                expansion_round += 1
                 tickets.extend(added)
                 atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
-                print(f"=== Qwen4 Auto-Expanded {len(added)} New Tickets (Round {expansion_round}) ===")
                 continue
-
             for ticket in pending:
-                if past_cutoff():
-                    print(f"Reached {CUTOFF_HOUR:02d}:{CUTOFF_MINUTE:02d} cutoff; halting ticket execution.")
+                if past_cutoff(cfg):
+                    print(f"Reached {cfg['schedule']['cutoff']} cutoff; halting ticket execution.")
                     break
-
                 done_ids = {t["id"] for t in tickets if t.get("status") == "done"}
-                unmet = [dep for dep in ticket.get("depends_on", []) if dep not in done_ids]
+                unmet = [d for d in ticket.get("depends_on", []) if d not in done_ids]
                 if unmet:
                     ticket["status"] = "skipped_dep"
                     ticket["result"] = f"Skipped due to unmet dependencies: {unmet}"
                     atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
                     print(f"=== Skipping {ticket['id']} (unmet deps: {unmet}) ===")
                     continue
-
                 print(f"=== Running {ticket['id']}: {ticket['title']} ===")
-                ok, detail = execute_ticket(wt_dir, ticket)
+                ok, detail, attempts = execute_ticket(cfg, wt_dir, ticket)
                 ticket["status"] = "done" if ok else "blocked"
                 ticket["result"] = detail
+                attach_scorecard(ticket, attempts)
                 atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
                 print(f" -> {ticket['status'].upper()}: {detail}")
-
-        run_morning_triage(wt_dir, manifest_data, branch)
-        print(f"Morning report ready at: {wt_dir / 'MORNING_REPORT.md'}")
+        run_morning_triage(cfg, wt_dir, manifest_data, branch)
+        print(f"Worktree: {wt_dir} (branch {branch})")
     finally:
-        stop_active_server()
+        stop_active_server(cfg)
+
 
 if __name__ == "__main__":
     main()
