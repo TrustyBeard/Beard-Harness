@@ -985,6 +985,8 @@ button.secondary {
 
 <script>
 let chatHistory = [];
+let openTicketDetails = new Set();
+let configDetailsOpen = false;
 
 function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1046,16 +1048,27 @@ async function loadState() {
 
     document.getElementById('ticket-summary').textContent = doneCount + ' done · ' + (tasks.length - doneCount) + ' remaining';
 
+    document.querySelectorAll('#tasks details[data-tid]').forEach(function (d) {
+      if (d.open) openTicketDetails.add(d.getAttribute('data-tid'));
+      else openTicketDetails.delete(d.getAttribute('data-tid'));
+    });
+    const cfgDet = document.querySelector('#config details');
+    if (cfgDet) configDetailsOpen = cfgDet.open;
+
     let html = '<table><tr><th>ID</th><th>Title</th><th>Status</th><th>Best Pass</th></tr>';
     tasks.forEach(function (t) {
+      const tid = String(t.id || '');
+      const isOpen = openTicketDetails.has(tid) ? ' open' : '';
       html += '<tr>' +
-        '<td class="mono"><strong>' + esc(t.id) + '</strong></td>' +
+        '<td class="mono"><strong>' + esc(tid) + '</strong></td>' +
         '<td>' + esc(t.title || '') + '</td>' +
         '<td><span class="' + pillClass(t.status) + '">' + esc(t.status || '') + '</span></td>' +
         '<td class="mono">' + esc(t.high_water_mark) + '</td>' +
       '</tr>';
       if (t.expandable) {
-        html += '<tr><td colspan="4" style="padding-top:0;"><details><summary>failure / hint logs &amp; notes</summary><pre>' +
+        html += '<tr><td colspan="4" style="padding-top:0;"><details data-tid="' + esc(tid) + '"' + isOpen +
+          ' ontoggle="if(this.open){openTicketDetails.add(\'' + esc(tid) + '\')}else{openTicketDetails.delete(\'' + esc(tid) + '\')}">' +
+          '<summary>failure / hint logs &amp; notes</summary><pre>' +
           esc((t.notes || '') + (t.result ? '\n\nResult:\n' + t.result : '')) +
           '</pre></details></td></tr>';
       }
@@ -1064,7 +1077,7 @@ async function loadState() {
     document.getElementById('tasks').innerHTML = html;
 
     document.getElementById('config').innerHTML =
-      '<details><summary>Active Configuration (harness_config.json)</summary><pre>' +
+      '<details' + (configDetailsOpen ? ' open' : '') + ' ontoggle="configDetailsOpen=this.open"><summary>Active Configuration (harness_config.json)</summary><pre>' +
       esc(JSON.stringify(cfg, null, 2)) +
       '</pre></details>';
   } catch (e) {
