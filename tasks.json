@@ -7,18 +7,32 @@
       "title": "config.py: config-driven schema loader + manifest validation",
       "status": "pending",
       "depends_on": [],
-      "scope_files": ["config.py", "tests/test_config.py"],
-      "spec_refs": ["ARCHITECTURE.md §1, §2", "HARNESS_UPGRADE_SPEC.md §1"],
-      "notes": "Create config.py - the pure-stdlib configuration loader for the whole harness (ARCHITECTURE.md §1, §2). Public API (frozen names; later tickets import these): load_config(path='harness_config.json') -> dict (validated, defaults applied, every path-like value os.path.expanduser'd); load_queue(path='projects_queue.json') -> list[dict]; get_role(cfg, role) -> dict; resolve_endpoint(cfg, role) -> (url, model) honoring single_model_mode/single_model; validate_manifest(manifest) -> list[str] (error strings; empty = valid). Validation rules: roles contain implementer, planner_and_triage, deep_audit; escalation.temperatures non-empty strictly ascending floats; tries_per_temp >= 1; schedule.cutoff matches ^([01]\\d|2[0-3]):[0-5]\\d$; backend/thermal/runtime/clipping/context/verify/dashboard keys typed per the §2 schema; verify.zero_skip_patterns is a list of regex strings (compile-test each); verify.regression_cmd may be null; dashboard host str + port int. Defaults must mirror the seed constants exactly (temperatures [0.7, 0.95, 1.15], tries_per_temp 3, cutoff '14:30', max_ticket_passes 3, expansion rounds_max 4, cmd_timeout_sec 180, chat_timeout_sec 1800, thermal 78/86 C with 15s/45s cooldowns, health_timeout_sec 180, health_poll_interval_sec 1.5, stop_timeout_sec 15, max_tickets_per_session 12, clipping pytest_head 1300 / pytest_tail 1800). validate_manifest also enforces the generalized ticket rules (ARCHITECTURE.md §6, §7): every ticket id matches ^T\\d+$, ids unique, depends_on entries exist and the dependency graph is acyclic (topological check), scope_files non-empty, verify_cmd starts with '.venv/bin/python -m pytest' and ends with '-q'. No subprocess, no network, no LLM calls; IO limited to reading the two config files. Root conftest.py and pytest.ini are pre-existing bootstrap files - do not recreate or modify them. Tests in tests/test_config.py (create): tmp_path fixtures writing config JSON; cover happy path, every validation failure mode, defaults application, expanduser behavior, single_model_mode endpoint resolution, and the generalized ticket checks (unique ids, ^T\\d+$ pattern, acyclic deps, verify_cmd prefix/suffix, zero_skip_patterns compilation). No network, no subprocess, no sleeps in tests.",
+      "scope_files": [
+        "config.py",
+        "tests/test_config.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §1, §2",
+        "HARNESS_UPGRADE_SPEC.md §1"
+      ],
+      "notes": "Create config.py - the pure-stdlib configuration loader for the whole harness (ARCHITECTURE.md §1, §2). Public API (frozen names; later tickets import these): load_config(path='harness_config.json') -> dict (validated, defaults applied, every path-like value os.path.expanduser'd); load_queue(path='projects_queue.json') -> list[dict]; get_role(cfg, role) -> dict; resolve_endpoint(cfg, role) -> (url, model) honoring single_model_mode/single_model; validate_manifest(manifest) -> list[str] (error strings; empty = valid). Validation rules: roles contain implementer, planner_and_triage, deep_audit; escalation.temperatures non-empty strictly ascending floats; tries_per_temp >= 1; schedule.cutoff matches ^([01]\\d|2[0-3]):[0-5]\\d$; backend/thermal/runtime/clipping/context/verify/dashboard keys typed per the §2 schema; verify.zero_skip_patterns is a list of regex strings (compile-test each); verify.regression_cmd may be null; dashboard host str + port int. Defaults must mirror the seed constants exactly (temperatures [0.7, 0.95, 1.15], tries_per_temp 3, cutoff '14:30', max_ticket_passes 3, expansion rounds_max 4, cmd_timeout_sec 180, chat_timeout_sec 1800, thermal 78/86 C with 15s/45s cooldowns, health_timeout_sec 180, health_poll_interval_sec 1.5, stop_timeout_sec 15, max_tickets_per_session 12, clipping pytest_head 1300 / pytest_tail 1800). validate_manifest also enforces the generalized ticket rules (ARCHITECTURE.md §6, §7): every ticket id matches ^T\\d+$, ids unique, depends_on entries exist and the dependency graph is acyclic (topological check), scope_files non-empty, verify_cmd starts with '.venv/bin/python -m pytest' and ends with '-q'. No subprocess, no network, no LLM calls; IO limited to reading the two config files. Root conftest.py and pytest.ini are pre-existing bootstrap files - do not recreate or modify them. Tests in tests/test_config.py (create): tmp_path fixtures writing config JSON; cover happy path, every validation failure mode, defaults application, expanduser behavior, single_model_mode endpoint resolution, and the generalized ticket checks (unique ids, ^T\\d+$ pattern, acyclic deps, verify_cmd prefix/suffix, zero_skip_patterns compilation). No network, no subprocess, no sleeps in tests. Extension for runtime re-scoping (CLINE_PROMPT adjustment 3, ARCHITECTURE.md §3.3): validate_manifest(manifest, allow_subticket_suffix=False) - when True, ticket ids may additionally match ^T\\d+[a-z]?$ (one lowercase suffix) so a re-scoped worktree manifest containing sub-tickets (T7a, T7b) validates; the default False keeps the committed-manifest rule ^T\\d+$ (T12 scans it).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_config.py -q"
     },
     {
       "id": "T2",
       "title": "server_ctl.py: config-driven server lifecycle manager",
       "status": "pending",
-      "depends_on": ["T1"],
-      "scope_files": ["server_ctl.py", "tests/test_server_ctl.py"],
-      "spec_refs": ["ARCHITECTURE.md §1, §2, §6", "HARNESS_UPGRADE_SPEC.md §1, §2"],
+      "depends_on": [
+        "T1"
+      ],
+      "scope_files": [
+        "server_ctl.py",
+        "tests/test_server_ctl.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §1, §2, §6",
+        "HARNESS_UPGRADE_SPEC.md §1, §2"
+      ],
       "notes": "Rewrite server_ctl.py as a config-driven lifecycle manager (ARCHITECTURE.md §1, §2; invariant §6.7 single residency). Public API (frozen): ensure_server(cfg, role, force_restart=False) -> None; stop_active_server(cfg) -> None; note_ticket_completed() -> None; role_url(cfg, role) -> str. Behavior: when single_model_mode is true, or the role/backend managed_by_harness is false, ensure_server and stop_active_server are no-ops (role_url returns the configured url). Otherwise launch [expanduser(backend.binary), *backend.serve_args, str(expanduser(backend.engine_dir) / role.managed.engine_config)] with cwd=expanduser(backend.engine_dir), start_new_session=True. Keep module-level ACTIVE_PROC / ACTIVE_ROLE / TICKETS_SINCE_RESTART globals for test injection and session recycling (restart when TICKETS_SINCE_RESTART >= backend.max_tickets_per_session). Health: poll http://{backend.host}:{port}/v1/models until 200 with non-empty data, spaced backend.health_poll_interval_sec, deadline backend.health_timeout_sec; raise RuntimeError if the spawned process exits early; TimeoutError on deadline. Stop: SIGTERM to the process group, wait backend.stop_timeout_sec, then SIGKILL; reset globals; the settle sleep must be injectable (module-level sleep indirection) so tests never really wait. Reuse an already-healthy server for the same role without restarting (force_restart bypasses). Chat URL convention: http://{backend.host}:{port}/v1/chat/completions derived from backend.host + role managed.port when the role has no explicit url. Tests in tests/test_server_ctl.py (create): fake OpenAI-compatible server via http.server.ThreadingHTTPServer on port 0 with real urllib health polling against 127.0.0.1 only (no external network); monkeypatched subprocess.Popen for launch/kill/recycle paths; no-op paths for single_model_mode and managed_by_harness false; session-recycling counter; early-exit RuntimeError. No GPU, no basalt binary, no real sleeps in tests.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_server_ctl.py -q"
     },
@@ -27,8 +41,13 @@
       "title": "boa.py: pure BoA reliability primitives (clip, parse, syntax_gate, fingerprint)",
       "status": "pending",
       "depends_on": [],
-      "scope_files": ["boa.py", "tests/test_boa.py"],
-      "spec_refs": ["ARCHITECTURE.md §3.4, §3.5.2, §3.5.4"],
+      "scope_files": [
+        "boa.py",
+        "tests/test_boa.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.4, §3.5.2, §3.5.4"
+      ],
       "notes": "Create boa.py - pure-function BoA reliability primitives (ARCHITECTURE.md §3.4, §3.5.2, §3.5.4). No config access, no IO, no subprocess, no network; stdlib only (ast, hashlib, re). Frozen functions: clip(text, head, tail) -> str implementing exactly text[:head] + '\\n... [middle truncated] ...\\n' + text[-tail:], returning text unchanged when len(text) <= head + tail; parse_verify_output(rc, out, zero_skip_patterns) -> dict with keys passed (bool), passed_count, failed_count, skipped_count, error_count (ints parsed from the pytest -q summary line such as '3 passed, 1 failed in 0.42s'; missing counts default 0), violation (str|None: 'ZERO-SKIP VIOLATION' detail when any zero_skip_patterns regex matches, else None) - passed is False when rc != 0 or violation is not None; syntax_gate(source) -> (ok, error) via ast.parse, error '' on success and the SyntaxError message on failure; failure_fingerprint(out) -> str: select lines starting with FAILED or ERROR, strip pytest timing tokens (regex r' in \\d+(?:\\.\\d+)?s\\b' and bare duration tokens like '0.42s'), sort, join with '\\n', return hashlib.sha256(...).hexdigest(); empty string when there are no FAILED/ERROR lines. Deterministic and timing-independent: the same failure set must fingerprint identically regardless of line order or durations. Tests in tests/test_boa.py (create): pure-function property tests - clip boundaries (exact separator, unchanged short text, zero head/tail), parse_verify_output against realistic -q summaries (all-pass, failures, errors, skips, violation precedence over rc==0), syntax_gate on valid/invalid sources, fingerprint stability (shuffled line order and different durations -> same hash; different failure sets -> different hashes; empty and pass-only output edge cases). No network, no subprocess, no sleeps in tests.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_boa.py -q"
     },
@@ -37,8 +56,13 @@
       "title": "repo_map.py: AST repo-map context builder",
       "status": "pending",
       "depends_on": [],
-      "scope_files": ["repo_map.py", "tests/test_repo_map.py"],
-      "spec_refs": ["ARCHITECTURE.md §3.5.1"],
+      "scope_files": [
+        "repo_map.py",
+        "tests/test_repo_map.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.5.1"
+      ],
       "notes": "Create repo_map.py - the AST repo-map context builder (ARCHITECTURE.md §3.5.1). Stdlib only (ast, pathlib, fnmatch). Frozen function: build_repo_map(root, include_globs=('*.py',), exclude_dirs=('.venv', '.git', '__pycache__', 'build', 'dist'), max_chars=12000) -> str. Deterministic sorted walk of root skipping exclude_dirs at any depth; for each file matching include_globs (relative posix paths), ast.parse the source and render a compact map: module path header, then every top-level class (bases via ast.unparse of the base nodes) and function/method with full signature (args and annotations rendered via ast.unparse where available) plus the first line of its docstring; unparseable files are skipped silently (the map must never raise on broken source). Join entries deterministically; when the result exceeds max_chars, clip with the §3.4 separator semantics (head-weighted, same '\\n... [middle truncated] ...\\n' marker). Pure filesystem read only: no subprocess, no network, no LLM calls. Tests in tests/test_repo_map.py (create): tmp_path fixture trees with valid/invalid/unparseable files, nested exclude_dirs, glob filtering, determinism (same tree walked twice -> identical output), max_chars clipping behavior, and signature/base rendering spot checks (ast.unparse verified working on the target interpreter). No sleeps, no network, no subprocess in tests.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_repo_map.py -q"
     },
@@ -46,9 +70,19 @@
       "id": "T5",
       "title": "harness.py: config-driven core + first test module (execute_ticket contract frozen)",
       "status": "pending",
-      "depends_on": ["T1", "T2", "T3"],
-      "scope_files": ["harness.py", "tests/test_harness.py"],
-      "spec_refs": ["ARCHITECTURE.md §1, §2, §3.1, §3.2", "HARNESS_UPGRADE_SPEC.md §2"],
+      "depends_on": [
+        "T1",
+        "T2",
+        "T3"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_harness.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §1, §2, §3.1, §3.2",
+        "HARNESS_UPGRADE_SPEC.md §2"
+      ],
       "notes": "Refactor harness.py into the config-driven core and CREATE tests/test_harness.py - the repo's first test module (ARCHITECTURE.md §1, §2, §3.1, §3.2 steps 1-2 and 6). Remove every module constant (HOST, GLIMMER_URL, QWEN_URL, model names, CUTOFF_HOUR/MINUTE, TEMPERATURES, TRIES_PER_TEMP, EXPANSION_ROUNDS_MAX, MAX_TICKET_PASSES, CMD_TIMEOUT_SEC, GPU limits) - all values come from cfg via config.py. Keep/generalize the pure helpers: atomic_write, run_cmd (timeout from cfg.runtime.cmd_timeout_sec; process-group kill on timeout), chat_completion(url, model, messages, temperature, timeout=cfg.runtime.chat_timeout_sec), setup_worktree, extract_doc_paths (defaults from cfg.context.default_docs - drop the voxsnip hardcoding), build_ticket_prompt (scope-file target blobs, spec_refs docs, default docs, extra_context_globs; no project-specific blobs), apply_file_blocks (think-strip, scope allowlist, traversal guard, single-file fenced fallback), commit_scope (path-scoped git add -- scope_files), verify_env (worktree .venv symlink env; never resolve the venv python symlink), past_cutoff (cfg schedule.cutoff 'HH:MM'), thermal_guard (cfg.thermal block with poll_command and injectable sleep). NEW frozen contract: execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) where attempts is a list of AttemptRecord dicts per ARCHITECTURE.md §3.1 (temp, try, passed, passed_count, failed_count, skipped_count, error_count, fingerprint, output clipped via boa.clip with cfg.clipping sizes, files). T5 loop scope: pre-check shortcut; per-temp worktree reset (git reset --hard HEAD; git clean -fd excluding the .venv symlink); up to tries_per_temp attempts applying file blocks then running scoped verify via boa.parse_verify_output with cfg.verify.zero_skip_patterns; record AttemptRecords; pass -> commit_scope + note_ticket_completed + return True; cutoff checks between attempts and temps. Out of scope here (leave clearly-marked single-point hooks): BoA synthesis and [reflect] escalation (T6), syntax_gate pre-gate, repo-map injection, regression baseline, fingerprint loop-breaker (T7). Tests in tests/test_harness.py (create; APPEND-ONLY for T6-T9 - never rewrite or delete existing tests): monkeypatch harness.chat_completion and harness.run_cmd seams; fake worktree via a tmp_path git repo (git init + initial commit in the fixture); cover execute_ticket happy path (fake model emits a valid <file> block -> verify passes -> committed), zero-skip violation failure, no-file-block failure, cutoff halt, AttemptRecord field completeness + clipping applied, commit_scope path-scoping (only scope_files staged), apply_file_blocks traversal rejection, past_cutoff parsing. No network, no real GPU, no sleeps in tests.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q"
     },
@@ -56,29 +90,54 @@
       "id": "T6",
       "title": "harness.py: best-of-attempts BoA loop wiring (reflect, synthesis, hints)",
       "status": "pending",
-      "depends_on": ["T5"],
-      "scope_files": ["harness.py", "tests/test_harness.py"],
-      "spec_refs": ["ARCHITECTURE.md §3.2, §3.3", "HARNESS_UPGRADE_SPEC.md §3A"],
-      "notes": "Wire the full best-of-attempts loop into harness.py (ARCHITECTURE.md §3.2 steps 3-5, §3.3 requeue; spec §3A). At each escalation boundary and on final failure with best_passed > 0: summarize_temp_failures via the planner_and_triage role (temperature = role temperature from cfg) producing a 3-bullet structural root-cause diagnosis plus 3 distinct high-level alternate strategies; print live to stdout/log with a [reflect] prefix and inject into the fresh conversation context - never per-test micromanagement. Implement per-attempt file snapshots (scope-file contents saved to a worktree-local .harness_attempts/<ticket-id>/<temp>-<try>/ dir, excluded from commits), select_top (most passed_count, tie-break latest) and select_complement (highest passing among drafts that pass tests the top draft missed), and synthesize_best_boilerplate: when two distinct complementary drafts exist, prompt planner_and_triage to merge their passing logic into one valid starting boilerplate, validate with boa.syntax_gate, fall back to restoring the top snapshot when the merge fails to parse, and preserve worktree state either way. Track the high-water mark {temp, try} across all attempts and include it in the ticket result detail. Generalize requeue_blocked_with_hints: planner hint per blocked ticket with the error tail clipped via boa.clip (cfg clipping sizes), '[hint]' appended to notes, blocked -> pending, skipped_dep -> pending, bounded by cfg.schedule.max_ticket_passes; when best_passed > 0 run synthesis before the requeue. Persist the '_attempts' scorecard (list of AttemptRecord summaries incl. fingerprint + high_water) into the ticket dict on every state write (atomic_write). APPEND tests to tests/test_harness.py (APPEND-ONLY - do not rewrite or delete existing tests; the scoped gate re-runs the whole file as a built-in regression gate): fake planner responses for summarize/synthesize/hint paths; assert [reflect] output structure (3 bullets + 3 strategies), synthesis fallback on unparseable merge, snapshot selection logic, high-water tracking, hint clipping, max-passes bound, and '_attempts' persisted. No network, no GPU, no real sleeps.",
+      "depends_on": [
+        "T5"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_harness.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.2, §3.3",
+        "HARNESS_UPGRADE_SPEC.md §3A"
+      ],
+      "notes": "Wire the full best-of-attempts loop into harness.py (ARCHITECTURE.md §3.2 steps 3-5, §3.3 requeue; spec §3A). At each escalation boundary and on final failure with best_passed > 0: summarize_temp_failures via the planner_and_triage role (temperature = role temperature from cfg) producing a 3-bullet structural root-cause diagnosis plus 3 distinct high-level alternate strategies; print live to stdout/log with a [reflect] prefix and inject into the fresh conversation context - never per-test micromanagement. Implement per-attempt file snapshots (scope-file contents saved to a worktree-local .harness_attempts/<ticket-id>/<temp>-<try>/ dir, excluded from commits), select_top (most passed_count, tie-break latest) and select_complement (highest passing among drafts that pass tests the top draft missed), and synthesize_best_boilerplate: when two distinct complementary drafts exist, prompt planner_and_triage to merge their passing logic into one valid starting boilerplate, validate with boa.syntax_gate, fall back to restoring the top snapshot when the merge fails to parse, and preserve worktree state either way. Track the high-water mark {temp, try, best_passed_count} across all attempts (best_passed_count = max AttemptRecord passed_count) and include it in the ticket result detail; persist it on the ticket dict for requeue split eligibility. Generalize requeue_blocked_with_hints: planner hint per blocked ticket with the error tail clipped via boa.clip (cfg clipping sizes), '[hint]' appended to notes, blocked -> pending, skipped_dep -> pending, bounded by cfg.schedule.max_ticket_passes; when best_passed > 0 run synthesis before the requeue (the merged boilerplate is path-scoped committed as 'boa(synthesis): <ticket-id> merged draft' so it survives worktree resets). AUTOMATIC STUCK-TICKET RE-SCOPING (CLINE_PROMPT adjustment 3, ARCHITECTURE.md §3.3): for a ticket still blocked after Pass 1 that is split-eligible - best_passed_count > 0 (partial progress) or high complexity (len(scope_files) > 2 or len(notes) > 800) - the per-ticket planner call returns strict JSON choosing EITHER {\"action\": \"hint\", \"hint\": \"...\"} (4-bullet [Root-Cause Hint], the default) OR {\"action\": \"split\", \"reason\": \"...\", \"sub_a\": {...}, \"sub_b\": {...}}: a split replaces the blocked ticket with two smaller sub-tickets in dependency order (ids '<parent>a' then '<parent>b', e.g. T7a -> T7b, matching ^T\\d+[a-z]$; sub_b depends_on ['<parent>a']; sub_a inherits the parent depends_on), both sharing the parent's scope_files, each scoped to about half the assertions, starting from the synthesized Best-of-Attempts boilerplate on disk; malformed planner output falls back to hint-only; the re-scoped manifest is revalidated via config.validate_manifest(..., allow_subticket_suffix=True) before atomic_write. Persist the '_attempts' scorecard (list of AttemptRecord summaries incl. fingerprint + high_water) into the ticket dict on every state write (atomic_write). APPEND tests to tests/test_harness.py (APPEND-ONLY - do not rewrite or delete existing tests; the scoped gate re-runs the whole file as a built-in regression gate): fake planner responses for summarize/synthesize/hint paths; assert [reflect] output structure (3 bullets + 3 strategies), synthesis fallback on unparseable merge, snapshot selection logic, high-water tracking, hint clipping, max-passes bound, and '_attempts' persisted. No network, no GPU, no real sleeps. Split-branch tests (APPEND, same APPEND-ONLY block): fake planner split verdict replaces the parent with '<id>a'/'<id>b' sharing scope_files in dependency order with ^T\\d+[a-z]$ ids and the re-scoped manifest passes config.validate_manifest(allow_subticket_suffix=True); malformed verdict falls back to hint; eligibility gate enforced (not split-eligible -> hint only even if the planner proposes a split).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q"
     },
     {
       "id": "T7",
       "title": "harness.py: wire four stdlib reliability primitives (repo-map, syntax gate, regression gate, fingerprint breaker)",
       "status": "pending",
-      "depends_on": ["T3", "T4", "T6"],
-      "scope_files": ["harness.py", "tests/test_harness.py"],
-      "spec_refs": ["ARCHITECTURE.md §3.5"],
-      "notes": "Wire the four stdlib reliability primitives into the loop (ARCHITECTURE.md §3.5; primitives land in T3/T4 - import boa and repo_map, do not reimplement). (1) Repo-map context: when cfg.context.repo_map.enabled, build the blob via repo_map.build_repo_map(wt_dir, include/exclude/max_chars from cfg) and inject it as a '<doc path=\"repo-map\">' section in build_ticket_prompt. (2) syntax_gate pre-gate: after apply_file_blocks writes scope files, run boa.syntax_gate on each written file BEFORE pytest; on failure record the AttemptRecord as failed with the SyntaxError detail, skip the verify run entirely, and feed the syntax error back into the conversation. (3) Baseline-diff regression gate: when cfg.verify.regression_cmd is not null, run it once in the pristine worktree at ticket start and capture baseline failure keys (test node ids parsed from FAILED/ERROR lines); after each passing scoped verify, recompute current keys and block the commit when current - baseline is non-empty, listing regressed tests in the detail; previously-red tests never block; when regression_cmd is null the gate is a no-op and the scoped gate alone decides. (4) Stuck-loop breaker: when boa.failure_fingerprint(out) equals the previous attempt's fingerprint at the same temp, break the remaining tries at that temp and escalate immediately. APPEND tests to tests/test_harness.py (APPEND-ONLY - never rewrite or delete existing tests): repo-map injection presence/absence per config flag; syntax-gate short-circuit (assert via fake run_cmd call recording that pytest is NOT invoked on broken source); regression gate blocks commit on new failures but not on pre-existing baseline failures, and no-ops when null; fingerprint-equality early escalation (same output twice -> temp exhausted after 2 of 3 tries). Keep every existing test passing - this file is the shared regression gate for T6-T9. No network, no GPU, no real sleeps.",
+      "depends_on": [
+        "T3",
+        "T4",
+        "T6"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_harness.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.5"
+      ],
+      "notes": "Wire the four stdlib reliability primitives into the loop (ARCHITECTURE.md §3.5; primitives land in T3/T4 - import boa and repo_map, do not reimplement). (1) Repo-map context: when cfg.context.repo_map.enabled, build the blob via repo_map.build_repo_map(wt_dir, include/exclude/max_chars from cfg) and inject it as a '<doc path=\"repo-map\">' section in build_ticket_prompt. (2) syntax_gate pre-gate: after apply_file_blocks writes scope files, run boa.syntax_gate on each written file BEFORE pytest; on failure record the AttemptRecord as failed with the SyntaxError detail, skip the verify run entirely, and feed the syntax error back into the conversation. (3) Baseline-diff regression gate: when cfg.verify.regression_cmd is not null, run it once in the pristine worktree at ticket start and capture baseline failure keys (test node ids parsed from FAILED/ERROR lines); after each passing scoped verify, recompute current keys and block the commit when current - baseline is non-empty, listing regressed tests in the detail; previously-red tests never block; when regression_cmd is null the gate is a no-op and the scoped gate alone decides. (4) Stuck-loop breaker: when boa.failure_fingerprint(out) equals the previous attempt's fingerprint at the same temp, break the remaining tries at that temp and escalate immediately (the escalation lands on the §3.2.3 [reflect] summary and, when best_passed > 0, the §3.2.4 synthesis - CLINE_PROMPT adjustment 2: break out to temperature escalation / Best-of-Attempts Boilerplate Synthesis instead of repeating a stuck loop). APPEND tests to tests/test_harness.py (APPEND-ONLY - never rewrite or delete existing tests): repo-map injection presence/absence per config flag; syntax-gate short-circuit (assert via fake run_cmd call recording that pytest is NOT invoked on broken source); regression gate blocks commit on new failures but not on pre-existing baseline failures, and no-ops when null; fingerprint-equality early escalation (same output twice -> temp exhausted after 2 of 3 tries). Keep every existing test passing - this file is the shared regression gate for T6-T9. No network, no GPU, no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q"
     },
     {
       "id": "T8",
       "title": "harness.py: 4-stage VRAM-batched expansion loop",
       "status": "pending",
-      "depends_on": ["T7"],
-      "scope_files": ["harness.py", "tests/test_harness.py"],
-      "spec_refs": ["ARCHITECTURE.md §4, §6, §7", "HARNESS_UPGRADE_SPEC.md §3B"],
+      "depends_on": [
+        "T7"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_harness.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §4, §6, §7",
+        "HARNESS_UPGRADE_SPEC.md §3B"
+      ],
       "notes": "Generalize the expansion path into the 4-stage VRAM-batched loop (ARCHITECTURE.md §4; spec §3B), with all planner_and_triage stages inside a single model residency before swapping to implementer. Gate on cfg.expansion.enabled, expansion.rounds_max, schedule.cutoff, and the per-project allow_expansion flag from the queue entry (priority-1 projects never expand). Stage 1: post-commit diff & security review - feed git diff of commits landed since the last round plus ARCHITECTURE.md to the planner; emit hardening tickets only for real defects or boundary violations (a round may emit zero). Stage 2: spec & test authoring - planner proposes next tickets continuing the ^T\\d+$ id sequence (uniqueness + acyclic deps enforced via config.validate_manifest) and writes complete tests/test_*.py files via <file> blocks (tests/ paths only). Stage 3: pre-implementation sanity gate WHILE the planner is still loaded: run cfg.verify.sanity_collect_cmd ('.venv/bin/python -m pytest --collect-only -q') in the worktree plus static AST/regex checks - no time.sleep( in test files, no hardcoded root/absolute paths outside tmp_path usage, each new ticket's notes contain symbol contracts (module.function names appearing in the tests); auto-repair trivial issues or revert the offending test files; commit 'test(expand-<round>): ...' only when the gate passes. Stage 4: implementer handoff - swap once; strip tests/ entries from expansion tickets' scope_files (strictly implementation files) and execute them through the standard execute_ticket flow. Round bookkeeping persists in the manifest (status pending, auto_expanded_round) via atomic_write. APPEND tests to tests/test_harness.py (APPEND-ONLY): fake planner emitting tickets+tests; assert single-residency ordering (planner server started once across stages 1-3 via fake server_ctl call recording), sanity-gate revert on collect failure, sleep-pattern rejection, tests/-stripped scope_files, rounds_max and cutoff stops, and zero-ticket rounds being no-ops. No network, no GPU, no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q"
     },
@@ -86,9 +145,18 @@
       "id": "T9",
       "title": "harness.py: generalize morning triage (config roles, stdlib bundle, MORNING_REPORT)",
       "status": "pending",
-      "depends_on": ["T4", "T6"],
-      "scope_files": ["harness.py", "tests/test_harness.py"],
-      "spec_refs": ["ARCHITECTURE.md §3.3", "HARNESS_UPGRADE_SPEC.md §2"],
+      "depends_on": [
+        "T4",
+        "T6"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_harness.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.3",
+        "HARNESS_UPGRADE_SPEC.md §2"
+      ],
       "notes": "Generalize morning triage (ARCHITECTURE.md §3.3): replace the seed's voxsnip/pack_repo.py/glimmer-specific run_morning_triage with the config-driven version. Roles: planner_and_triage classifies each blocked ticket (strict JSON verdicts [{id, severity: local|systemic, diagnosis, proposed_fix}]; on call failure fall back to per-ticket LOCAL verdicts noting the failure); deep_audit performs the high-context read-only architectural audit for SYSTEMIC items over a stdlib-built bundle (repo-map via repo_map.build_repo_map + key docs from cfg.context.default_docs, clipped via boa.clip) - no external packer script. MORNING_REPORT.md keeps the seed structure (date header, worktree/branch line, completed/blocked/skipped counts, LOCAL sections with diagnosis + suggested fix, SYSTEMIC audit section, ready-to-merge squash command referencing the actual branch) and is written with atomic_write; stop_active_server always runs in finally. Generalize the merge-instruction repo path from the actual worktree parent (no hardcoded project name). APPEND tests to tests/test_harness.py (APPEND-ONLY): fake planner triage verdicts (all-local, mixed, malformed JSON fallback), bundle building from a tmp_path repo, report content assertions (counts, sections, branch name), atomic-write tmp cleanup, and server stopped even when triage raises. No network, no GPU, no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q"
     },
@@ -96,9 +164,18 @@
       "id": "T10",
       "title": "queue_runner.py: priority-ordered multi-project driver",
       "status": "pending",
-      "depends_on": ["T5"],
-      "scope_files": ["queue_runner.py", "projects_queue.example.json", "tests/test_queue_runner.py"],
-      "spec_refs": ["ARCHITECTURE.md §1, §2", "HARNESS_UPGRADE_SPEC.md §2"],
+      "depends_on": [
+        "T5"
+      ],
+      "scope_files": [
+        "queue_runner.py",
+        "projects_queue.example.json",
+        "tests/test_queue_runner.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §1, §2",
+        "HARNESS_UPGRADE_SPEC.md §2"
+      ],
       "notes": "Create queue_runner.py - the priority-ordered multi-project driver (ARCHITECTURE.md §1, §2 projects_queue; spec §2). Read projects_queue.json via config.load_queue; sort by priority ascending (1 = fixed-scope first, 2 = personal expansion-eligible); for each project: resolve path (expanduser), load its tasks manifest, deep-merge config_overrides onto the base harness_config.json (e.g. escalation.tries_per_temp 1 and expansion.enabled false for priority-1 smoke projects), then invoke the harness core for that project via a module-level RUNNER_FN seam (default: subprocess call of the harness entrypoint with the project dir; tests inject a fake RUNNER_FN). Sequential execution; a failing project is logged and the queue continues (fail-collect, not fail-fast); aggregate summary printed at the end (per-project status + ticket tallies). No project-specific logic in the runner; no parallel model servers (sequential by construction). Include projects_queue.example.json in scope as the documented template. Tests in tests/test_queue_runner.py (create): fake RUNNER_FN recording invocations; ordering by priority; config_overrides deep-merge correctness; failing-project continuation; summary tally; queue file missing/malformed errors. No network, no subprocess to the real harness in tests (RUNNER_FN injected), no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_queue_runner.py -q"
     },
@@ -106,9 +183,17 @@
       "id": "T11",
       "title": "dashboard.py: zero-dependency local web UI",
       "status": "pending",
-      "depends_on": ["T5"],
-      "scope_files": ["dashboard.py", "tests/test_dashboard.py"],
-      "spec_refs": ["ARCHITECTURE.md §5", "HARNESS_UPGRADE_SPEC.md §3C"],
+      "depends_on": [
+        "T5"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "tests/test_dashboard.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §5",
+        "HARNESS_UPGRADE_SPEC.md §3C"
+      ],
       "notes": "Create dashboard.py - the zero-dependency local web UI (ARCHITECTURE.md §5; spec §3C). stdlib http.server ThreadingHTTPServer bound strictly to cfg.dashboard.host:port (default 127.0.0.1:8090). Routes per the §5 table: '/' serves a single-page HTML/CSS/JS app (inline assets, no CDN or external JS frameworks) auto-refreshing every 3 s via fetch; '/api/state' returns JSON (active harness_config.json view, state file contents, tasks board with per-ticket status + high-water marks + expandable failure/hint logs from notes/result); '/api/commits?n=N' returns the last N commits as JSON via git log (default N=20, bounds-checked); '/api/report' returns the rendered MORNING_REPORT.md (minimal stdlib markdown renderer: headings, bullets, code fences, bold, inline code) or 404 JSON when the file is absent; unknown paths -> 404 JSON; non-GET on API routes -> 405 JSON. GPU telemetry: nvidia-smi temperature/memory query via subprocess with graceful 'unavailable' rendering when missing/failing (timeout-bounded, injectable). Read-only: never mutates repo, state, or servers. serve_forever loop with KeyboardInterrupt shutdown; main() guarded by __name__ == '__main__'. Tests in tests/test_dashboard.py (create): start the server on port 0 in a fixture (thread + threading.Event teardown), exercise every route with urllib against 127.0.0.1 only; fake git log/state fixtures in tmp_path; markdown renderer unit tests; 404/405 JSON shapes. No external network; use Event waits instead of sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard.py -q"
     },
@@ -116,9 +201,22 @@
       "id": "T12",
       "title": "smoke project, README, repo-wide invariant tests, full-suite gate",
       "status": "pending",
-      "depends_on": ["T8", "T9", "T10", "T11"],
-      "scope_files": ["README.md", "tests/test_invariants.py", "examples/smoke_test_tasks.json", "examples/smoke_test_spec.md"],
-      "spec_refs": ["ARCHITECTURE.md §0, §6, §7", "HARNESS_UPGRADE_SPEC.md §2"],
+      "depends_on": [
+        "T8",
+        "T9",
+        "T10",
+        "T11"
+      ],
+      "scope_files": [
+        "README.md",
+        "tests/test_invariants.py",
+        "examples/smoke_test_tasks.json",
+        "examples/smoke_test_spec.md"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §0, §6, §7",
+        "HARNESS_UPGRADE_SPEC.md §2"
+      ],
       "notes": "Closing gate ticket (ARCHITECTURE.md §6, §7; spec §2). (1) examples/smoke_test_tasks.json + examples/smoke_test_spec.md - a 60-second verification project with two tickets: one straightforward passing TDD ticket (a tiny self-contained greet module implemented inside the smoke worktree) and one deliberately blocked ticket whose failure path exercises requeue hints -> MORNING_REPORT.md; the smoke config override sets escalation.tries_per_temp 1 and expansion disabled. (2) README.md - quickstart (venv bootstrap per §0, config setup, running a queue, dashboard URL), hardware notes (Pop!_OS Linux · Single RTX 5070 Ti 12GB + 32GB RAM · Basalt · Pure Python stdlib), the VRAM-batched swap architecture summary, and the Contact & Availability footer (@trustybeard on Discord). (3) tests/test_invariants.py - repo-wide scans with the GENERALIZED ticket-id checks (not hardcoded T1-T7): every ticket id in tasks.json matches ^T\\d+$, ids unique, depends_on entries exist and the graph is acyclic, every verify_cmd starts with '.venv/bin/python -m pytest' and ends with '-q'; plus a runtime-module import scan (the seven runtime modules import stdlib only - AST-based, no third-party names), a hardcoded-machine-fact regex scan over runtime source (no /home/<name> literals, no C:\\Users paths, no host:port literals outside config), and a pytest.ini testpaths assertion. (4) Full-suite gate: this ticket's verify_cmd runs the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) - the plan merges only when green. APPEND no harness tests; tests/test_invariants.py is new. No network, no GPU, no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest -q"
     }

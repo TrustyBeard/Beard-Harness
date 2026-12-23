@@ -150,6 +150,7 @@ Schema notes:
 - `clipping.*` sizes feed `boa.clip` (§3.4); defaults reproduce the seed's `out[:1300] + ... + out[-1800:]` behavior.
 - `schedule.cutoff` is 24-hour `"HH:MM"`; the loop halts at/after it.
 - Every path-like value is expanded with `os.path.expanduser` at load time; runtime source must contain no user paths (§6.2).
+- `config.validate_manifest(manifest, allow_subticket_suffix=False)` enforces the §6/§7 ticket rules; with `allow_subticket_suffix=True` ticket ids may carry one lowercase suffix (`^T\d+[a-z]?$`) for runtime re-scoped sub-tickets (§3.3) - the repo's committed manifest never uses suffixes (T12 scans `^T\d+$`).
 
 ## 3. Execution Model
 
@@ -180,15 +181,16 @@ Per ticket, inside a dedicated worktree:
    - Scoped verify → `AttemptRecord`. Pass ⇒ path-scoped commit (`git add -- <scope_files>`), `note_ticket_completed()`, return `(True, detail, attempts)`.
    - Fail ⇒ append the assistant reply + clipped failure feedback to the conversation; record the fingerprint (§3.5.4).
 3. **Escalation boundary** (each temp boundary, and final failure with `best_passed > 0`): `summarize_temp_failures` via `planner_and_triage` (temperature = role temperature from cfg) producing a 3-bullet structural root-cause diagnosis plus **3 distinct high-level alternate strategies**, printed live to stdout/log with a `[reflect]` prefix and injected into the fresh context — never per-test micromanagement.
-4. **`synthesize_best_boilerplate`:** select the top snapshot (`select_top`: most passed, tie-break latest) and a complementary draft (`select_complement`: highest passing among drafts that pass tests the top draft missed). When two distinct complementary drafts exist, prompt `planner_and_triage` to merge their passing logic into one valid, syntax-checked starting boilerplate; validate with `syntax_gate`, fall back to restoring the top snapshot when the merge fails to parse, and preserve worktree state either way.
-5. Track the high-water mark `{temp, try}` of the best attempt across the whole escalation; include it in the ticket result detail.
+4. **`synthesize_best_boilerplate`:** select the top snapshot (`select_top`: most passed, tie-break latest) and a complementary draft (`select_complement`: highest passing among drafts that pass tests the top draft missed). When two distinct complementary drafts exist, prompt `planner_and_triage` to merge their passing logic into one valid, syntax-checked starting boilerplate; validate with `syntax_gate`, fall back to restoring the top snapshot when the merge fails to parse, and preserve worktree state either way. The merged boilerplate is path-scoped committed (`boa(synthesis): <ticket-id> merged draft`) so it survives the per-temp worktree reset (step 2) and becomes the on-disk starting point for the next attempt and for any re-scoped sub-tickets (3.3).
+5. Track the high-water mark `{temp, try, best_passed_count}` of the best attempt across the whole escalation (`best_passed_count` = max `passed_count` across attempts; feeds the 3.3 split eligibility) and include it in the ticket result detail; persist it on the ticket dict.
 6. Cutoff check (`schedule.cutoff`) between attempts and temps; halting mid-escalation returns `(False, cutoff detail, attempts)`.
 
 Return contract (frozen in T5): `execute_ticket(cfg, wt_dir, ticket) -> (ok: bool, detail: str, attempts: list[AttemptRecord])`.
 
-### 3.3 Requeue, hints & morning report
+### 3.3 Requeue, hints, stuck-ticket re-scoping & morning report
 
-- After a pass with blocked tickets and `pass_num < schedule.max_ticket_passes`: `requeue_blocked_with_hints` asks `planner_and_triage` for a concise root-cause hint per blocked ticket (error tail clipped via `boa.clip`), appends `[hint]` to the ticket notes, resets blocked → pending, and revives `skipped_dep` tickets. When `best_passed > 0`, §3.2.4 synthesis runs before the requeue so the next pass starts from merged boilerplate.
+- After a pass with blocked tickets and `pass_num < schedule.max_ticket_passes`: `requeue_blocked_with_hints` asks `planner_and_triage` for a concise root-cause hint per blocked ticket (error tail clipped via `boa.clip`), appends `[hint]` to the ticket notes, resets blocked → pending, and revives `skipped_dep` tickets; the per-ticket planner verdict is strict JSON choosing either the hint or a split (below). When `best_passed > 0`, §3.2.4 synthesis runs before the requeue so the next pass starts from merged boilerplate.
+- **Automatic stuck-ticket re-scoping (split branch):** when a ticket remains blocked after Pass 1 and is split-eligible - its best attempt shows partial progress (`passed_count > 0`) or it is high-complexity (`len(scope_files) > 2` or `len(notes) > 800`) - `requeue_blocked_with_hints` lets `planner_and_triage` either inject the 4-bullet `[Root-Cause Hint]` (default) or **split** the blocked ticket into two smaller, dependency-ordered sub-tickets (e.g., `T7a` -> `T7b`). Sub-ticket ids are `<parent-id>a` / `<parent-id>b` matching `^T\d+[a-z]$`, both share the parent's `scope_files`, `T7b` gets `depends_on: ["T7a"]`, `T7a` inherits the parent's `depends_on`, each is scoped to roughly half the assertions, and both start from the synthesized Best-of-Attempts boilerplate on disk (§3.2.4, committed) so the implementer solves half the assertions at a time. The blocked parent entry is replaced by the two sub-tickets; the re-scoped worktree manifest is revalidated via `config.validate_manifest(..., allow_subticket_suffix=True)` before `atomic_write`. A malformed planner verdict falls back to hint-only.
 - `MORNING_REPORT.md` (atomic write): date header, worktree/branch line, completed/blocked/skipped counts, per-ticket LOCAL vs SYSTEMIC triage by `planner_and_triage` (strict JSON verdicts; on call failure, fallback verdicts mark every blocked ticket LOCAL), and for SYSTEMIC items a high-context read-only audit by `deep_audit` over a stdlib-built repo bundle (repo-map + key docs, clipped). Ends with the ready-to-merge squash command for the actual worktree branch. `stop_active_server()` always runs in `finally`.
 
 ### 3.4 Log clipping
@@ -201,11 +203,11 @@ Four primitives, all pure-stdlib, added to break the three failure modes observe
 
 #### 3.5.1 AST repo map (`repo_map.py`)
 
-`build_repo_map(root, include_globs, exclude_dirs, max_chars) -> str`: deterministic sorted `pathlib` walk; per `.py` file, `ast.parse` and render module/class/function definitions with signatures and bases via `ast.unparse` (verified working on the target interpreter); skip unparseable files; clip to `max_chars` with the §3.4 separator semantics. Injected as a `<doc path="repo-map">` blob into every ticket prompt when `context.repo_map.enabled`. **Wiring (T7).**
+`build_repo_map(root, include_globs, exclude_dirs, max_chars) -> str`: deterministic sorted `pathlib` walk; per `.py` file, `ast.parse` and render the top-level contract surface - module path header, every top-level class (bases via `ast.unparse` of the base nodes), every function/method with its full signature (args and annotations rendered via `ast.unparse`) plus the first line of its docstring, and module-level annotated assignments (type signatures) - so tickets see exact cross-file contracts in minimal tokens; skip unparseable files silently (the map never raises on broken source); clip to `max_chars` with the §3.4 separator semantics. Injected as a `<doc path="repo-map">` blob into every ticket prompt when `context.repo_map.enabled`. **Wiring (T7).**
 
 #### 3.5.2 `syntax_gate` (`boa.py`)
 
-`boa.syntax_gate(source) -> (ok: bool, error: str)`: fast `ast.parse` pre-gate. Run on every written scope file immediately after `apply_file_blocks`, **before** pytest. A syntax failure records the attempt as failed with the `SyntaxError` detail and skips the pytest run entirely — no model round-trip is wasted on code that cannot parse. **Wiring (T7).**
+`boa.syntax_gate(source) -> (ok: bool, error: str)`: fast `ast.parse` pre-gate. Run on every written scope file immediately after `apply_file_blocks`, **before** pytest. A syntax failure records the attempt as failed with the `SyntaxError` detail and skips the pytest run entirely — `ast.parse` rejects truncated or invalid syntax in well under 1 ms, so neither a model round-trip nor a full test cycle is wasted on code that cannot parse. **Wiring (T7).**
 
 #### 3.5.3 Baseline-diff full-suite regression gate
 
@@ -213,7 +215,7 @@ Four primitives, all pure-stdlib, added to break the three failure modes observe
 
 #### 3.5.4 `failure_fingerprint` (`boa.py`)
 
-`boa.failure_fingerprint(out) -> str`: `hashlib.sha256` over the **sorted, timing-stripped** `FAILED`/`ERROR` lines (tokens like ` in 1.23s` and bare durations removed) — stable across runs of the same failure. Recorded on every `AttemptRecord`; when the same fingerprint appears on consecutive attempts at the same temp, the remaining tries at that temp are broken early and escalation moves to the next temp. This breaks stuck loops instead of burning `tries_per_temp` on identical output. **Wiring (T7).**
+`boa.failure_fingerprint(out) -> str`: `hashlib.sha256` over the **sorted, timing-stripped** `FAILED`/`ERROR` lines (tokens like ` in 1.23s` and bare durations removed) — stable across runs of the same failure. Recorded on every `AttemptRecord`; when the same fingerprint appears on consecutive attempts at the same temp, the remaining tries at that temp are broken early and escalation moves to the next temp - breaking out immediately to temperature escalation and (§3.2.3-4) the Best-of-Attempts reflection/synthesis instead of repeating a stuck loop. This breaks stuck loops instead of burning `tries_per_temp` on identical output. **Wiring (T7).**
 
 ## 4. 4-Stage VRAM-Batched Expansion
 
