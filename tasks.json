@@ -290,6 +290,94 @@
       "notes": "Open-source release polish (ARCHITECTURE.md §9). (1) LICENSE - full MIT text, 'Copyright (c) 2026 trustybeard'. (2) .gitignore - EXTEND the pre-existing bootstrap file (T15 is the only ticket allowed to modify it per §0): keep .venv/, .pytest_cache/, __pycache__/, *.tmp and add harness_config.json, .harness_state.json, .harness_attempts/, MORNING_REPORT.md. (3) harness_config.example.json - the complete default config mirroring ARCHITECTURE.md §2 (backend, the three required roles, escalation, schedule, expansion, thermal, runtime, clipping, context, verify, dashboard, state_file); it must load cleanly through config.load_config (the tests assert this) while the real harness_config.json stays gitignored. (4) CONTRIBUTING.md - venv bootstrap (§0), copy-the-example config setup, running .venv/bin/python -m pytest -q, the Two-Step TDD convention (red suites first, then green implementations; every test file imports its target module cleanly so pytest is red until the ticket lands; never skip), a §6 invariants summary (stdlib-only runtime, zero hardcoded machine facts, zero-skip verification, atomic state writes, single model residency), the worktree flow, and a pointer to the dashboard Studio. (5) examples/sample_morning_report.md - a filled example of the §3.3 MORNING_REPORT.md format: date header, worktree/branch line, Completed/Blocked/Skipped counts, a LOCAL blocked-ticket section with diagnosis + suggested fix, a SYSTEMIC audit section, and the ready-to-merge 'git merge --squash' command; no user-specific paths. Tests in tests/test_release.py (create): LICENSE text markers; .gitignore entries (the four runtime artifacts + the bootstrap dirs); harness_config.example.json parses and config.load_config accepts it with all three roles + default temperatures; CONTRIBUTING keyword coverage (pytest, stdlib, TDD/Two-Step, the example config name); sample report structure markers. No network, no subprocess, no sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_release.py -q",
       "result": "Implemented: LICENSE (MIT), .gitignore runtime artifacts (harness_config.json, .harness_state.json, .harness_attempts/, MORNING_REPORT.md), harness_config.example.json (loads via config.load_config), CONTRIBUTING.md, examples/sample_morning_report.md; tests/test_release.py green (8)."
+    },
+    {
+      "id": "T16",
+      "title": "config.py + harness.py: runtime control overlay (.harness_runtime.json)",
+      "status": "pending",
+      "depends_on": [],
+      "scope_files": [
+        "config.py",
+        "harness.py",
+        "tests/test_runtime_overlay.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §10.1"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_runtime_overlay.py -q",
+      "notes": "Create the runtime control overlay (§10.1) in config.py: RUNTIME_FILE='.harness_runtime.json'; validate_runtime_overlay(overlay)->list[str] (schedule.cutoff HH:MM, escalation.temperatures strictly ascending + tries_per_temp>=1, expansion.enabled bool/rounds_max>=0, polish_only/stop_requested bools, current dict); load_runtime_overlay(path)->dict (missing/corrupt/non-dict -> {}); write_runtime_overlay(path, overlay) atomic read-modify-write preserving other keys, raising ValueError on invalid overlay; apply_runtime_overlay(cfg, overlay)->deep-merged cfg copy. harness.py seams: read_runtime_overlay(root), apply_runtime_overlay(cfg, root) re-reading the overlay, runtime_stop_requested(cfg/root), write_current(root, ticket_id, status) writing 'current' only. execute_ticket/main checkpoints re-read the overlay; stop_requested halts between attempts; schedule/escalation changes take effect at the next checkpoint. harness_config.json is never written. Tests in tests/test_runtime_overlay.py (create): validation modes, load defaults, atomic preserve-other-keys writes, apply merge, harness stop/current seams.",
+      "result": ""
+    },
+    {
+      "id": "T17",
+      "title": "architect_compiler.py: safe branching prepare_target",
+      "status": "pending",
+      "depends_on": [],
+      "scope_files": [
+        "architect_compiler.py",
+        "tests/test_prepare_target.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §10.2"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_prepare_target.py -q",
+      "notes": "Add prepare_target(target_dir, run_cmd=None)->dict (§10.2): detect a git repo via run_cmd seam (git rev-parse --is-inside-work-tree); non-repo targets compile in place ({'ok': True, 'mode': 'in_place', 'target': str}); git repos get an isolated git worktree on branch agent/compile-<stamp> ({'ok': True, 'mode': 'worktree', 'target': wt, 'branch': ...}); run_cmd failures return {'ok': False, 'error': ...} without raising. Default runner is default_run_cmd. Tests in tests/test_prepare_target.py (create): fake run_cmd for in-place, worktree success/failure, stamp branch naming.",
+      "result": ""
+    },
+    {
+      "id": "T18",
+      "title": "harness.py: Polish Only mode",
+      "status": "pending",
+      "depends_on": [
+        "T16"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_polish_only.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §10.3"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_polish_only.py -q",
+      "notes": "Implement Polish Only (§10.3): build_ticket_prompt(cfg, wt_dir, ticket, ..., polish_only=False) adds a system instruction restricting edits to non-functional clarity changes inside scope_files when polish_only is truthy; execute_ticket reads polish_only from the runtime overlay (cfg['polish_only'] fallback) and passes it through; maybe_expand_scope returns [] immediately when polish_only; requeue_blocked_with_hints leaves polish-only tickets pending with hint only (no split). The scoped verify_cmd must still pass. Tests in tests/test_polish_only.py (create): prompt wording, execute_ticket flag plumbing (monkeypatched chat/verify), expansion refusal, requeue no-split.",
+      "result": ""
+    },
+    {
+      "id": "T19",
+      "title": "dashboard.py: Monitor v3 (non-finalized default, progress, drag reorder, banner, logs tail, render guard)",
+      "status": "pending",
+      "depends_on": [
+        "T16",
+        "T17"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "tests/test_dashboard_v3.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §10.4"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_v3.py -q",
+      "notes": "Monitor v3 (§10.4) in dashboard.py: index_html shows non-finalized tickets by default with a 'Show Completed (N)' toggle, a weighted progress bar (done 1.0, blocked 0.5, skipped_dep 0.25, pending 0), drag-and-drop queue reorder with up/down fallback buttons, a live status banner, and a render guard (dragging/typing flags) pausing DOM writes while dragging or typing. GET /api/logs?name=<file>&lines=<n> returns a bounded tail (400 unsafe name, 404 absent). Tests in tests/test_dashboard_v3.py (create): HTML markers, weighted progress helper, logs endpoint bounds.",
+      "result": ""
+    },
+    {
+      "id": "T20",
+      "title": "dashboard.py: runtime control endpoints (GET/POST /api/runtime, GET /api/logs)",
+      "status": "pending",
+      "depends_on": [
+        "T19"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "tests/test_runtime_controls.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §10.5"
+      ],
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_runtime_controls.py -q",
+      "notes": "Runtime controls (§10.5) in dashboard.py: POST /api/runtime validates via config.validate_runtime_overlay and atomically writes the overlay (400 bad shape, 200 {'ok': True, 'runtime': merged}); GET /api/runtime reads it back; build_state embeds 'runtime' overlay. GET /api/logs as in T19. Tests in tests/test_runtime_controls.py (create): server round-trip POST/GET, invalid payload 400, build_state runtime embedding.",
+      "result": ""
     }
   ]
 }
