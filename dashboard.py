@@ -16,9 +16,13 @@ Routes:
   * ``/api/architect/chat``    POST: Architect Studio chat (§8.1, §11.4)
   * ``/api/architect/compile`` POST: Architect Studio compile (§8.1, §11.4)
   * ``/api/architect/queue``   POST: Architect Studio queue (§8.1)
+  * ``/api/merge``          POST: merge a finished agent build branch into a
+    queued project with an automatic backup (§12.4)
+  * ``/api/merge/rollback`` POST: undo the last merge via git reset (§12.4)
 
 Read-only except for the explicit Architect Studio compile target and
-``projects_queue.json`` (§8.1).
+``projects_queue.json`` (§8.1), and the §12.4 merge endpoints' explicit
+queued-project targets (protected by an automatic backup + rollback).
 """
 
 from __future__ import annotations
@@ -30,8 +34,12 @@ import inspect
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -73,6 +81,12 @@ __all__ = [
     "chat_completion",
     "ensure_server",
     "resolve_endpoint",
+    "MERGE_STATE_FILE",
+    "read_merge_state",
+    "write_merge_state",
+    "find_merge_ready_projects",
+    "merge_completed_build",
+    "rollback_last_merge",
 ]
 
 DEFAULT_HOST = "127.0.0.1"
@@ -85,6 +99,10 @@ TASKS_FILENAME = "tasks.json"
 QUEUE_FILE = "projects_queue.json"
 GPU_TIMEOUT_SEC = 5
 GIT_TIMEOUT_SEC = 30
+MERGE_STATE_FILE = ".harness_merge_state.json"
+MERGE_BACKUP_ROOT = ".harness_backups"
+_MERGE_BACKUP_FILES = ("ARCHITECTURE.md", "tasks.json")
+MERGE_GATE_TIMEOUT_SEC = 600
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +529,8 @@ def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_pa
         "runtime": config.load_runtime_overlay(root_path / config.RUNTIME_FILE),
         "queue": _load_queue_projects(root_path),
         "progress": weighted_progress(tasks),
+        "merge_ready": find_merge_ready_projects(root_path),
+        "last_merge": _last_unrolled_merge(root_path),
     }
 
 
@@ -836,6 +856,267 @@ def reorder_projects(order):
 
 
 # ---------------------------------------------------------------------------
+# Merge loop (§12.4) - finished agent build branches into queued projects
+# ---------------------------------------------------------------------------
+
+def _merge_stamp():
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+def _merge_default_run_cmd(cmd, cwd, timeout=180):
+    proc = subprocess.run([str(c) for c in cmd], cwd=str(cwd),
+                          capture_output=True, text=True, timeout=timeout)
+    out = proc.stdout or ""
+    if proc.returncode != 0 and proc.stderr:
+        out = (out + "\n" + proc.stderr).strip()
+    return proc.returncode, out
+
+
+def read_merge_state(root=None):
+    """The .harness_merge_state.json merge journal (§12.4)."""
+    path = Path(root) / MERGE_STATE_FILE if root else Path(MERGE_STATE_FILE)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {"merges": []}
+    if not isinstance(data, dict) or not isinstance(data.get("merges"), list):
+        return {"merges": []}
+    return data
+
+
+def write_merge_state(state, root=None):
+    path = Path(root) / MERGE_STATE_FILE if root else Path(MERGE_STATE_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _last_unrolled_merge(root=None):
+    for entry in reversed(read_merge_state(root).get("merges", [])):
+        if isinstance(entry, dict) and not entry.get("rolled_back"):
+            return entry
+    return None
+
+
+def find_merge_ready_projects(root=None, run_cmd=None):
+    """Queued projects that own at least one agent/* build branch (§12.4)."""
+    run = run_cmd or _merge_default_run_cmd
+    root_path = Path(root) if root else Path.cwd()
+    ready = []
+    for proj in _load_queue_projects(root_path):
+        name = proj.get("name")
+        raw = proj.get("path")
+        if not isinstance(name, str) or not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            target = Path(os.path.expanduser(raw.strip()))
+        except Exception:
+            continue
+        if not target.is_dir():
+            continue
+        try:
+            rc, out = run(["git", "for-each-ref", "--sort=-committerdate",
+                           "--format=%(refname:short)", "refs/heads/agent/"],
+                          cwd=str(target), timeout=GIT_TIMEOUT_SEC)
+        except Exception:
+            continue
+        if rc != 0:
+            continue
+        branches = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if branches:
+            ready.append({"name": name, "path": raw.strip(),
+                          "branch": branches[0]})
+    return ready
+
+
+def _backup_project_for_merge(project, stamp):
+    backup_dir = project / MERGE_BACKUP_ROOT / ("merge-" + stamp)
+    sources = [rel for rel in _MERGE_BACKUP_FILES if (project / rel).is_file()]
+    tests_dir = project / "tests"
+    if tests_dir.is_dir():
+        sources.extend(str(p.relative_to(project))
+                       for p in sorted(tests_dir.rglob("*.py")) if p.is_file())
+    if not sources:
+        return None
+    try:
+        for rel in sources:
+            dest = backup_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(project / rel, dest)
+    except OSError:
+        pass
+    return str(backup_dir) if backup_dir.is_dir() else None
+
+
+def merge_completed_build(payload, run_cmd=None, root=None):
+    """Merge a finished agent/* build branch into a queued project (§12.4).
+
+    Validates the target, refuses a dirty tracked tree, resolves the branch
+    (payload or newest agent/*), optionally gates on test_cmd inside an
+    isolated worktree, backs the project up automatically, records the
+    merge journal entry, then merges with --no-ff (aborting on conflict).
+    """
+    run = run_cmd or _merge_default_run_cmd
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "The merge request was malformed."}
+    raw_path = payload.get("project_path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return {"ok": False, "error": "Choose a project folder first."}
+    try:
+        project = Path(os.path.expanduser(raw_path.strip()))
+    except Exception as exc:
+        return {"ok": False,
+                "error": "That project folder path could not be read: " + str(exc)}
+    if not project.is_dir():
+        return {"ok": False, "error": "That project folder does not exist."}
+    rc, out = run(["git", "rev-parse", "--is-inside-work-tree"],
+                  cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+    if rc != 0 or out.strip() != "true":
+        return {"ok": False, "error": "That folder is not a git project yet."}
+    rc, out = run(["git", "status", "--porcelain", "--untracked-files=no"],
+                  cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+    if rc != 0:
+        return {"ok": False, "error": "The project state could not be checked."}
+    if out.strip():
+        return {"ok": False,
+                "error": "Your project has unsaved changes. Commit or stash them before merging."}
+    branch = payload.get("branch")
+    if isinstance(branch, str) and branch.strip():
+        branch = branch.strip()
+    else:
+        rc, out = run(["git", "for-each-ref", "--sort=-committerdate",
+                       "--format=%(refname:short)", "refs/heads/agent/"],
+                      cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+        lines = [ln.strip() for ln in out.splitlines()
+                 if ln.strip()] if rc == 0 else []
+        if not lines:
+            return {"ok": False,
+                    "error": "No finished build was found for this project."}
+        branch = lines[0]
+    rc, _out = run(["git", "rev-parse", "--verify", "--quiet", branch],
+                   cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+    if rc != 0:
+        return {"ok": False, "error": "That build branch no longer exists."}
+    gate = "skipped"
+    test_cmd = payload.get("test_cmd")
+    if isinstance(test_cmd, str) and test_cmd.strip():
+        try:
+            worktree = tempfile.mkdtemp(prefix="harness-merge-gate-")
+            os.rmdir(worktree)
+        except OSError:
+            worktree = None
+        if not worktree:
+            return {"ok": False,
+                    "error": "The build could not be prepared for its final test check."}
+        rc, _out = run(["git", "worktree", "add", "--detach", worktree, branch],
+                       cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+        if rc != 0:
+            return {"ok": False,
+                    "error": "The build could not be prepared for its final test check."}
+        try:
+            grc, _gout = run(shlex.split(test_cmd.strip()), cwd=worktree,
+                             timeout=MERGE_GATE_TIMEOUT_SEC)
+        finally:
+            try:
+                run(["git", "worktree", "remove", "--force", worktree],
+                    cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+            except Exception:
+                pass
+        if grc != 0:
+            return {"ok": False,
+                    "error": "The finished build is not passing its tests yet - nothing was changed."}
+        gate = "passed"
+    rc, out = run(["git", "rev-parse", "HEAD"], cwd=str(project),
+                  timeout=GIT_TIMEOUT_SEC)
+    if rc != 0:
+        return {"ok": False, "error": "The project history could not be read."}
+    pre_merge_head = out.strip()
+    stamp = _merge_stamp()
+    backup_dir = _backup_project_for_merge(project, stamp)
+    rc, _out = run(["git", "merge", "--no-ff", branch,
+                    "-m", "Merge finished build " + branch],
+                   cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+    if rc != 0:
+        try:
+            run(["git", "merge", "--abort"], cwd=str(project),
+                timeout=GIT_TIMEOUT_SEC)
+        except Exception:
+            pass
+        return {"ok": False,
+                "error": "The build could not be merged cleanly - your project is unchanged."}
+    rc, out = run(["git", "rev-parse", "HEAD"], cwd=str(project),
+                  timeout=GIT_TIMEOUT_SEC)
+    merge_head = out.strip() if rc == 0 else ""
+    state = read_merge_state(root)
+    state.setdefault("merges", []).append({
+        "project_path": raw_path.strip(), "branch": branch,
+        "pre_merge_head": pre_merge_head, "merge_head": merge_head,
+        "backup_dir": backup_dir, "merged_at": stamp, "rolled_back": False,
+    })
+    write_merge_state(state, root)
+    return {"ok": True, "merged": True, "project_path": raw_path.strip(),
+            "branch": branch, "pre_merge_head": pre_merge_head,
+            "merge_head": merge_head, "backup_dir": backup_dir,
+            "gate": gate,
+            "message": "Merged the finished build into your project. A backup was made and you can undo this with Undo Last Merge."}
+
+
+def rollback_last_merge(payload=None, run_cmd=None, root=None):
+    """Undo the most recent merge via git reset to the pre-merge head (§12.4).
+
+    Refuses when there is no un-rolled-back entry, the tracked tree is
+    dirty, or HEAD has moved past the recorded merge commit (protecting
+    later work). On success the entry is marked rolled_back.
+    """
+    run = run_cmd or _merge_default_run_cmd
+    state = read_merge_state(root)
+    merges = state.get("merges", [])
+    entry = None
+    for i in range(len(merges) - 1, -1, -1):
+        m = merges[i]
+        if isinstance(m, dict) and not m.get("rolled_back"):
+            entry = m
+            break
+    if entry is None:
+        return {"ok": False, "error": "There is no merge to undo yet."}
+    raw_path = entry.get("project_path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return {"ok": False,
+                "error": "The merged project folder could not be found."}
+    try:
+        project = Path(os.path.expanduser(raw_path.strip()))
+    except Exception:
+        project = None
+    if project is None or not project.is_dir():
+        return {"ok": False,
+                "error": "The merged project folder could not be found."}
+    rc, out = run(["git", "status", "--porcelain", "--untracked-files=no"],
+                  cwd=str(project), timeout=GIT_TIMEOUT_SEC)
+    if rc != 0 or out.strip():
+        return {"ok": False,
+                "error": "Your project has unsaved changes. Commit or stash them before undoing the merge."}
+    rc, out = run(["git", "rev-parse", "HEAD"], cwd=str(project),
+                  timeout=GIT_TIMEOUT_SEC)
+    head = out.strip() if rc == 0 else ""
+    if head != entry.get("merge_head"):
+        return {"ok": False,
+                "error": "Other changes were made after that merge - undo is only available right after it."}
+    pre = entry.get("pre_merge_head")
+    rc, _out = run(["git", "reset", "--hard", str(pre)], cwd=str(project),
+                   timeout=GIT_TIMEOUT_SEC)
+    if rc != 0:
+        return {"ok": False,
+                "error": "The undo could not be completed. Your backup is still available."}
+    entry["rolled_back"] = True
+    entry["rolled_back_at"] = _merge_stamp()
+    write_merge_state(state, root)
+    return {"ok": True, "rolled_back": True, "project_path": raw_path.strip(),
+            "restored_to": pre,
+            "message": "Undid the last merge - your project is back the way it was."}
+
+
+# ---------------------------------------------------------------------------
 # Index page
 # ---------------------------------------------------------------------------
 
@@ -1041,7 +1322,7 @@ select {
 }
 .msg-user { align-self: flex-end; background: rgba(88, 166, 255, 0.16); border: 1px solid rgba(88, 166, 255, 0.35); }
 .msg-assistant { align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border); }
-.msg-role { font-size: 0.72rem; font-family: var(--mono); color: var(--muted); margin-bottom: 4px; text-transform: uppercase; }
+.msg-role { font-size: 0.75rem; font-family: var(--mono); color: var(--muted); margin-bottom: 4px; text-transform: uppercase; }
 .row { display: flex; gap: 8px; align-items: center; }
 input[type="text"], textarea {
   width: 100%;
@@ -1082,13 +1363,28 @@ button.secondary {
 .ok-text { color: var(--green); }
 .err-text { color: var(--red); }
 .muted { color: var(--muted); font-size: 0.86rem; }
+.purpose { color: var(--muted); font-size: 0.9rem; margin: -4px 0 16px; }
+.confirm-panel {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--yellow);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+button.secondary.danger { color: var(--red); border-color: rgba(248, 81, 73, 0.5); }
+.tech-details { margin-top: 10px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
     <h1>beard-harness dashboard</h1>
-    <span class="tag">100% offline &middot; stdlib</span>
+    <span class="tag">private &middot; runs on your machine</span>
   </div>
   <nav class="tabs">
     <button id="btn-monitor" class="active" onclick="switchTab('monitor')">Monitor</button>
@@ -1097,57 +1393,61 @@ button.secondary {
 </header>
 
 <main>
-  <div id="status-banner" class="banner">status banner</div>
+  <div class="purpose">Builds and runs your coding projects for you. Describe an idea and it gets planned, built, tested, and run - while you sleep. Everything stays on your own machine.</div>
+  <div id="status-banner" class="banner" role="status" aria-live="polite">status banner</div>
 
   <div id="tab-monitor">
     <section id="gpu" class="kpi-grid"></section>
 
-    <section class="card">
+    <section id="merge-card" class="card">
       <h2>
-        <span>Live Runtime Controls</span>
-        <span class="muted mono">.harness_runtime.json overlay</span>
+        <span>Finished Builds</span>
+        <span class="muted">Bring a completed build into your project</span>
       </h2>
-      <div class="controls-grid">
-        <div class="field">
-          <label for="cutoff-time">Cutoff (HH:MM)</label>
-          <input id="cutoff-time" type="text" placeholder="14:30">
+      <div id="merge-list"></div>
+      <div id="merge-confirm" class="confirm-panel" style="display:none">
+        <p id="merge-confirm-text" class="muted" style="margin:0 0 8px;">Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.</p>
+        <div class="row">
+          <button class="primary" onclick="doMerge()">Yes, merge it</button>
+          <button class="secondary" onclick="cancelMergeConfirm()">Cancel</button>
         </div>
-        <label class="toggle-line">
-          <input id="no-cutoff-toggle" type="checkbox" onclick="toggleNoCutoff()">
-          No Cutoff (Run Until Complete)
-        </label>
-        <div class="field">
-          <label for="tries-per-temp">Tries per temperature (1-10)</label>
-          <input id="tries-per-temp" type="text" placeholder="3">
-        </div>
-        <div class="field">
-          <label for="rounds-max">Expansion rounds max</label>
-          <input id="rounds-max" type="text" placeholder="4">
-        </div>
-        <label class="toggle-line">
-          <input id="expansion-enabled" type="checkbox" onclick="saveExpansion()"> Expansion enabled
-        </label>
-        <label class="toggle-line">
-          <input id="polish-only-toggle" type="checkbox" onclick="togglePolish()"> Polish Only
-        </label>
       </div>
-      <div class="row" style="flex-wrap:wrap;">
-        <button class="primary" onclick="saveSchedule()">Save Cutoff</button>
-        <button class="secondary" onclick="saveTries()">Save Tries</button>
-        <button class="secondary" onclick="saveExpansion()">Save Expansion</button>
-        <button class="secondary" id="stop-btn" onclick="stopAfterCurrent()">Stop After Current Attempt</button>
+      <div id="undo-wrap" style="display:none;margin-top:8px;">
+        <button id="undo-merge-btn" class="secondary" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
       </div>
-      <div id="runtime-output" class="status-box"></div>
+      <div id="undo-confirm" class="confirm-panel" style="display:none">
+        <p class="muted" style="margin:0 0 8px;">Undo the last merge? Your project goes back to how it was before the merge.</p>
+        <div class="row">
+          <button class="secondary" onclick="doUndoMerge()">Yes, undo it</button>
+          <button class="secondary" onclick="cancelUndoMergeConfirm()">Cancel</button>
+        </div>
+      </div>
+      <div id="merge-output" class="status-box"></div>
+      <details class="tech-details">
+        <summary>Technical details</summary>
+        <div class="field" style="margin-top:8px;">
+          <label for="merge-test-cmd">Test command that proves the build works</label>
+          <input id="merge-test-cmd" type="text" value=".venv/bin/python -m pytest -q">
+        </div>
+      </details>
+    </section>
+
+    <section id="report-card" class="card">
+      <h2>
+        <span>Morning Report</span>
+        <span class="muted">What happened while you slept</span>
+      </h2>
+      <div id="report"></div>
     </section>
 
     <section class="card">
       <h2>
-        <span>Tickets</span>
+        <span>Your Tasks</span>
         <span id="ticket-summary" class="muted mono"></span>
       </h2>
       <div class="row" style="margin-bottom:10px;">
         <button id="show-completed" class="secondary" onclick="toggleShowCompleted()">Show Completed (0)</button>
-        <input id="ticket-search" type="text" placeholder="Search tickets by id or title" oninput="filterTickets()">
+        <input id="ticket-search" type="text" placeholder="Search tasks by name" oninput="filterTickets()">
       </div>
       <div id="tasks"></div>
     </section>
@@ -1155,39 +1455,88 @@ button.secondary {
     <section class="card">
       <h2>
         <span>Project Queue</span>
-        <button class="secondary" id="runner-btn" onclick="startQueueRunner()">Start queue runner</button>
+        <button class="secondary" id="runner-btn" onclick="startQueueRunner()" title="Start queue runner">Start the Run</button>
       </h2>
       <div id="queue-list"></div>
-      <details id="logs-panel">
-        <summary>Log tail (GET /api/logs)</summary>
-        <div class="row" style="margin-top:8px;">
-          <input id="log-name" type="text" placeholder="app.log" style="max-width:220px;">
-          <input id="log-lines" type="text" value="50" style="max-width:80px;">
-          <button class="secondary" onclick="loadLogs()">Load tail</button>
-        </div>
-        <pre id="log-tail"></pre>
-      </details>
     </section>
 
     <section class="card">
-      <h2>Recent Commits</h2>
+      <h2>Recent Changes</h2>
       <div id="commits"></div>
     </section>
 
-    <section class="card">
-      <h2>Morning Report</h2>
-      <div id="report"></div>
-    </section>
-
-    <section id="config" class="card"></section>
+    <details id="advanced" class="card">
+      <summary>Advanced settings</summary>
+      <p class="muted">Careful here - these settings change how the run behaves. Overlay file: .harness_runtime.json - configuration file: harness_config.json.</p>
+      <section class="card">
+        <h2>
+          <span>Run Settings</span>
+        </h2>
+        <div class="controls-grid">
+          <div class="field">
+            <label for="cutoff-time">Stop working at</label>
+            <input id="cutoff-time" type="text" placeholder="14:30">
+          </div>
+          <label class="toggle-line" title="No cutoff - the run continues until the project is complete">
+            <input id="no-cutoff-toggle" type="checkbox" onclick="toggleNoCutoff()">
+            Run until finished
+          </label>
+          <div class="field">
+            <label for="tries-per-temp" title="tries_per_temp">How many times to retry</label>
+            <input id="tries-per-temp" type="text" placeholder="3">
+          </div>
+          <div class="field">
+            <label for="rounds-max" title="expansion.rounds_max">Auto-improve rounds (max)</label>
+            <input id="rounds-max" type="text" placeholder="4">
+          </div>
+          <label class="toggle-line" title="expansion settings">
+            <input id="expansion-enabled" type="checkbox" onclick="saveExpansion()"> Auto-improve enabled
+          </label>
+          <label class="toggle-line" title="Polish Only mode">
+            <input id="polish-only-toggle" type="checkbox" onclick="togglePolish()"> Tidy up only (no new features)
+          </label>
+        </div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button class="secondary" onclick="saveSchedule()">Save Stop Time</button>
+          <button class="secondary" onclick="saveTries()">Save Retry Settings</button>
+          <button class="secondary" onclick="saveExpansion()">Save Auto-Improve</button>
+          <button class="secondary danger" id="stop-btn" onclick="askStopConfirm()">Stop After Current Attempt</button>
+        </div>
+        <div id="stop-confirm" class="confirm-panel" style="display:none">
+          <p class="muted" style="margin:0 0 8px;">Stop after current attempt? The run pauses once the current task finishes. You can start it again from the queue.</p>
+          <div class="row">
+            <button class="secondary danger" onclick="doStopAfterCurrent()">Yes, stop after this task</button>
+            <button class="secondary" onclick="cancelStopConfirm()">Cancel</button>
+          </div>
+        </div>
+        <div id="runtime-output" class="status-box"></div>
+      </section>
+      <details id="logs-panel">
+        <summary>Recent activity log</summary>
+        <div class="row" style="margin-top:8px;">
+          <input id="log-name" type="text" placeholder="app.log" style="max-width:220px;">
+          <input id="log-lines" type="text" value="50" style="max-width:80px;">
+          <button class="secondary" onclick="loadLogs()">Show recent log lines</button>
+        </div>
+        <pre id="log-tail"></pre>
+      </details>
+      <section id="config" class="card"></section>
+    </details>
   </div>
   <div id="tab-architect" style="display:none">
     <div class="studio-grid">
       <div class="card">
         <h2>
           <span>1. Brainstorm With Systems Architect</span>
-          <button class="secondary" onclick="clearChat()">Clear Chat</button>
+          <button class="secondary" onclick="askClearChatConfirm()">Clear Chat</button>
         </h2>
+        <div id="chat-confirm" class="confirm-panel" style="display:none">
+          <p class="muted" style="margin:0 0 8px;">Clear the whole conversation? This cannot be undone.</p>
+          <div class="row">
+            <button class="secondary danger" onclick="doClearChat()">Yes, clear it</button>
+            <button class="secondary" onclick="cancelClearChat()">Cancel</button>
+          </div>
+        </div>
         <div id="chat-messages" class="chat-box">
           <div class="msg msg-assistant">
             <div class="msg-role">Systems Architect</div>
@@ -1195,8 +1544,8 @@ button.secondary {
           </div>
         </div>
         <div class="field">
-          <label for="chat-role">Model Role</label>
-          <select id="chat-role"></select>
+          <label for="chat-role">Helper</label>
+          <select id="chat-role" title="Model Role routing"></select>
         </div>
         <div class="row">
           <input id="chat-input" type="text" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'){sendChat();}">
@@ -1206,43 +1555,43 @@ button.secondary {
 
       <div>
         <div class="card">
-          <h3>2. Compile Offline Spec &amp; Test Suite</h3>
-          <p class="muted">Generates ARCHITECTURE.md, tasks.json, and validated pytest files. Existing checkouts always compile through the safe continuation path: timestamped backup plus an isolated agent/compile worktree.</p>
+          <h3>2. Build Your Project Files</h3>
+          <p class="muted">We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.</p>
           <div class="field">
             <label for="compile-mode">Project Mode</label>
             <select id="compile-mode">
-              <option value="existing">Existing project (safe continuation)</option>
+              <option value="existing">Continue an existing project</option>
               <option value="new">New project</option>
             </select>
           </div>
           <div class="field">
-            <label for="compile-target">Target Workspace Path</label>
+            <label for="compile-target">Project Folder</label>
             <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app">
           </div>
-          <button id="compile-btn" class="primary" onclick="compileProject()">Compile Project</button>
+          <button id="compile-btn" class="primary" onclick="compileProject()">Build Project Files</button>
           <div id="compile-output" class="status-box"></div>
         </div>
 
         <div class="card">
-          <h3>3. Enqueue Autonomous Run</h3>
+          <h3>3. Put It to Work</h3>
           <div class="field">
             <label for="queue-name">Project Name</label>
             <input id="queue-name" type="text" placeholder="my-new-app">
           </div>
           <div class="field">
-            <label for="queue-path">Workspace Path</label>
+            <label for="queue-path">Project Folder</label>
             <input id="queue-path" type="text" placeholder="/home/user/projects/my-new-app">
           </div>
           <div class="row" style="margin-bottom:12px;">
             <div style="flex:1;">
-              <label for="queue-priority" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Priority (1 = highest)</label>
+              <label for="queue-priority" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Order (1 = first)</label>
               <input id="queue-priority" type="text" value="1" placeholder="priority">
             </div>
             <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;margin-top:18px;cursor:pointer;">
-              <input id="queue-run-now" type="checkbox"> Run immediately
+              <input id="queue-run-now" type="checkbox"> Start right away
             </label>
           </div>
-          <button id="queue-btn" class="primary" onclick="enqueueProject()">Enqueue</button>
+          <button id="queue-btn" class="primary" onclick="enqueueProject()">Add to Queue</button>
           <div id="queue-output" class="status-box"></div>
         </div>
       </div>
@@ -1282,6 +1631,13 @@ function pillClass(status) {
   return "pill pill-pending";
 }
 
+function statusLabel(s) {
+  const names = {"done": "Done", "blocked": "Blocked", "failed": "Needs Help",
+                 "pending": "Not Started", "skipped_dep": "Waiting on another task"};
+  const v = String(s || "");
+  return names[v] || v;
+}
+
 function handleToggle(el) {
   const tid = el.getAttribute("data-tid");
   if (!tid) return;
@@ -1306,45 +1662,47 @@ async function loadState() {
     const vramUsed = gpu.memory_used_mb || 0;
     const vramTotal = gpu.memory_total_mb || 0;
     const vramPct = vramTotal > 0 ? Math.min(100, Math.round((vramUsed / vramTotal) * 100)) : 0;
-    const cutoff = (cfg.schedule && cfg.schedule.cutoff) || "--:--";
+    const cutoff = (cfg.schedule && cfg.schedule.cutoff) || "";
 
     document.getElementById("gpu").innerHTML =
       "<div class=\"card kpi-card\">" +
-        "<div class=\"kpi-label\">GPU Telemetry</div>" +
+        "<div class=\"kpi-label\">Graphics Card</div>" +
         "<div class=\"kpi-value\">" + (gpu.available ? esc(gpu.temperature_c) + "&deg;C" : "Unavailable") + "</div>" +
-        "<div class=\"kpi-sub\">" + (gpu.available ? esc(vramUsed) + " / " + esc(vramTotal) + " MiB VRAM (" + vramPct + "%)" : "nvidia-smi not detected") + "</div>" +
+        "<div class=\"kpi-sub\">" + (gpu.available ? "Memory used: " + esc(vramUsed) + " of " + esc(vramTotal) + " MB (" + vramPct + "%)" : "Not available on this machine") + "</div>" +
         "<div class=\"bar-bg\"><div class=\"bar-fill\" style=\"width:" + vramPct + "%\"></div></div>" +
       "</div>" +
       "<div class=\"card kpi-card\">" +
-        "<div class=\"kpi-label\">Ticket Progress</div>" +
+        "<div class=\"kpi-label\">Project Progress</div>" +
         "<div class=\"kpi-value\">" + pct + "%</div>" +
-        "<div class=\"kpi-sub\">weighted: done 1 / blocked 0.5 / skipped 0.25 / pending 0</div>" +
+        "<div class=\"kpi-sub\">" + doneCount + " of " + tasks.length + " tasks finished</div>" +
         "<div class=\"bar-bg\"><div class=\"bar-fill\" style=\"width:" + pct + "%\"></div></div>" +
       "</div>" +
       "<div class=\"card kpi-card\">" +
-        "<div class=\"kpi-label\">Implementer</div>" +
+        "<div class=\"kpi-label\">Coding Helper</div>" +
         "<div class=\"kpi-value\" style=\"font-size:0.95rem;\">" + esc(implModel) + "</div>" +
-        "<div class=\"kpi-sub\">Fast code generation</div>" +
+        "<div class=\"kpi-sub\">Writes your code</div>" +
       "</div>" +
       "<div class=\"card kpi-card\">" +
-        "<div class=\"kpi-label\">Planner &amp; Architect</div>" +
+        "<div class=\"kpi-label\">Planning Helper</div>" +
         "<div class=\"kpi-value\" style=\"font-size:0.95rem;\">" + esc(planModel) + "</div>" +
-        "<div class=\"kpi-sub\">Reflection, synthesis &amp; triage</div>" +
+        "<div class=\"kpi-sub\">Plans and reviews</div>" +
       "</div>";
 
     document.getElementById("status-banner").textContent =
-      "Monitor live - " + doneCount + "/" + tasks.length + " tickets done - cutoff " + cutoff +
-      (gpu.available ? " - GPU " + gpu.temperature_c + "C" : " - GPU unavailable");
+      "Running - " + doneCount + " of " + tasks.length + " tasks done - " +
+      (cutoff ? "stops at " + cutoff : "no stop time") +
+      (gpu.available ? " - Graphics " + gpu.temperature_c + "C" : "");
 
     renderTickets(tasks);
     renderQueue(data.queue || []);
+    renderMerge(data);
     loadRuntimeState(data);
 
     const cfgDet = document.querySelector("#config details");
     if (cfgDet) configDetailsOpen = cfgDet.open;
     document.getElementById("config").innerHTML =
       "<details" + (configDetailsOpen ? " open" : "") + " ontoggle=\"configDetailsOpen=this.open\">" +
-      "<summary>Active Configuration (harness_config.json)</summary><pre>" +
+      "<summary>Technical configuration</summary><pre>" +
       esc(JSON.stringify(cfg, null, 2)) +
       "</pre></details>";
   } catch (e) {
@@ -1370,19 +1728,19 @@ function renderTickets(tasks) {
       return (String(t.id || "") + " " + String(t.title || "")).toLowerCase().indexOf(q) >= 0;
     });
   }
-  let html = "<table><tr><th>ID</th><th>Title</th><th>Status</th><th>Best Pass</th></tr>";
+  let html = "<table><tr><th>#</th><th>Task</th><th>Status</th><th>Tests Passing</th></tr>";
   visible.forEach(function (t) {
     const tid = String(t.id || "");
     const isOpen = openTicketDetails.has(tid) ? " open" : "";
     html += "<tr>" +
       "<td class=\"mono\"><strong>" + esc(tid) + "</strong></td>" +
       "<td>" + esc(t.title || "") + "</td>" +
-      "<td><span class=\"" + pillClass(t.status) + "\">" + esc(t.status || "") + "</span></td>" +
+      "<td><span class=\"" + pillClass(t.status) + "\">" + esc(statusLabel(t.status)) + "</span></td>" +
       "<td class=\"mono\">" + esc(t.high_water_mark) + "</td>" +
       "</tr>";
     if (t.expandable) {
       html += "<tr><td colspan=\"4\" style=\"padding-top:0;\"><details data-tid=\"" + esc(tid) + "\"" +
-        isOpen + " ontoggle=\"handleToggle(this)\"><summary>failure / hint logs &amp; notes</summary><pre>" +
+        isOpen + " ontoggle=\"handleToggle(this)\"><summary>What happened (details)</summary><pre>" +
         esc((t.notes || "") + (t.result ? "\n\nResult:\n" + t.result : "")) +
         "</pre></details></td></tr>";
     }
@@ -1395,7 +1753,8 @@ function renderQueue(projects) {
   queueOrder = projects.map(function (p) { return String(p.name || ""); });
   const box = document.getElementById("queue-list");
   if (!projects.length) {
-    box.innerHTML = "<p class=\"muted\">Queue empty - compile and enqueue a project from the Architect Studio.</p>";
+    box.innerHTML = "<p class=\"muted\">Nothing queued yet - describe an idea in the Architect Studio.</p>" +
+      "<button class=\"secondary\" onclick=\"switchTab('architect')\">Open the Architect Studio</button>";
     return;
   }
   let html = "";
@@ -1403,10 +1762,10 @@ function renderQueue(projects) {
     const name = String(p.name || "");
     html += "<div class=\"queue-item\" draggable=\"true\" data-qname=\"" + esc(name) + "\">" +
       "<span class=\"mono\">" + (i + 1) + ". " + esc(name) + "</span>" +
-      "<span class=\"muted mono\">priority " + esc(p.priority) + "</span>" +
+      "<span class=\"muted mono\">position " + esc(p.priority) + "</span>" +
       "<span class=\"qbtns\">" +
-      "<button class=\"secondary\" onclick=\"moveQueue('" + esc(name) + "', -1)\">&#8593;</button>" +
-      "<button class=\"secondary\" onclick=\"moveQueue('" + esc(name) + "', 1)\">&#8595;</button>" +
+      "<button class=\"secondary\" aria-label=\"Move up\" onclick=\"moveQueue('" + esc(name) + "', -1)\">&#8593;</button>" +
+      "<button class=\"secondary\" aria-label=\"Move down\" onclick=\"moveQueue('" + esc(name) + "', 1)\">&#8595;</button>" +
       "</span></div>";
   });
   box.innerHTML = html;
@@ -1417,10 +1776,10 @@ async function loadCommits() {
     const data = await resp.json();
     const list = Array.isArray(data) ? data : (data.commits || []);
     if (!list.length) {
-      document.getElementById("commits").innerHTML = "<p class=\"muted\">No commits found.</p>";
+      document.getElementById("commits").innerHTML = "<p class=\"muted\">No changes recorded yet.</p>";
       return;
     }
-    let html = "<table><tr><th>Commit</th><th>Message</th><th>Author</th><th>Date</th></tr>";
+    let html = "<table><tr><th>Ref</th><th>Change</th><th>By</th><th>When</th></tr>";
     list.forEach(function (c) {
       html += "<tr>" +
         "<td class=\"mono\" style=\"color:var(--accent);\">" + esc(c.short_hash || String(c.hash || "").slice(0, 7)) + "</td>" +
@@ -1443,11 +1802,111 @@ async function loadReport() {
     if (resp.ok) {
       box.innerHTML = await resp.text();
     } else {
-      box.innerHTML = "<p class=\"muted\">No MORNING_REPORT.md generated yet.</p>";
+      box.innerHTML = "<p class=\"muted\">No report yet - it appears here after the run.</p>";
     }
   } catch (e) {
     box.textContent = String(e);
   }
+}
+
+let mergeReady = [];
+let pendingMerge = -1;
+
+function roleLabel(r) {
+  const names = {"implementer": "Coding Helper", "planner_and_triage": "Planning Helper", "deep_audit": "Deep Review"};
+  return names[r] || r;
+}
+
+function renderMerge(data) {
+  const box = document.getElementById("merge-list");
+  const undoWrap = document.getElementById("undo-wrap");
+  mergeReady = (data && data.merge_ready) || [];
+  if (!mergeReady.length) {
+    box.innerHTML = "<p class=\"muted\">No finished builds waiting - queued projects show up here once their build branch is ready.</p>";
+  } else {
+    let html = "";
+    mergeReady.forEach(function (m, i) {
+      html += "<div class=\"queue-item\">" +
+        "<span class=\"mono\">" + esc(m.name) + "</span>" +
+        "<span class=\"muted mono\">" + esc(m.branch) + "</span>" +
+        "<span class=\"qbtns\"><button class=\"primary\" onclick=\"askMergeConfirm(" + i + ")\">Merge Finished Build Into Project</button></span>" +
+        "</div>";
+    });
+    box.innerHTML = html;
+  }
+  undoWrap.style.display = (data && data.last_merge) ? "" : "none";
+}
+
+function askMergeConfirm(i) {
+  pendingMerge = i;
+  const m = mergeReady[i];
+  if (!m) return;
+  document.getElementById("merge-confirm-text").textContent =
+    "Merge the finished build from " + m.branch + " into " + m.name +
+    "? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.";
+  document.getElementById("merge-confirm").style.display = "";
+}
+
+function cancelMergeConfirm() {
+  pendingMerge = -1;
+  document.getElementById("merge-confirm").style.display = "none";
+}
+
+function doMerge() {
+  const m = mergeReady[pendingMerge];
+  cancelMergeConfirm();
+  if (!m) return;
+  const out = document.getElementById("merge-output");
+  const testCmd = document.getElementById("merge-test-cmd").value.trim();
+  const body = {project_path: m.path};
+  if (testCmd) body.test_cmd = testCmd;
+  out.innerHTML = "<span class=\"muted\">Merging the finished build into your project...</span>";
+  fetch("/api/merge", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  }).then(function (resp) { return resp.json(); })
+    .then(function (data) {
+      if (data && data.ok) {
+        out.innerHTML = "<span class=\"ok-text\">" + esc(data.message || "Merged.") + "</span>";
+      } else {
+        out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "The merge could not be completed.") + "</span>";
+      }
+      loadState();
+    })
+    .catch(function (e) {
+      out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
+    });
+}
+
+function askUndoMergeConfirm() {
+  document.getElementById("undo-confirm").style.display = "";
+}
+
+function cancelUndoMergeConfirm() {
+  document.getElementById("undo-confirm").style.display = "none";
+}
+
+function doUndoMerge() {
+  cancelUndoMergeConfirm();
+  const out = document.getElementById("merge-output");
+  out.innerHTML = "<span class=\"muted\">Undoing the last merge...</span>";
+  fetch("/api/merge/rollback", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({})
+  }).then(function (resp) { return resp.json(); })
+    .then(function (data) {
+      if (data && data.ok) {
+        out.innerHTML = "<span class=\"ok-text\">" + esc(data.message || "Merge undone.") + "</span>";
+      } else {
+        out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "The merge could not be undone.") + "</span>";
+      }
+      loadState();
+    })
+    .catch(function (e) {
+      out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
+    });
 }
 
 async function loadRoles() {
@@ -1457,7 +1916,7 @@ async function loadRoles() {
     const sel = document.getElementById("chat-role");
     let html = "";
     (data.roles || []).forEach(function (r) {
-      html += "<option value=\"" + esc(r.role) + "\">" + esc(r.role) +
+      html += "<option value=\"" + esc(r.role) + "\">" + esc(roleLabel(r.role)) +
         " - " + esc(r.model || "default model") + "</option>";
     });
     if (data.single_model_mode) {
@@ -1523,7 +1982,7 @@ function saveSchedule() {
   const noCut = document.getElementById("no-cutoff-toggle").checked;
   const cutoff = document.getElementById("cutoff-time").value.trim();
   const payload = noCut ? {no_cutoff: true} : {cutoff: cutoff};
-  postRuntime("/api/schedule", payload, "Cutoff saved.");
+  postRuntime("/api/schedule", payload, "Stop time saved.");
 }
 
 function toggleNoCutoff() {
@@ -1534,28 +1993,37 @@ function saveTries() {
   const out = document.getElementById("runtime-output");
   const n = parseInt(document.getElementById("tries-per-temp").value, 10);
   if (isNaN(n) || n < 1 || n > 10) {
-    out.innerHTML = "<span class=\"err-text\">tries per temperature must be an int 1-10</span>";
+    out.innerHTML = "<span class=\"err-text\">How many times to retry must be a whole number from 1 to 10.</span>";
     return;
   }
-  postRuntime("/api/runtime", {escalation: {tries_per_temp: n}}, "Tries saved.");
+  postRuntime("/api/runtime", {escalation: {tries_per_temp: n}}, "Retry settings saved.");
 }
 
 function saveExpansion() {
   const payload = {expansion: {enabled: document.getElementById("expansion-enabled").checked}};
   const rounds = parseInt(document.getElementById("rounds-max").value, 10);
   if (!isNaN(rounds) && rounds >= 0) payload.expansion.rounds_max = rounds;
-  postRuntime("/api/runtime", payload, "Expansion settings saved.");
+  postRuntime("/api/runtime", payload, "Auto-improve settings saved.");
 }
 
 function togglePolish() {
   postRuntime("/api/runtime",
     {polish_only: document.getElementById("polish-only-toggle").checked},
-    "Polish Only saved.");
+    "Tidy-up settings saved.");
 }
 
-function stopAfterCurrent() {
+function askStopConfirm() {
+  document.getElementById("stop-confirm").style.display = "";
+}
+
+function cancelStopConfirm() {
+  document.getElementById("stop-confirm").style.display = "none";
+}
+
+function doStopAfterCurrent() {
+  cancelStopConfirm();
   postRuntime("/api/runtime", {stop_requested: true},
-    "Stop requested after the current attempt.");
+    "Stopping after the current attempt.");
 }
 
 function toggleShowCompleted() {
@@ -1664,6 +2132,19 @@ function clearChat() {
     "Conversation cleared. Describe what you want to build next.</div>";
 }
 
+function askClearChatConfirm() {
+  document.getElementById("chat-confirm").style.display = "";
+}
+
+function cancelClearChat() {
+  document.getElementById("chat-confirm").style.display = "none";
+}
+
+function doClearChat() {
+  cancelClearChat();
+  clearChat();
+}
+
 async function sendChat() {
   const input = document.getElementById("chat-input");
   const text = input.value.trim();
@@ -1699,11 +2180,11 @@ async function compileProject() {
   const out = document.getElementById("compile-output");
   const target = document.getElementById("compile-target").value.trim();
   if (!target) {
-    out.innerHTML = "<span class=\"err-text\">Enter a target workspace path first.</span>";
+    out.innerHTML = "<span class=\"err-text\">Choose a project folder first.</span>";
     return;
   }
   if (!chatHistory.length) {
-    out.innerHTML = "<span class=\"err-text\">Chat with the Architect first so a transcript exists.</span>";
+    out.innerHTML = "<span class=\"err-text\">Describe your idea in the chat first so there is something to build from.</span>";
     return;
   }
   const transcript = chatHistory.map(function (m) {
@@ -1712,8 +2193,7 @@ async function compileProject() {
   const mode = document.getElementById("compile-mode").value;
   const btn = document.getElementById("compile-btn");
   btn.disabled = true;
-  out.innerHTML = "<span class=\"muted\">Compiling via the safe continuation path " +
-    "(timestamped backup + isolated agent/compile worktree)...</span>";
+  out.innerHTML = "<span class=\"muted\">Building your project files (backup + isolated work area)...</span>";
   try {
     const resp = await fetch("/api/architect/compile", {
       method: "POST",
@@ -1722,24 +2202,29 @@ async function compileProject() {
     });
     const data = await resp.json();
     if (data && data.ok) {
-      let html = "<span class=\"ok-text\">Compiled. Written: " +
+      let html = "<span class=\"ok-text\">Project files created. Written: " +
         esc((data.written || []).join(", ") || "none") + "</span>";
+      let tech = "";
       if (data.worktree_path) {
-        html += "<div class=\"mono muted\">worktree_path: " + esc(data.worktree_path) + "</div>";
+        tech += "<div class=\"mono muted\">worktree_path: " + esc(data.worktree_path) + "</div>";
       }
       if (data.backup_dir) {
-        html += "<div class=\"mono muted\">backup_dir: " + esc(data.backup_dir) + "</div>";
+        tech += "<div class=\"mono muted\">backup_dir: " + esc(data.backup_dir) + "</div>";
       }
       if (data.branch) {
-        html += "<div class=\"mono muted\">branch: " + esc(data.branch) + "</div>";
+        tech += "<div class=\"mono muted\">branch: " + esc(data.branch) + "</div>";
       }
       if (data.requested_mode) {
-        html += "<div class=\"muted\">requested mode: " + esc(data.requested_mode) +
+        tech += "<div class=\"muted\">requested mode: " + esc(data.requested_mode) +
           " (advisory - routing stayed on the continuation path, audited with git diff)</div>";
       }
       const errs = data.errors || [];
       if (errs.length) {
-        html += "<div class=\"err-text mono\">" + esc(errs.join("; ")) + "</div>";
+        tech += "<div class=\"err-text mono\">" + esc(errs.join("; ")) + "</div>";
+      }
+      tech += "<div class=\"mono muted\">Backups are kept for rollback; cleanup is manual.</div>";
+      if (tech) {
+        html += "<details class=\"tech-details\"><summary>Technical details</summary>" + tech + "</details>";
       }
       out.innerHTML = html;
       document.getElementById("queue-path").value = target;
@@ -1748,12 +2233,15 @@ async function compileProject() {
         document.getElementById("queue-name").value = parts[parts.length - 1];
       }
     } else {
-      out.innerHTML = "<span class=\"err-text\">Compile failed: " +
-        esc((data && (data.error || JSON.stringify(data.errors || data))) || "unknown") +
-        "</span>";
+      const errMsg = (data && data.error) || "";
+      const errList = (data && Array.isArray(data.errors)) ? data.errors.join("; ") : "";
+      out.innerHTML = "<span class=\"err-text\">The build could not be completed.</span>" +
+        "<details class=\"tech-details\"><summary>Technical details</summary>" +
+        "<div class=\"err-text mono\">" + esc(errMsg || errList || "unknown error") + "</div>" +
+        "</details>";
     }
   } catch (e) {
-    out.innerHTML = "<span class=\"err-text\">Compile transport error: " + esc(String(e)) + "</span>";
+    out.innerHTML = "<span class=\"err-text\">The build could not be completed (connection problem): " + esc(String(e)) + "</span>";
   } finally {
     btn.disabled = false;
   }
@@ -1764,7 +2252,7 @@ async function enqueueProject() {
   const name = document.getElementById("queue-name").value.trim();
   const path = document.getElementById("queue-path").value.trim();
   if (!name || !path) {
-    out.innerHTML = "<span class=\"err-text\">Enter a project name and workspace path.</span>";
+    out.innerHTML = "<span class=\"err-text\">Enter a project name and project folder.</span>";
     return;
   }
   const priority = parseInt(document.getElementById("queue-priority").value, 10);
@@ -1785,15 +2273,15 @@ async function enqueueProject() {
     const data = await resp.json();
     if (data && data.queued) {
       out.innerHTML = "<span class=\"ok-text\">" +
-        (data.duplicate ? "Already queued" : "Queued") + " - " +
-        esc(data.projects) + " project(s) in queue.</span>";
+        (data.duplicate ? "Already in the queue" : "Added to the queue") + " - " +
+        esc(data.projects) + " project(s) total.</span>";
       loadState();
     } else {
-      out.innerHTML = "<span class=\"err-text\">Enqueue failed: " +
+      out.innerHTML = "<span class=\"err-text\">Could not add to the queue: " +
         esc((data && data.error) || "unknown") + "</span>";
     }
   } catch (e) {
-    out.innerHTML = "<span class=\"err-text\">Enqueue transport error: " + esc(String(e)) + "</span>";
+    out.innerHTML = "<span class=\"err-text\">Could not add to the queue (connection problem).</span>";
   } finally {
     btn.disabled = false;
   }
@@ -1866,7 +2354,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed, path = self._path()
         if path in ("/api/architect/chat", "/api/architect/compile",
-                    "/api/architect/queue", "/api/schedule", "/api/queue/reorder"):
+                    "/api/architect/queue", "/api/schedule", "/api/queue/reorder",
+                    "/api/merge", "/api/merge/rollback"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -2061,6 +2550,38 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self._send_json(502, {"error": str(exc), "status": 502})
                     return
+            self._send_json(200, result)
+            return
+        if path == "/api/merge":
+            payload = self._read_json_body()
+            pp = payload.get("project_path") if isinstance(payload, dict) else None
+            if not isinstance(pp, str) or not pp.strip():
+                self._send_json(400, {
+                    "error": "project_path required (non-empty string)",
+                    "status": 400,
+                })
+                return
+            try:
+                result = merge_completed_build(
+                    payload, root=getattr(self.server, "root_dir", None))
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            if not isinstance(result, dict):
+                self._send_json(502, {"error": "invalid merge result", "status": 502})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/merge/rollback":
+            try:
+                result = rollback_last_merge(
+                    root=getattr(self.server, "root_dir", None))
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            if not isinstance(result, dict):
+                self._send_json(502, {"error": "invalid rollback result", "status": 502})
+                return
             self._send_json(200, result)
             return
         self._send_json(405, {

@@ -481,7 +481,7 @@
     {
       "id": "T26",
       "title": "v3.2 UX: plain-language labels + purpose line + technical-artifact hiding (Technical details blocks)",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T24",
         "T25"
@@ -496,12 +496,12 @@
       ],
       "notes": "v3.2 UX pass part 1 (ARCHITECTURE.md section 12.1) - dashboard.py index_html() only; no API changes. (a) Purpose line: first child of <main>: 'Builds and runs your coding projects for you. Describe an idea and it gets planned, built, tested, and run - while you sleep. Everything stays on your own machine.' The header tag '100% offline' + 'stdlib' is replaced by 'private - runs on your machine'. (b) De-jargon visible labels per the section 12.1 mapping table: cutoff -> 'Stop working at' (checkbox 'Run until finished'; title keeps 'no cutoff'), tries -> 'How many times to retry' (title 'Retries before escalating'), expansion -> 'Auto-improve rounds (max)' / 'Auto-improve enabled' (titles keep 'expansion'), Polish Only -> 'Tidy up only (no new features)' (title keeps 'polish only'), KPI cards -> 'Graphics Card' / 'Project Progress' / 'Coding Helper' / 'Planning Helper' with subs 'Memory used: X of Y MB (Z%)', 'Not available on this machine', 'Writes your code', 'Plans and reviews'; tasks card -> 'Your Tasks' + 'Tests Passing' column + 'What happened (details)' + 'Search tasks by name'; queue runner button -> 'Start the Run' (title keeps 'start queue runner'); save buttons -> 'Save Stop Time' / 'Save Retry Settings' / 'Save Auto-Improve'; runtime card header -> 'Run Settings'; logs card -> 'Recent activity log' (no 'GET /api/logs' label); config summary -> 'Technical configuration' (filename noted in the Advanced intro); Studio step 2 'Build Your Project Files' (button 'Build Project Files'), step 3 'Put It to Work' (labels 'Project Folder', 'Order (1 = first)', 'Start right away', button 'Add to Queue'); Model Role select label -> 'Helper' (select title keeps 'Model Role routing'); project mode option 'Continue an existing project'; commits card 'Recent Changes' (headers Ref/Change/By/When; empty state 'No changes recorded yet.'); report card sub 'What happened while you slept'. (c) Artifact hiding: the worktree_path / backup_dir / 'git diff' / 'cleanup' strings move into a collapsed <details class='tech-details'><summary>Technical details</summary> block of the compile output; a failed compile shows 'The build could not be completed.' as its primary line with the raw error inside the same details block; the JSON.stringify error dump is removed. (d) Frozen-marker rule: every string asserted by tests/test_dashboard_v3.py, tests/test_dashboard_v31.py, tests/test_dashboard_architect.py, tests/test_dashboard.py, tests/test_dashboard_ui_integrity.py must remain in index_html() - technical terms survive only in title/aria attributes, Technical details blocks, or JS comments. Red gate: tests/test_dashboard_ux.py (T26 tests); the full existing suite stays green.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_ux.py -q",
-      "result": ""
+      "result": "Implemented: purpose line + plain-language label mapping + technical-artifact hiding (worktree_path/backup_dir/git diff/cleanup moved into collapsed Technical details blocks; frozen markers preserved in title attributes). tests/test_dashboard_ux.py green; full suite green."
     },
     {
       "id": "T27",
       "title": "v3.2 UX: Monitor information architecture + collapsed Advanced disclosure + report promotion + empty states + readability floor",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T26"
       ],
@@ -514,12 +514,12 @@
       ],
       "notes": "v3.2 UX pass part 2 (ARCHITECTURE.md sections 12.2 + 12.5) - dashboard.py index_html() information-architecture reorder only. (a) Monitor order: status banner -> KPI grid -> Morning Report section (id='report-card', promoted from the bottom with sub 'What happened while you slept') -> Your Tasks (id='tasks') -> Project Queue -> Recent Changes -> one collapsed <details id='advanced'> disclosure (no open attribute) holding the runtime controls card ('Run Settings'), the log panel (id='logs-panel'), and the config section (id='config'). (b) Empty states with jump actions: renderQueue's empty branch renders 'Nothing queued yet - describe an idea in the Architect Studio.' plus a button labelled 'Open the Architect Studio' whose onclick calls switchTab('architect'). (c) Accessibility floor: no font-size below 0.75rem anywhere in the page CSS (.msg-role bumps 0.72 -> 0.75); :focus-visible outline rules for button/input/select/summary; aria-labels on icon-only controls (queue move up/down); the status banner keeps its 'status banner' placeholder and gains role='status' + aria-live='polite'. (d) Plain status pill labels: done -> 'Done', blocked -> 'Blocked', failed -> 'Needs Help', pending -> 'Not Started', skipped_dep -> 'Waiting on another task', fallback = the raw status. Frozen markers and all section 11.4 DOM ids (gpu, tasks, queue-list, cutoff-time, compile-output, ...) and fetch/handler wiring stay unchanged; the existing marker suites stay green. Red gate: tests/test_dashboard_ux.py (T27 tests).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_ux.py -q",
-      "result": ""
+      "result": "Implemented: Monitor IA reorder (Finished Builds merge card, promoted Morning Report id=report-card, Your Tasks, Project Queue, Recent Changes, collapsed details id=advanced holding Run Settings + Recent activity log + Technical configuration), empty-state jump action to the Studio, 0.75rem font floor, :focus-visible, aria-labels, role=status banner, plain status pills."
     },
     {
       "id": "T28",
       "title": "v3.2 UX: button hierarchy + confirmation guards for destructive actions + human-readable feedback",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T27"
       ],
@@ -532,12 +532,12 @@
       ],
       "notes": "v3.2 UX pass part 3 (ARCHITECTURE.md section 12.3) - dashboard.py confirmation guards + button hierarchy. (a) Stop control: <button id='stop-btn' class='secondary danger' onclick='askStopConfirm()'>Stop After Current Attempt</button> opens an inline panel id='stop-confirm' (text 'Stop after current attempt? The run pauses once the current task finishes. You can start it again from the queue.' + 'Yes, stop after this task' onclick=doStopAfterCurrent() + 'Cancel' onclick=cancelStopConfirm()); doStopAfterCurrent carries the old stopAfterCurrent POST body; the frozen marker 'stop after current attempt' lives in the panel text. (b) Clear Chat: onclick='askClearChatConfirm()' -> panel id='chat-confirm' ('Clear the whole conversation? This cannot be undone.' + 'Yes, clear it' onclick=doClearChat() + 'Cancel' onclick=cancelClearChat()); doClearChat carries the old clearChat body. (c) Hierarchy: the runtime save buttons ('Save Stop Time', 'Save Retry Settings', 'Save Auto-Improve') are class='secondary' - no class='primary' inside the runtime controls row. (d) CSS: .confirm-panel (panel-2 background, 1px border, 3px yellow left border, 8px radius, 10px/14px padding) and button.secondary.danger (red text/border via --red). (e) tests/test_dashboard_ui_integrity.py stays green: every new onclick handler name must have a matching function definition in the script body. Red gate: tests/test_dashboard_ux.py (T28 tests).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_ux.py -q",
-      "result": ""
+      "result": "Implemented: inline confirmation guards for Stop After Current Attempt and Clear Chat (ask/do/cancel handler triplets), danger styling on the stop control, non-primary runtime save buttons, human-readable compile failure message with the raw error inside Technical details."
     },
     {
       "id": "T29",
       "title": "v3.2: Merge Finished Build Into Project + Undo Last Merge (POST /api/merge, POST /api/merge/rollback) with automatic backup and rollback",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T28"
       ],
@@ -551,7 +551,7 @@
       ],
       "notes": "v3.2 merge loop (ARCHITECTURE.md section 12.4 + section 5 amendment) - dashboard.py endpoints + seams + Monitor card. New module-level constants: MERGE_STATE_FILE='.harness_merge_state.json', MERGE_BACKUP_ROOT='.harness_backups', _MERGE_BACKUP_FILES=('ARCHITECTURE.md', 'tasks.json'), MERGE_GATE_TIMEOUT_SEC=600; new stdlib imports: shlex, shutil, tempfile, datetime/timezone. Seams (all module-level; the handler resolves them by global name so tests can monkeypatch): find_merge_ready_projects(root=None, run_cmd=None) -> list of {name, path, branch} scanning _load_queue_projects(root) for queued folders that are git work trees owning at least one refs/heads/agent/* branch (newest by committerdate via git for-each-ref --sort=-committerdate); missing folders and failures are skipped. merge_completed_build(payload, run_cmd=None, root=None) -> dict per the section 12.4 contract: validates project_path (is_dir + rev-parse --is-inside-work-tree), refuses a dirty tree (git status --porcelain), resolves the branch (payload branch or newest agent/*), optional green gate runs shlex.split(test_cmd) inside a git worktree add --detach checkout (removed afterwards; a non-zero rc blocks the merge), automatic backup .harness_backups/merge-<stamp>/ copies _MERGE_BACKUP_FILES + tests/**/*.py via shutil.copy2, records {project_path, branch, pre_merge_head, merge_head, backup_dir, merged_at, rolled_back: False} in MERGE_STATE_FILE (atomic tmp + os.replace), then git merge --no-ff; a conflict runs git merge --abort and leaves the project untouched. rollback_last_merge(payload=None, run_cmd=None, root=None) -> dict per section 12.4: most recent non-rolled_back entry; refuses a dirty tree or HEAD != merge_head; git reset --hard pre_merge_head; marks the entry rolled_back. Helpers: read_merge_state/write_merge_state(root=None) and _last_unrolled_merge(root=None) for build_state. Routes: POST /api/merge (400 missing / non-string / blank project_path; 200 seam dict; 502 seam exception), POST /api/merge/rollback (200 / 502), both reject GET with 405 (join the do_GET rejection list); build_state embeds merge_ready + last_merge; the module docstring routes list gains both endpoints. Monitor UI: Finished Builds card id='merge-card' between the KPI grid and the report card; JS renderMerge(data) lists data.merge_ready with 'Merge Finished Build Into Project' buttons (pending selection kept in a JS variable; onclick=askMergeConfirm(<index>)), a confirm panel ('Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.'), a test-command input id='merge-test-cmd' (default '.venv/bin/python -m pytest -q') inside Technical details, and a secondary 'Undo Last Merge' button visible when data.last_merge exists (askUndoMergeConfirm / doUndoMerge / cancelUndoMergeConfirm); results render into #merge-output from message/error. The invariant scanner applies: no /home/<name>, no C:\\Users, no host:port literals beyond the dashboard loopback exemption. Red gate: tests/test_dashboard_merge.py (real-git seams with a recording spy over subprocess, loopback route probes, static HTML markers).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_merge.py -q",
-      "result": ""
+      "result": "Implemented: POST /api/merge + POST /api/merge/rollback with merge_completed_build / rollback_last_merge / find_merge_ready_projects seams, automatic .harness_backups/merge-<stamp> backup, .harness_merge_state.json journal (atomic), worktree green gate, conflict abort, reset-based undo; build_state merge_ready + last_merge; Monitor merge card. tests/test_dashboard_merge.py green (22). Full suite: 378 passed, zero skips."
     }
   ]
 }
