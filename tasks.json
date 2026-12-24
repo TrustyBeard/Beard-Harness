@@ -556,7 +556,7 @@
     {
       "id": "T30",
       "title": "Architect Studio consensus prompt handoff",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T29"
       ],
@@ -570,12 +570,13 @@
         "ARCHITECTURE.md §8.1"
       ],
       "notes": "v3.3 consensus handoff (ARCHITECTURE.md section 13.1). architect_compiler.py: new constants CONSENSUS_OPENING = \"Here's the prompt that we're going to use at this time. Don't worry if it looks a bit technical, I can break it down for you if you like.\" and CONSENSUS_CLOSING = \"Would you like a step by step breakdown and explanation of what this is going to do or would you like to use it as-is?\" (exact user-facing framing lines); ARCHITECT_SYSTEM_PROMPT rewritten to keep the frozen 'Systems Architect' phrase while adding (a) plain-language-first opening questions about what the program is supposed to do, (b) consensus output of a structured type-safe engineering prompt in the ARCHITECTURE spec format wrapped verbatim in the two framing lines, (c) everyday-language breakdown on request, (d) as-is approval feeding the agreed transcript straight into Stage 1. dashboard.py: JS var CONSENSUS_OPENING (double-quoted, character-identical to the Python constant), #consensus-notice div (display:none default; 'Build Project Files to build it, or ask for a plain-language breakdown first.'), updateConsensusNotice() called as the first statement of renderChat(); compileProject() keeps sending the full chatHistory transcript unchanged. Red gate: tests/test_studio_consensus.py.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py -q",
+      "result": "Implemented: CONSENSUS_OPENING/CONSENSUS_CLOSING verbatim framing constants + rewritten ARCHITECT_SYSTEM_PROMPT (plain-language-first brainstorm, consensus structured-prompt output, breakdown/as-is flow, frozen 'Systems Architect' phrase kept); Studio #consensus-notice cue + updateConsensusNotice() wired as the first statement of renderChat(); agreed transcript flows verbatim into Stage 1. tests/test_studio_consensus.py green (7). Full suite: 410 passed, zero skips."
     },
     {
       "id": "T31",
       "title": "Three-tier architecture layering + self-upgrade auto-detection",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T29",
         "T30"
@@ -595,12 +596,13 @@
         "ARCHITECTURE.md §13.5"
       ],
       "notes": "v3.3 layered rules (ARCHITECTURE.md sections 13.2-13.5). Root templates: BASE_ARCHITECTURE.md (always; Two-Step TDD red-first, tmp_path DI seams, no time.sleep, loopback-only tests, git worktree isolation, zero-skip pytest gates, project-local LESSONS.md), HARNESS_ARCHITECTURE.md (self-target only; 100% stdlib rule, eight-module layout, test_invariants rules, single-<script> UI integrity, per-project LESSONS isolation), CUSTOM_ARCHITECTURE.md (per-project seed: tech stack, libraries, naming, domain rules; never stdlib-only). architect_compiler.py: detect_harness_self_target(target_dir, project_name=None) -> bool (sentinels architect_compiler.py/boa.py/server_ctl.py or name 'beard-harness'); load_custom_architecture, resolve_custom_architecture(dest, source=None), load_custom_seed, atomic_write_text, _read_layer_file, _load_architecture_layers, _rules_block (<base_architecture_rules>/<harness_architecture_rules>/<custom_project_rules>; custom clipped boa.clip(..., 8000, 0)); build_architecture_prompt/build_tasks_prompt/build_tests_prompt gain layers=None; compile_project gains custom_architecture=None ('' forces off); compile_project_continuation gains custom_rules=None (False -> forced off) keeping the frozen positional call shape. dashboard.py: seams architect_detect_self + architect_custom_architecture (module-level, monkeypatchable); POST /api/architect/detect-self + POST /api/architect/custom-architecture (400 ValueError, 502 other; join do_GET 405 list); docstring routes; architect_compile conditional custom_rules branch; HTML #self-badge ('Self-upgrade detected — beard-harness strict rules active', hidden), #custom-arch-block details with #custom-arch textarea, Load Rules/Save Rules buttons, #custom-arch-apply checkbox, #custom-arch-output; JS detectSelfTarget (onblur/onchange on #compile-target), loadCustomRules, saveCustomRules, compileProject payload custom_rules checkbox. Red gate: tests/test_architecture_layers.py.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_architecture_layers.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_architecture_layers.py -q",
+      "result": "Implemented: BASE_ARCHITECTURE.md / HARNESS_ARCHITECTURE.md / CUSTOM_ARCHITECTURE.md root rule templates; detect_harness_self_target + _load_architecture_layers + _rules_block injected into all Stage 1-3 prompts via the layers kwarg (custom clipped boa.clip(..., 8000, 0), resolve_custom_architecture dest-then-source); POST /api/architect/detect-self + POST /api/architect/custom-architecture seams and routes (400/405/502 shapes); Studio #self-badge + Project Rules panel + custom_rules toggle branch keeping the frozen continuation call shape; integrity route-literal class extended for hyphens. tests/test_architecture_layers.py green (22). Full suite: 410 passed, zero skips."
     },
     {
       "id": "T32",
       "title": "Per-project LESSONS.md isolation invariants",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T31"
       ],
@@ -615,7 +617,8 @@
         "ARCHITECTURE.md §13.6"
       ],
       "notes": "v3.3 LESSONS isolation (ARCHITECTURE.md section 13.6). Append-only guards in tests/test_invariants.py: (a) _BACKUP_FILES and _MERGE_BACKUP_FILES exclude LESSONS.md; (b) beard-harness root LESSONS.md is never git-tracked (and gitignored when present - T32 amends .gitignore, the documented exception to the bootstrap rule); (c) load_existing_context is strictly target-relative (a canary LESSONS.md in one project dir never appears in another project's context). HARNESS_ARCHITECTURE.md carries the per-project memory isolation section; BASE_ARCHITECTURE.md requires each project to own its own LESSONS.md (never copied). Gate: tests/test_invariants.py.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_invariants.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_invariants.py -q",
+      "result": "Implemented: append-only LESSONS.md isolation guards in tests/test_invariants.py (_BACKUP_FILES/_MERGE_BACKUP_FILES exclude LESSONS.md; root LESSONS.md never git-tracked and gitignored when present; load_existing_context strictly target-relative); HARNESS_ARCHITECTURE.md per-project memory isolation section; BASE_ARCHITECTURE.md own-your-lessons rule; .gitignore LESSONS.md entry (the documented T32 amendment). tests/test_invariants.py green. Full suite: 410 passed, zero skips."
     }
   ]
 }

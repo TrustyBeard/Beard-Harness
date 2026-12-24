@@ -729,7 +729,9 @@ argument shape so existing test fakes never break.
 
 `POST /api/architect/detect-self` (seam `architect_detect_self`):
 `{"target_path": str}` → `200 {"self_target": bool}`; 400 bad shape; 502
-seam exception; GET → 405 (joins the do_GET rejection list).
+seam exception; GET → 405 (joins the do_GET rejection list). The §11.5
+integrity gate's route-literal character class was extended to include
+`-` so hyphenated v3.3 routes keep mapping to registered literals.
 
 ### 13.6 Per-project LESSONS.md isolation (T32)
 

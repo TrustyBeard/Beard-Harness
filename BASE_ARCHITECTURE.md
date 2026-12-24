@@ -1,0 +1,36 @@
+# Base Architecture Rules (every compiled project)
+
+These rules apply to EVERY project beard-harness compiles. They are the
+non-negotiable floor: project-specific rules may add to them but never
+weaken them.
+
+## 1. Two-Step TDD
+
+- Every ticket ships red tests first: commit the failing suite before the
+  implementation lands, then flip it green.
+- Every ticket's verify command is a zero-skip pytest gate scoped to the
+  project's tests; a ticket is done only when its gate passes.
+
+## 2. Deterministic test seams
+
+- Tests inject their dependencies: tmp_path for files, fake seams for
+  subprocess/chat, monkeypatch for module state.
+- Never call time.sleep() - use threading.Barrier/Event or fake clocks.
+- Tests are loopback-only: any server test binds 127.0.0.1 on an ephemeral
+  port; no external network access, no real GPU.
+- Every test module imports its target module cleanly.
+
+## 3. Git isolation
+
+- All work happens in a git worktree on a dedicated agent branch; the
+  source checkout is merged into only after the scoped gates pass.
+- Never write onto the main branch directly - a git worktree isolation
+  boundary protects the original files at all times.
+
+## 4. Project memory
+
+- Keep a project-local LESSONS.md: one deduped line per durable lesson,
+  written by the harness in this project's own worktree.
+- LESSONS.md is strictly per-project: edge cases and programming language
+  quirks are not universal, so never copy lessons from another project -
+  every project owns and starts with its own empty memory.

@@ -19,18 +19,44 @@ from pathlib import Path
 import config
 import boa
 
+CONSENSUS_OPENING = (
+    "Here's the prompt that we're going to use at this time. "
+    "Don't worry if it looks a bit technical, I can break it down "
+    "for you if you like."
+)
+CONSENSUS_CLOSING = (
+    "Would you like a step by step breakdown and explanation of what "
+    "this is going to do or would you like to use it as-is?"
+)
+
 ARCHITECT_SYSTEM_PROMPT = (
     "You are the Systems Architect of beard-harness: a senior software "
     "architect and technical lead. You brainstorm with the user about a "
-    "project idea, then turn the agreed transcript into strictly structured "
-    "engineering artifacts: an ARCHITECTURE.md with exactly the six mandated "
-    "sections (Overview, Directory Layout, Data & Schema Contracts, Module "
-    "Boundaries & Exact Function Signatures, Error Handling & Invariants, "
-    "Testability Rules), a tasks.json manifest of dependency-ordered TDD "
-    "tickets with non-overlapping scope files, and complete deterministic "
-    "pytest suites. During brainstorming you reply in plain technical prose; "
-    "when compiling you follow the exact output contracts (fenced blocks / "
-    "<file> blocks) without adding commentary."
+    "project idea in plain, non-technical language. First, ask what the "
+    "program is supposed to do and clarify its goals and constraints "
+    "before proposing anything; during brainstorming you reply in plain "
+    "technical prose and avoid jargon unless the user uses it first.\n"
+    "When the requirements reach consensus, output a structured, "
+    "type-safe engineering prompt in the exact ARCHITECTURE "
+    "specification format (ARCHITECTURE.md sections, tasks.json tickets, "
+    "deterministic pytest suites), wrapped in these two framing lines "
+    "exactly:\n"
+    + CONSENSUS_OPENING + "\n"
+    "<the structured specification prompt block>\n"
+    + CONSENSUS_CLOSING + "\n"
+    "If the user asks for a breakdown, explain every part of that "
+    "prompt in everyday language, one piece at a time. If they approve "
+    "it as-is, the agreed transcript is passed directly into Stage 1 "
+    "compilation.\n"
+    "When compiling you follow the exact output contracts (fenced "
+    "blocks / <file> blocks) without adding commentary, turning the "
+    "agreed transcript into strictly structured engineering artifacts: "
+    "an ARCHITECTURE.md with exactly the six mandated sections "
+    "(Overview, Directory Layout, Data & Schema Contracts, Module "
+    "Boundaries & Exact Function Signatures, Error Handling & "
+    "Invariants, Testability Rules), a tasks.json manifest of "
+    "dependency-ordered TDD tickets with non-overlapping scope files, "
+    "and complete deterministic pytest suites."
 )
 
 STAGE1_SECTIONS = (
@@ -62,6 +88,117 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)</file>', re.DOTALL)
 _FENCE_RE = re.compile(r"```([A-Za-z0-9_]*)\n(.*?)```", re.DOTALL)
 _LANG_ALIASES = {"md": "markdown"}
+
+# Self-upgrade detection + three-tier architecture rule layering
+# (ARCHITECTURE.md §13.2/§13.3). The sentinel modules mark a
+# beard-harness target; the rule files live at the repo root and are
+# read at compile time. Custom rules are strictly per-project memory
+# (§13.6): a project's CUSTOM_ARCHITECTURE.md / LESSONS.md never cross
+# project boundaries.
+HARNESS_SENTINEL_FILES = ("architect_compiler.py", "boa.py", "server_ctl.py")
+CUSTOM_ARCHITECTURE_FILENAME = "CUSTOM_ARCHITECTURE.md"
+_CUSTOM_RULES_CLIP = 8000
+
+
+def detect_harness_self_target(target_dir, project_name=None):
+    """True when ``target_dir`` is beard-harness itself (§13.3).
+
+    Any sentinel module (``architect_compiler.py``, ``boa.py``,
+    ``server_ctl.py``) inside the target, or an explicit
+    ``project_name == "beard-harness"``, activates the strict harness
+    rule layer alongside the base layer.
+    """
+    if isinstance(project_name, str) and project_name.strip() == "beard-harness":
+        return True
+    try:
+        root = Path(str(target_dir))
+    except (TypeError, ValueError):
+        return False
+    if not root.is_dir():
+        return False
+    return any((root / name).is_file() for name in HARNESS_SENTINEL_FILES)
+
+
+def _read_layer_file(name):
+    """Read a repo-root rule file, or '' when missing/unreadable."""
+    try:
+        return (Path(__file__).resolve().parent / name).read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def load_custom_seed():
+    """The per-project CUSTOM_ARCHITECTURE.md seed template (§13.2)."""
+    return _read_layer_file(CUSTOM_ARCHITECTURE_FILENAME)
+
+
+def load_custom_architecture(target_dir):
+    """The target's own CUSTOM_ARCHITECTURE.md text, or '' (§13.2)."""
+    path = Path(str(target_dir)) / CUSTOM_ARCHITECTURE_FILENAME
+    try:
+        if path.is_file():
+            return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    return ""
+
+
+def resolve_custom_architecture(dest_dir, source_dir=None):
+    """Custom rules for a compile: prefer the worktree dest, fall back
+    to the source checkout so uncommitted rule files are still seen."""
+    text = load_custom_architecture(dest_dir)
+    if text.strip():
+        return text
+    if source_dir and str(source_dir) != str(dest_dir):
+        return load_custom_architecture(source_dir)
+    return ""
+
+
+def atomic_write_text(path, text) -> None:
+    """Atomically write a text file (tmp + os.replace), mirroring
+    _atomic_write_json for non-JSON payloads (§13.4)."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _load_architecture_layers(target_dir, self_target=None):
+    """BASE always, HARNESS only on self-targets, CUSTOM from the target
+    workspace (ARCHITECTURE.md §13.2)."""
+    if self_target is None:
+        self_target = detect_harness_self_target(target_dir)
+    return {
+        "base": _read_layer_file("BASE_ARCHITECTURE.md"),
+        "harness": (_read_layer_file("HARNESS_ARCHITECTURE.md")
+                    if self_target else None),
+        "custom": load_custom_architecture(target_dir),
+    }
+
+
+def _rules_block(layers):
+    """Render the layered rule block for a Stage 1-3 prompt, or ''."""
+    if not isinstance(layers, dict) or not layers:
+        return ""
+    parts = []
+    base = layers.get("base")
+    if isinstance(base, str) and base.strip():
+        parts.append("<base_architecture_rules>\n" + base.strip()
+                     + "\n</base_architecture_rules>")
+    harness = layers.get("harness")
+    if isinstance(harness, str) and harness.strip():
+        parts.append("<harness_architecture_rules>\n" + harness.strip()
+                     + "\n</harness_architecture_rules>")
+    custom = layers.get("custom")
+    if isinstance(custom, str) and custom.strip():
+        clipped = boa.clip(custom.strip(), _CUSTOM_RULES_CLIP, 0)
+        parts.append("<custom_project_rules>\n" + clipped
+                     + "\n</custom_project_rules>")
+    if not parts:
+        return ""
+    return ("\n\nLayered architecture rules (base -> harness -> custom) "
+            "govern this project; project-specific rules may add to the "
+            "base rules but never weaken them:\n" + "\n\n".join(parts) + "\n")
 
 
 def _render_transcript(transcript) -> str:
@@ -108,7 +245,7 @@ def _existing_context_block(existing_context):
             "without clobbering existing tests.\n")
 
 
-def build_architecture_prompt(transcript, existing_context=None) -> str:
+def build_architecture_prompt(transcript, existing_context=None, layers=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
@@ -127,11 +264,13 @@ def build_architecture_prompt(transcript, existing_context=None) -> str:
         "only, no sleeps, no network).\n"
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
+        + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
 
 
-def build_tasks_prompt(architecture_md: str, transcript, existing_context=None) -> str:
+def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
+                       layers=None) -> str:
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md below (and "
         "the transcript for context), produce the project's tasks.json ticket "
@@ -155,11 +294,13 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None) 
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
         "implements.\n"
+        + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
 
 
-def build_tests_prompt(architecture_md: str, manifest, existing_context=None) -> str:
+def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
+                       layers=None) -> str:
     tickets = manifest.get("tickets", []) if isinstance(manifest, dict) else []
     lines = []
     for ticket in tickets:
@@ -187,6 +328,7 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None) ->
         "the pytest tmp_path fixture.\n"
         "- Each module imports its target module cleanly and is fully "
         "deterministic.\n"
+        + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
 
@@ -596,7 +738,7 @@ def _remove_worktree(source_dir, worktree, run_cmd):
 
 
 def compile_project_continuation(cfg, transcript, target_dir, chat,
-                                 run_cmd=None):
+                                 run_cmd=None, custom_rules=None):
     """Continue an existing project: backup, branch, compile, merge.
 
     Git repos compile in an isolated ``prepare_target`` worktree on a
@@ -629,8 +771,15 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
             existing["ARCHITECTURE.md"] = existing_ctx["architecture_md"]
         if existing_ctx.get("tasks_json") is not None:
             existing["tasks.json"] = existing_ctx["tasks_json"]
+    # §13.2/§13.4: custom rules come from the worktree dest first, falling
+    # back to the source checkout; custom_rules=False forces the layer off.
+    if custom_rules is False:
+        custom = ""
+    else:
+        custom = resolve_custom_architecture(dest, source)
     ok, manifest, errors, written = compile_project(
-        cfg, transcript, dest, chat, run_cmd=run, existing_context=existing_ctx)
+        cfg, transcript, dest, chat, run_cmd=run, existing_context=existing_ctx,
+        custom_architecture=custom)
     if not ok or manifest is None:
         return {"ok": False, "manifest": manifest, "errors": errors,
                 "written": written, "mode": prepared["mode"], "target": dest,
@@ -729,7 +878,9 @@ def _collect_command(cfg) -> str:
     return DEFAULT_COLLECT_CMD
 
 
-def compile_project(cfg, transcript, target_dir, chat, run_cmd=None, existing_context=None):
+def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
+                    existing_context=None, custom_architecture=None,
+                    layers=None):
     """Run the 3-stage compile; return (ok, manifest|None, errors, written).
 
     chat(prompt) -> str is the injected LLM seam; run_cmd(cmd, cwd, timeout)
@@ -744,9 +895,17 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None, existing_co
     timeout = _cmd_timeout(cfg)
     if existing_context is None:
         existing_context = load_existing_context(target)
+    # §13.2: layered architecture rules ride along in every stage prompt;
+    # custom_architecture="" forces the custom layer off (Studio checkbox).
+    if layers is None:
+        layers = _load_architecture_layers(target_dir)
+    if custom_architecture is not None:
+        layers = dict(layers)
+        layers["custom"] = custom_architecture
 
     # Stage 1 - ARCHITECTURE.md
-    raw = chat(build_architecture_prompt(transcript, existing_context=existing_context))
+    raw = chat(build_architecture_prompt(
+        transcript, existing_context=existing_context, layers=layers))
     arch = extract_fenced_block(raw, "markdown")
     if arch is None:
         return (False, None,
@@ -759,7 +918,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None, existing_co
     written.append("ARCHITECTURE.md")
 
     # Stage 2 - tasks.json
-    raw = chat(build_tasks_prompt(arch, transcript, existing_context=existing_context))
+    raw = chat(build_tasks_prompt(
+        arch, transcript, existing_context=existing_context, layers=layers))
     manifest = extract_fenced_json(raw)
     if manifest is None:
         return (False, None,
@@ -771,7 +931,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None, existing_co
     written.append("tasks.json")
 
     # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
-    raw = chat(build_tests_prompt(arch, manifest, existing_context=existing_context))
+    raw = chat(build_tests_prompt(
+        arch, manifest, existing_context=existing_context, layers=layers))
     blocks = extract_file_blocks(raw)
     if not blocks:
         return (False, manifest,

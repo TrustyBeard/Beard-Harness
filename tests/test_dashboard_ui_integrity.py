@@ -19,7 +19,9 @@ import dashboard
 
 SCRIPT_RE = re.compile(r"<script>(.*?)</script>", re.DOTALL)
 FETCH_RE = re.compile(r"fetch\(\s*['\"](/api/[^'\"]*)['\"]")
-ROUTE_LITERAL_RE = re.compile(r"[\"'](/api/[a-z/]+)[\"']")
+# Route literal class includes '-' since v3.3 (T31): hyphenated routes such
+# as /api/architect/detect-self must still map to a registered literal.
+ROUTE_LITERAL_RE = re.compile(r"[\"'](/api/[a-z/-]+)[\"']")
 
 
 def _script_block():

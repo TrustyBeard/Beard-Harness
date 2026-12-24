@@ -16,6 +16,10 @@ Routes:
   * ``/api/architect/chat``    POST: Architect Studio chat (§8.1, §11.4)
   * ``/api/architect/compile`` POST: Architect Studio compile (§8.1, §11.4)
   * ``/api/architect/queue``   POST: Architect Studio queue (§8.1)
+ * ``/api/architect/detect-self`` POST: probe whether the target folder is
+     beard-harness itself (§13.3, §13.5)
+ * ``/api/architect/custom-architecture`` POST: read/write the per-project
+     rules file inside the user-chosen target (§13.4)
   * ``/api/merge``          POST: merge a finished agent build branch into a
     queued project with an automatic backup (§12.4)
   * ``/api/merge/rollback`` POST: undo the last merge via git reset (§12.4)
@@ -23,6 +27,8 @@ Routes:
 Read-only except for the explicit Architect Studio compile target and
 ``projects_queue.json`` (§8.1), and the §12.4 merge endpoints' explicit
 queued-project targets (protected by an automatic backup + rollback).
+The §13.4 rules endpoint writes exactly ``CUSTOM_ARCHITECTURE.md`` inside
+the user-chosen target folder.
 """
 
 from __future__ import annotations
@@ -75,6 +81,8 @@ __all__ = [
     "architect_chat_send",
     "architect_compile",
     "architect_enqueue",
+    "architect_detect_self",
+    "architect_custom_architecture",
     "roles_catalog",
     "reorder_projects",
     "spawn_queue_runner",
@@ -664,7 +672,14 @@ def architect_compile(payload):
     mode = payload.get("mode")
     if mode not in ("new", "existing"):
         mode = None  # advisory UI state only (§11.4); routing never changes
-    result = continuation(cfg, transcript, target_path, _chat, run_cmd=run_cmd)
+    # §13.4: the Studio rules checkbox maps to custom_rules; false routes
+    # through the forced-off continuation branch, while the default call
+    # keeps the frozen five-positional-argument shape intact.
+    if payload.get("custom_rules") is False:
+        result = continuation(cfg, transcript, target_path, _chat,
+                              run_cmd=run_cmd, custom_rules=False)
+    else:
+        result = continuation(cfg, transcript, target_path, _chat, run_cmd=run_cmd)
     if isinstance(result, tuple):
         raise ValueError("unexpected compile result")
     if isinstance(result, dict):
@@ -754,6 +769,60 @@ def architect_enqueue(payload):
     else:
         count = len(existing_projects) + 1
     return {"queued": True, "projects": count, "duplicate": result_duplicate}
+
+
+def architect_detect_self(payload):
+    """Default detect-self seam (§13.3/§13.5): probe whether the target
+    folder is beard-harness itself."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target = payload.get("target_path")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("target_path required")
+    try:
+        import architect_compiler as _ac
+    except Exception as exc:
+        raise RuntimeError(str(exc))
+    return {"self_target": bool(_ac.detect_harness_self_target(target.strip()))}
+
+
+def architect_custom_architecture(payload):
+    """Default per-project rules seam (§13.4): read or atomically write
+    exactly <target>/CUSTOM_ARCHITECTURE.md inside the user-chosen folder.
+    Read defaults to the project's file, or the seed template when the
+    project has none yet; write requires a string content."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target = payload.get("target_path")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("target_path required")
+    root = Path(target.strip())
+    if not root.is_dir():
+        raise ValueError("project folder not found")
+    action = payload.get("action") or "read"
+    if action not in ("read", "write"):
+        raise ValueError("action must be read or write")
+    try:
+        import architect_compiler as _ac
+    except Exception as exc:
+        raise RuntimeError(str(exc))
+    rules_file = root / "CUSTOM_ARCHITECTURE.md"
+    if action == "write":
+        content = payload.get("content")
+        if not isinstance(content, str):
+            raise ValueError("content required for write")
+        _ac.atomic_write_text(rules_file, content)
+        return {"ok": True, "written": "CUSTOM_ARCHITECTURE.md",
+                "target_path": str(root)}
+    if rules_file.is_file():
+        try:
+            content = rules_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            content = ""
+        return {"ok": True, "exists": True, "content": content,
+                "seed": False, "target_path": str(root)}
+    return {"ok": True, "exists": False, "content": _ac.load_custom_seed(),
+            "seed": True, "target_path": str(root)}
 
 
 def spawn_queue_runner():
@@ -1542,7 +1611,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
             <div class="msg-role">Systems Architect</div>
             Describe the project or feature you want to build. Once we refine the requirements, compile it into verified ARCHITECTURE.md, tasks.json, and pytest suites.
           </div>
-        </div>
+        <div id="consensus-notice" class="status-box" style="display:none">Your architect wrote up the plan. Click Build Project Files to build it, or ask for a plain-language breakdown first.</div>
         <div class="field">
           <label for="chat-role">Helper</label>
           <select id="chat-role" title="Model Role routing"></select>
@@ -1566,10 +1635,26 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           </div>
           <div class="field">
             <label for="compile-target">Project Folder</label>
-            <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app">
+            <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app" onchange="detectSelfTarget()" onblur="detectSelfTarget()">
           </div>
+          <div id="self-badge" class="status-box" style="display:none">Self-upgrade detected — beard-harness strict rules active</div>
           <button id="compile-btn" class="primary" onclick="compileProject()">Build Project Files</button>
           <div id="compile-output" class="status-box"></div>
+          <details id="custom-arch-block">
+            <summary>Project Rules (optional)</summary>
+            <div class="field">
+              <label for="custom-arch">Project rules</label>
+              <textarea id="custom-arch" rows="4" placeholder="Describe your project's stack, libraries, naming, and domain rules"></textarea>
+            </div>
+            <div class="row">
+              <button class="secondary" onclick="loadCustomRules()">Load Rules</button>
+              <button class="secondary" onclick="saveCustomRules()">Save Rules</button>
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;cursor:pointer;margin:0;">
+                <input id="custom-arch-apply" type="checkbox" checked> Use my project rules when building
+              </label>
+            </div>
+            <div id="custom-arch-output" class="status-box"></div>
+          </details>
         </div>
 
         <div class="card">
@@ -2111,7 +2196,93 @@ document.addEventListener("keydown", function (e) {
 });
 document.addEventListener("keyup", function () { typing = false; });
 
+var CONSENSUS_OPENING = "Here's the prompt that we're going to use at this time. Don't worry if it looks a bit technical, I can break it down for you if you like.";
+
+function updateConsensusNotice() {
+  var notice = document.getElementById("consensus-notice");
+  if (!notice) return;
+  var on = false;
+  for (var i = chatHistory.length - 1; i >= 0; i--) {
+    if (chatHistory[i].role === "assistant") {
+      on = chatHistory[i].content.indexOf(CONSENSUS_OPENING) >= 0;
+      break;
+    }
+  }
+  notice.style.display = on ? "" : "none";
+}
+
+async function detectSelfTarget() {
+  var target = document.getElementById("compile-target").value.trim();
+  var badge = document.getElementById("self-badge");
+  if (!badge) return;
+  if (!target) { badge.style.display = "none"; return; }
+  try {
+    var resp = await fetch("/api/architect/detect-self", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target})
+    });
+    var data = await resp.json();
+    badge.style.display = (data && data.self_target) ? "" : "none";
+  } catch (e) {
+    badge.style.display = "none";
+  }
+}
+
+async function loadCustomRules() {
+  var out = document.getElementById("custom-arch-output");
+  var target = document.getElementById("compile-target").value.trim();
+  if (!target) {
+    out.innerHTML = "<span class=\"err-text\">Choose a project folder first.</span>";
+    return;
+  }
+  try {
+    var resp = await fetch("/api/architect/custom-architecture", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target, action: "read"})
+    });
+    var data = await resp.json();
+    if (data && data.ok) {
+      document.getElementById("custom-arch").value = data.content || "";
+      out.innerHTML = data.exists
+        ? "<span class=\"ok-text\">Loaded your project rules.</span>"
+        : "<span class=\"muted\">No rules file yet - the starter template is loaded below. Save Rules to create it.</span>";
+    } else {
+      out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "Could not load the rules file.") + "</span>";
+    }
+  } catch (e) {
+    out.innerHTML = "<span class=\"err-text\">Could not load the rules file.</span>";
+  }
+}
+
+async function saveCustomRules() {
+  var out = document.getElementById("custom-arch-output");
+  var target = document.getElementById("compile-target").value.trim();
+  var content = document.getElementById("custom-arch").value;
+  if (!target) {
+    out.innerHTML = "<span class=\"err-text\">Choose a project folder first.</span>";
+    return;
+  }
+  try {
+    var resp = await fetch("/api/architect/custom-architecture", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target, action: "write", content: content})
+    });
+    var data = await resp.json();
+    if (data && data.ok) {
+      out.innerHTML = "<span class=\"ok-text\">Project rules saved.</span>";
+    } else {
+      out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "The rules could not be saved.") + "</span>";
+    }
+  } catch (e) {
+    out.innerHTML = "<span class=\"err-text\">The rules could not be saved.</span>";
+  }
+}
+
 function renderChat() {
+  updateConsensusNotice();
   const box = document.getElementById("chat-messages");
   if (!chatHistory.length) return;
   let html = "";
@@ -2198,7 +2369,7 @@ async function compileProject() {
     const resp = await fetch("/api/architect/compile", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({transcript: transcript, target_path: target, mode: mode})
+      body: JSON.stringify({transcript: transcript, target_path: target, mode: mode, custom_rules: document.getElementById("custom-arch-apply").checked})
     });
     const data = await resp.json();
     if (data && data.ok) {
@@ -2354,8 +2525,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed, path = self._path()
         if path in ("/api/architect/chat", "/api/architect/compile",
-                    "/api/architect/queue", "/api/schedule", "/api/queue/reorder",
-                    "/api/merge", "/api/merge/rollback"):
+                    "/api/architect/queue", "/api/architect/detect-self",
+                    "/api/architect/custom-architecture", "/api/schedule",
+                    "/api/queue/reorder", "/api/merge", "/api/merge/rollback"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -2550,6 +2722,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self._send_json(502, {"error": str(exc), "status": 502})
                     return
+            self._send_json(200, result)
+            return
+        if path == "/api/architect/detect-self":
+            payload = self._read_json_body()
+            try:
+                result = architect_detect_self(payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/architect/custom-architecture":
+            payload = self._read_json_body()
+            try:
+                result = architect_custom_architecture(payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
             self._send_json(200, result)
             return
         if path == "/api/merge":
