@@ -328,7 +328,7 @@ Pure stdlib (`ast`, `json`, `os`, `re`, `subprocess`, `pathlib`, plus `config`).
 
 1. **Stage 1 — `ARCHITECTURE.md`.** `build_architecture_prompt(transcript)`; the model must return the entire document inside a single fenced `markdown` block. `validate_architecture_md` requires all six sections as level-2 headings (numeric prefixes like `## 1. Overview` allowed) with non-empty bodies: **Overview; Directory Layout; Data & Schema Contracts; Module Boundaries & Exact Function Signatures; Error Handling & Invariants; Testability Rules**.
 2. **Stage 2 — `tasks.json`.** `build_tasks_prompt(architecture_md, transcript)`; the model must return a single fenced `json` block. `extract_fenced_json` + `validate_project_manifest` enforce: top-level `project_name` (non-empty str); every ticket carries `id` (`^T\d+$`, unique), non-empty `title`, `depends_on` referencing only earlier tickets (strict ordering ⇒ acyclic), non-empty `scope_files` that never overlap between two tickets, `spec_refs` list[str], non-empty `notes` (symbol contracts), and a zero-skip `verify_cmd`: starts with `.venv/bin/python -m pytest`, ends with `-q`, references at least one `tests/` path, and contains no selection filters (`-k`, `-m`, `--deselect`). Base rules delegate to `config.validate_manifest`.
-3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), and no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail.
+3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean), no raw secret-token literals (the error masks the token; synthetic construction like `"sk-" + "a" * 20` is required), and synthetic-fixture guidance in both path and secret errors (T46). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail.
 
 `compile_project(cfg, transcript, target_dir, chat, run_cmd=None) -> (ok, manifest | None, errors, written)`: stages run 1→2→3 with early return on the first stage failure; errors are stage-prefixed; each artifact is written only after its own validation passes; stage-3 files are reverted on collect failure. For incremental compiles, `load_existing_context()` also loads `LESSONS.md` from the target (`ctx["lessons_md"]`), and `_existing_context_block()` renders it as a `<lessons>` block clipped with `boa.clip(..., 9000, 0)` in the Stage 1–3 prompt builders (§3.6). `append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False) -> {"projects": [...], "duplicate": bool}` atomically read-modify-writes `{"projects": [...]}`; entries carry `tasks: "tasks.json"` so `config.load_queue` accepts them.
 
@@ -934,6 +934,20 @@ button:
   and the Finished Builds card gains a **Check repo hygiene** button
   (`#hygiene-output`, `checkRepoHygiene()`, catalog key `check_hygiene`
   in en/de/es).
+
+**Synthetic test fixtures (T46).** `validate_test_source` additionally
+rejects raw secret-token literals in generated tests (the error masks
+the token and instructs synthetic construction, e.g. `"sk-" + "a" * 20`),
+and its root-path message now points at concatenation instead. The
+shared `find_hygiene_literals(src)` helper - built on the
+`write_guard.HYGIENE_*` patterns, generic-name set and prompt-keyword
+exclusion - powers both the compiler gate and the append-only invariant
+`test_test_files_do_not_contain_raw_hygiene_fixtures`, which AST-scans
+every string literal of every `tests/test_*.py` file, so neither human
+commits nor expansion waves can self-trigger `check_repo_hygiene`. The
+strict stage-3 root-path rule (any `/home/`, `/Users/`, `~`,
+drive-letter literal) remains in force for generated tests on top of
+this.
 
 ## 16. v3.6 Autonomous Expansion Lifecycle + Context Budget (tickets T39-T40)
 

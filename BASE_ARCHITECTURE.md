@@ -45,3 +45,8 @@ weaken them.
 - The dashboard exposes the scan as GET /api/hygiene and blocks the
   merge route with HTTP 423 while violations remain; only masked
   findings ever leave the scanner.
+- Generated and committed test files never embed raw machine facts:
+  home-directory paths and secret-like tokens are constructed
+  synthetically (string concatenation or multiplication, e.g.
+  `"/ho" + "me/alice"` or `"sk-" + "a" * 20`), so the hygiene scanner
+  and the invariant suite agree on every `tests/test_*.py` file.

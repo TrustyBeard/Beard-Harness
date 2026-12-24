@@ -885,13 +885,13 @@
     {
       "id": "T46",
       "title": "test-fixture hygiene: synthetic fixtures enforced in validate_test_source + repo-wide literal invariant (T45 follow-up)",
-      "status": "pending",
+      "status": "done",
       "depends_on": ["T45"],
       "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "tasks.json", "architect_compiler.py", "tests/test_architect_compiler.py", "tests/test_invariants.py"],
       "spec_refs": ["ARCHITECTURE.md §15.4", "ARCHITECTURE.md §8.2"],
       "notes": "Red-first (ARCHITECTURE.md §15.4 + §8.2), T45 follow-up. architect_compiler gains find_hygiene_literals(src) -> [(lineno, kind, masked_text)]: an AST walk over every string literal of a generated pytest module, inspecting multi-line values per line with the write_guard HYGIENE_* patterns, generic-name set, and prompt-keyword exclusion (single source of truth, no re-derivation); kinds home/users/windows/secret, secrets masked via write_guard.mask_secret. validate_test_source (the stage-3 gate, inherited automatically by expansion waves) gains: (a) raw secret-token rejection - the error masks the token and instructs synthetic construction (e.g. \"sk-\" + \"a\" * 20); (b) synthetic-fixture guidance appended to the existing root-path message (the strict stage-3 root-path rule stays in force on top). The append-only invariant test_test_files_do_not_contain_raw_hygiene_fixtures AST-scans every tests/test_*.py literal (>= 30 files, non-vacuous, scanner self-test), so neither human commits nor expansion waves can ever self-trigger check_repo_hygiene. Docs: BASE_ARCHITECTURE.md §5 bullet, HARNESS_ARCHITECTURE.md §8 bullet, ARCHITECTURE.md §15.4 paragraph plus an §8.2 clause. All planted fixtures in the tests are constructed from safe fragments so no test file ever carries a raw machine-fact literal.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_architect_compiler.py tests/test_invariants.py -q",
-      "result": ""
+      "result": "DONE (red b48b02c -> green). architect_compiler.find_hygiene_literals(src) -> [(lineno, kind, masked_text)]: AST walk over every string literal of a generated pytest module, multi-line values inspected per line with the write_guard HYGIENE_* patterns, generic-name set and prompt-keyword exclusion (kinds home/users/windows/secret; secrets masked via mask_secret). validate_test_source: the root-path error now guides synthetic construction, and raw secret-like literals are rejected with a masked token + concatenation/multiplication guidance; the strict stage-3 root-path rule stays in force on top (ROOT_PATH_RE is strictly broader, so path-kind helper findings are not re-added). The append-only invariant test_test_files_do_not_contain_raw_hygiene_fixtures AST-scans every tests/test_*.py literal (>= 30 files, non-vacuous, with scanner self-test). Docs: BASE_ARCHITECTURE.md §5 bullet, HARNESS_ARCHITECTURE.md §8 bullet, ARCHITECTURE.md §15.4 paragraph + §8.2 clause. Expansion waves inherit the gate automatically via the shared validate_test_source call site. Full suite: 725 passed, 0 failed, 0 skipped."
     }
   ]
 }

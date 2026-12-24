@@ -460,6 +460,44 @@ def validate_project_manifest(manifest) -> list:
     return errors
 
 
+def find_hygiene_literals(src):
+    """[(lineno, kind, masked_text)] raw hygiene-violating string literals.
+
+    Kinds: "home", "users", "windows", "secret" (T46, ARCHITECTURE.md
+    §15.4). Patterns, the generic-name set and the prompt-keyword
+    exclusion come from write_guard - the single source of truth shared
+    with check_repo_hygiene(). Multi-line literal values are inspected
+    per line; secrets are masked; synthetic fixtures (string
+    concatenation/multiplication) pass by construction.
+    """
+    findings = []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return findings
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Constant)
+                and isinstance(node.value, str)):
+            continue
+        for vline in node.value.splitlines():
+            low = vline.lower()
+            if any(kw in low for kw in write_guard.HYGIENE_PROMPT_KEYWORDS):
+                continue
+            for regex, kind in ((write_guard.HYGIENE_HOME_RE, "home"),
+                                (write_guard.HYGIENE_USERS_RE, "users"),
+                                (write_guard.HYGIENE_WINDOWS_RE, "windows")):
+                for match in regex.finditer(vline):
+                    if (match.group(1).lower()
+                            in write_guard.HYGIENE_GENERIC_NAMES):
+                        continue
+                    findings.append((node.lineno, kind, match.group(0)))
+            for regex in write_guard.HYGIENE_SECRET_RES:
+                for match in regex.finditer(vline):
+                    findings.append((node.lineno, "secret",
+                                     write_guard.mask_secret(match.group(0))))
+    return findings
+
+
 def validate_test_source(src) -> list:
     """Static safety rules for a generated pytest module (§8.2 stage 3)."""
     if not isinstance(src, str) or not src.strip():
@@ -494,8 +532,21 @@ def validate_test_source(src) -> list:
             if match:
                 errors.append(
                     f"hardcoded root path literal {match.group(0)!r} "
-                    "(use the tmp_path fixture)")
+                    '(use the tmp_path fixture; build path-like fixture '
+                    'strings by concatenation, e.g., "/ho" + "me/<name>")')
                 path_flagged = True
+    # §15.4 (T46): raw secret-like literals are rejected too; the error
+    # masks the token. Path-kind findings from the helper are NOT re-added:
+    # ROOT_PATH_RE above is strictly broader for every home/users/windows
+    # shape it covers.
+    secret_flagged = False
+    for lineno, kind, text in find_hygiene_literals(src):
+        if kind == "secret" and not secret_flagged:
+            errors.append(
+                "raw secret-like token %s at line %d - build synthetic "
+                'fixtures by concatenation or multiplication instead '
+                '(e.g., "sk-" + "a" * 20)' % (text, lineno))
+            secret_flagged = True
     return errors
 
 

@@ -90,3 +90,8 @@ them.
 - The patterns are assembled from fragments so the scanner modules
   never contain a contiguous machine-fact literal themselves, keeping
   the §3 invariant gates green.
+- Test-fixture hygiene: validate_test_source rejects raw secret-like
+  literals in generated tests and guides synthetic construction, and
+  the append-only invariant test_test_files_do_not_contain_raw_hygiene_fixtures
+  AST-scans every tests/test_*.py literal, so neither human commits nor
+  expansion waves can ever self-trigger check_repo_hygiene.
