@@ -1,6 +1,6 @@
 {
   "project": "beard-harness",
-  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md.",
+  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md. v3.1 upgrade (tickets T21-T25, ARCHITECTURE.md section 11): failure-preserving pytest clipping (boa.clip_pytest_output), per-ticket \"role\" routing with safer [0.7, 0.95] escalation defaults and a null-cutoff runtime overlay, forced sub-ticket splitting on broad failures (failed_count >= 8 or > 10 total tests), the completed Studio/Monitor UI with GET /api/roles + POST /api/schedule + POST /api/queue/reorder, and an automated HTML/JS integrity gate; every v3.1 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips.",
   "tickets": [
     {
       "id": "T1",
@@ -377,6 +377,105 @@
       ],
       "verify_cmd": ".venv/bin/python -m pytest tests/test_runtime_controls.py -q",
       "notes": "Runtime controls (§10.5) in dashboard.py: POST /api/runtime validates via config.validate_runtime_overlay and atomically writes the overlay (400 bad shape, 200 {'ok': True, 'runtime': merged}); GET /api/runtime reads it back; build_state embeds 'runtime' overlay. GET /api/logs as in T19. Tests in tests/test_runtime_controls.py (create): server round-trip POST/GET, invalid payload 400, build_state runtime embedding.",
+      "result": ""
+    },
+    {
+      "id": "T21",
+      "title": "v3.1: boa.clip_pytest_output - failure-preserving pytest clipping wired into harness prompts and attempt records",
+      "status": "pending",
+      "depends_on": [
+        "T3",
+        "T5"
+      ],
+      "scope_files": [
+        "boa.py",
+        "harness.py",
+        "tests/test_clip_pytest_output.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.4, §11.1"
+      ],
+      "notes": "Add boa.clip_pytest_output(out, head=1300, tail=1800) -> str (ARCHITECTURE.md §11.1): when boa.clip(out, head, tail) truncates the middle, extract every FAILED ... and ERROR ... summary line from the FULL out and append them under a dedicated \"--- All Failing Tests ---\" block beneath the clipped output, so multi-failure runs (e.g. 16 failures) never lose failing test names or assertion summaries to middle truncation. Outputs that fit (len <= head + tail) are returned unchanged with no block; truncated outputs without FAILED/ERROR lines get no block. Pure stdlib (re), no IO. Wire it into harness.py at every site where scoped/regression pytest output is clipped for prompts and AttemptRecord[\"output\"] (the three boa.clip calls with clipping.pytest_head/pytest_tail in execute_ticket), replacing boa.clip there. Tests in tests/test_clip_pytest_output.py (create): signature defaults, short-output passthrough, 16 mid-truncated FAILED lines all present in the block, ERROR lines included, no-block when truncated output has no failures, and an execute_ticket wiring test with injected run_cmd/chat seams proving AttemptRecord[\"output\"] and the next-attempt failure feedback keep every failing line.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_clip_pytest_output.py -q",
+      "result": ""
+    },
+    {
+      "id": "T22",
+      "title": "v3.1: per-ticket \"role\" routing + safer escalation defaults + null-cutoff overlay",
+      "status": "pending",
+      "depends_on": [
+        "T1",
+        "T5"
+      ],
+      "scope_files": [
+        "config.py",
+        "harness.py",
+        "tests/test_role_routing.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §2, §3.2, §11.2"
+      ],
+      "notes": "Per-ticket role routing (ARCHITECTURE.md §11.2): any ticket in tasks.json may specify an optional \"role\" field (planner_and_triage / implementer / deep_audit; omitted or empty defaults to implementer). execute_ticket resolves (url, model) via config.resolve_endpoint and calls ensure_server(cfg, role) with ticket.get(\"role\") or \"implementer\", so large/UI-heavy tickets run directly on Qwen4 (393K context) with zero server-swap overhead; unknown roles fall back to implementer with a logged warning and single_model_mode still collapses every role. Safer escalation defaults: change config.DEFAULT_CONFIG[\"escalation\"][\"temperatures\"] from [0.7, 0.95, 1.15] to [0.7, 0.95] (1.15 caused XML <file> envelope loss) while remaining fully configurable via harness_config.json; update harness_config.example.json and the default-assertion tests (tests/test_config.py, tests/test_release.py) to the new two-step default. No-cutoff overlay: config.validate_runtime_overlay accepts schedule.cutoff null (\"No Cutoff (Run Until Complete)\") while still rejecting malformed HH:MM strings, and harness.past_cutoff returns False whenever the effective cutoff is falsy. Tests in tests/test_role_routing.py (create): DEFAULT_CONFIG two-step default, configurability, null-cutoff validation/merge/past_cutoff, ticket-role execute_ticket routing via injected seams (chat url/model + ensure_server events), default/empty/unknown role fallback, single_model_mode collapse.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_role_routing.py -q",
+      "result": ""
+    },
+    {
+      "id": "T23",
+      "title": "v3.1: forced sub-ticket splitting on broad failures in requeue_blocked_with_hints",
+      "status": "pending",
+      "depends_on": [
+        "T6"
+      ],
+      "scope_files": [
+        "harness.py",
+        "tests/test_forced_split.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.3, §11.3"
+      ],
+      "notes": "Forced sub-ticket splitting (ARCHITECTURE.md §11.3): when a blocked ticket has failed_count >= 8 (or > 10 total tests: passed + failed + error across attempts) after Pass 1, require planner_and_triage (Qwen4) to split it into two sequential, dependency-ordered sub-tickets (<id>a -> <id>b) starting from the synthesized Best-of-Attempts boilerplate on disk rather than returning a hint-only verdict: a hint-only or malformed planner verdict (or a failed planner call) is replaced by a synthesized fallback split. attach_scorecard persists per-attempt failed_count and error_count so the threshold is computable from the manifest. Polish-only tickets are never split (§10.3) and a split failing validate_manifest(..., allow_subticket_suffix=True) still reverts to a hint (§3.3 safety); below-threshold tickets keep the existing hint-or-split discretion. Also dedupe the duplicated ensure_server call in requeue_blocked_with_hints. Tests in tests/test_forced_split.py (create): 8-failure force, >10-total force, hint-verdict override, malformed-verdict override, chat-failure override, below-threshold no-force, polish-only no-split, scorecard failure counts.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_forced_split.py -q",
+      "result": ""
+    },
+    {
+      "id": "T24",
+      "title": "v3.1: completed Studio/Monitor UI + GET /api/roles, POST /api/schedule, POST /api/queue/reorder",
+      "status": "pending",
+      "depends_on": [
+        "T11",
+        "T13",
+        "T16",
+        "T17",
+        "T19",
+        "T20"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "tests/test_dashboard_v31.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §5, §8.1, §10.4, §10.5, §11.4"
+      ],
+      "notes": "Complete the Monitor + Architect Studio UI and wire the missing routes (ARCHITECTURE.md §11.4). index_html() becomes a single raw-string page (r\"\"\"...\"\"\", exactly one <script> block, zero broken JS escapes) preserving all existing DOM ids, API routes and test markers. Backend: GET /api/roles returns the role catalog for the Studio Model Role Selector dropdowns (planner_and_triage, implementer, deep_audit, or single_model_mode); POST /api/schedule validates {\"cutoff\": \"HH:MM\"} or {\"no_cutoff\": true} and atomically merges it into .harness_runtime.json (400 bad shape, 200 {ok, runtime}); POST /api/queue/reorder rewrites projects_queue.json in the given name order with priorities reassigned 1..N (400 unknown/missing names, 200 {ok, projects, order}, run_now spawns the spawn_queue_runner seam); POST /api/architect/chat accepts an optional \"role\" with a TypeError fallback keeping the frozen one-arg architect_chat_send seam working; POST /api/architect/compile accepts an optional \"mode\" (\"new\" / \"existing\") - advisory UI state only; routing always uses the safe compile_project_continuation/prepare_target path per the section 6.3 isolation invariant (compile_project is never called directly); the response surfaces requested_mode; build_state embeds the priority-sorted \"queue\" and the weighted \"progress\". Frontend: Monitor KPI cards (GPU temp, VRAM bar, token-weighted progress, Implementer/Planner models), Live Runtime Controls card (cutoff + No Cutoff toggle, tries_per_temp 1-10, expansion toggle + rounds_max + Polish Only, Stop After Current Attempt), non-finalized ticket default with Show Completed (N) toggle + search filter + details preservation + render guard, drag-and-drop queue panel with up/down fallback + Start queue runner + collapsible GET /api/logs tail; Studio multi-turn chat (chatHistory, Enter-to-send, clear, role selectors) and New/Existing Project toggle auto-detecting existing checkouts (backup path + branch + worktree path shown, Queue path auto-filled). Tests in tests/test_dashboard_v31.py (create): all new routes round-trip on loopback port 0, 400/405 shapes, role-mode chat wiring, compile mode wiring, build_state queue/progress, and the full v3.1 HTML marker set.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_v31.py -q",
+      "result": ""
+    },
+    {
+      "id": "T25",
+      "title": "v3.1: automated HTML/JS + compile-path integrity gates (dashboard.index_html + §6.3 isolation invariant)",
+      "status": "pending",
+      "depends_on": [
+        "T24"
+      ],
+      "scope_files": [
+        "tests/test_dashboard_ui_integrity.py",
+        "tests/test_invariants.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §6.3, §11.4, §11.5"
+      ],
+      "notes": "Automated HTML/JS integrity tests (ARCHITECTURE.md §11.5) in tests/test_dashboard_ui_integrity.py: parse the single <script> block from dashboard.index_html() and assert (a) every getElementById('...') referenced in JS exists as an id=\"...\" in the HTML, (b) every onclick=\"...\" handler name in the HTML is defined as \"function <name>(\" in the <script>, (c) every fetch('/api/...') URL in the JS maps to a real registered route in DashboardHandler - a static route-literal check against dashboard.py source plus live loopback probes using the frontend's HTTP method (no 404/405 mismatches), and (d) no unescaped literal newline exists inside any single- or double-quoted JS string literal (mini-lexer over the script body). No network beyond 127.0.0.1, no real sleeps, tmp_path fixtures only. Also APPENDS the permanent compile-path isolation invariant tests to tests/test_invariants.py (section 6.3): architect_compile source never calls compile_project directly and always wires compile_project_continuation; compile_project_continuation source wires prepare_target; and two real-git behavioral tests proving dashboard.architect_compile against an existing Git repo and against a plain directory isolates in an agent/compile-* worktree (recording wrapper over the real default_run_cmd) while every pre-existing file in the original checkout stays byte-identical, is never modified in history (git rev-list count 1 for README.md) and is only ever ADDED to (git diff --name-status initial..HEAD shows no M entries).",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_ui_integrity.py tests/test_invariants.py -q",
       "result": ""
     }
   ]

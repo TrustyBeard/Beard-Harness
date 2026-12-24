@@ -46,7 +46,7 @@ def test_example_config_loads_via_loader():
     for role in ("implementer", "planner_and_triage", "deep_audit"):
         assert role in cfg["roles"]
     assert cfg["dashboard"]["port"] == 8090
-    assert cfg["escalation"]["temperatures"] == [0.7, 0.95, 1.15]
+    assert cfg["escalation"]["temperatures"] == [0.7, 0.95]  # v3.1 §11.2 safer default
 
 
 def test_contributing_keywords():

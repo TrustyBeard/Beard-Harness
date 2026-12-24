@@ -77,7 +77,7 @@ Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_m
       "reasoning_effort": "high"
     }
   },
-  "escalation": { "temperatures": [0.7, 0.95, 1.15], "tries_per_temp": 3 },
+  "escalation": { "temperatures": [0.7, 0.95], "tries_per_temp": 3 },
   "schedule": { "cutoff": "14:30", "max_ticket_passes": 3 },
   "expansion": { "enabled": true, "rounds_max": 4 },
   "thermal": {
@@ -202,6 +202,8 @@ Return contract (frozen in T5): `execute_ticket(cfg, wt_dir, ticket) -> (ok: boo
 
 `boa.clip(text, head, tail)` returns `text[:head] + "\n... [middle truncated] ...\n" + text[-tail:]` (exact separator; when `len(text) <= head + tail` the text is returned unchanged). Head preserves the top failure tracebacks, tail preserves the final summary; sizes come from `clipping.pytest_head` / `clipping.pytest_tail` (defaults 1300/1800, matching the seed's behavior).
 
+**v3.1 (§11.1):** `boa.clip_pytest_output(out, head=1300, tail=1800)` wraps `clip` for pytest output: when the middle is truncated, every `FAILED ...` / `ERROR ...` summary line from the FULL output is appended under a dedicated `--- All Failing Tests ---` block, so multi-failure runs never lose failing test names to middle truncation.
+
 ### 3.5 Stdlib reliability primitives
 
 Four primitives, all pure-stdlib, added to break the three failure modes observed in the seed's overnight runs: silent loops on unchanged failures, syntax-broken code burning full pytest cycles, and context-free prompting. The primitives themselves land in T3 (`boa.py`) and T4 (`repo_map.py`); all wiring lands in **T7**.
@@ -256,6 +258,9 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 | `/api/architect/queue` | POST | Appends the compiled workspace to `projects_queue.json` (§8.1); 200 `{"queued", "projects", "duplicate"}` |
 | `/api/runtime` | GET / POST | Read/write the `.harness_runtime.json` overlay (§10.1, §10.5): POST validates and atomically merges dashboard-owned keys; 400 bad shape |
 | `/api/logs` | GET | Bounded tail of a named log file (§10.4): `?name=<file>&lines=<n>`; 400 unsafe name, 404 absent |
+| `/api/roles` | GET | v3.1 (§11.4): role catalog for the Studio Model Role Selector dropdowns - `{"roles": [{role, model, temperature}...], "single_model_mode", "single_model"}` |
+| `/api/schedule` | POST | v3.1 (§11.4): `{"cutoff": "HH:MM"}` or `{"no_cutoff": true}` validates + atomically merges the cutoff into `.harness_runtime.json`; 400 bad shape, 200 `{"ok", "runtime"}` |
+| `/api/queue/reorder` | POST | v3.1 (§11.4): `{"order": [names], "run_now"?: bool}` rewrites `projects_queue.json` in the given order with priorities reassigned 1..N (1 = Highest ... 10 = Lowest); 400 unknown/missing names, 200 `{"ok", "projects", "order"}`; `run_now` spawns the `spawn_queue_runner` seam |
 | anything else | any | 404 JSON; unsupported methods on API routes (e.g. GET on `/api/architect/*`, POST on `/api/state`) ⇒ 405 JSON |
 
 - GPU telemetry: `nvidia-smi` temp/VRAM via `subprocess`, rendered as "unavailable" when the command is missing or fails (timeout-bounded, injectable).
@@ -268,7 +273,7 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 
 1. **Zero external Python dependencies at runtime.** The eight runtime modules (`config.py`, `boa.py`, `repo_map.py`, `server_ctl.py`, `harness.py`, `queue_runner.py`, `dashboard.py`, `architect_compiler.py`) import only the Python standard library; `git` and `pytest` are the only external tools, and pytest is dev/test-only. No LangChain, AutoGen, CrewAI, Flask, FastAPI, or any other third-party package may appear in a runtime import graph. Enforced by an AST scan in `tests/test_invariants.py` (T12).
 2. **Zero hardcoded machine facts.** No user paths, home directories, hostnames, ports, URLs, model names, or absolute paths in runtime source; every machine fact comes from `harness_config.json` and is expanded via `os.path.expanduser`. Enforced by regex/AST scans in `tests/test_invariants.py` (T12).
-3. **Scoped isolation.** All ticket work happens in a dedicated `git worktree`; commits stage only the ticket's `scope_files` (path-scoped `git add --`); `apply_file_blocks` rejects any path escaping the worktree; worktrees are never shared across roles or projects.
+3. **Scoped isolation.** All ticket work happens in a dedicated `git worktree`; commits stage only the ticket's `scope_files` (path-scoped `git add --`); `apply_file_blocks` rejects any path escaping the worktree; worktrees are never shared across roles or projects. The same isolation covers Studio compiles (§10.2, §11.4): `dashboard.architect_compile` always routes through `compile_project_continuation` / `prepare_target` — never a direct `compile_project` call — so compiling against an existing directory (Git repo or plain directory) always isolates in an `agent/compile-*` worktree and never modifies files in the original checkout; new artifacts reach it only via the reviewed branch merge. Enforced by `tests/test_invariants.py`.
 4. **Zero-skip verification.** Every ticket's scoped verify runs `.venv/bin/python -m pytest <paths> -q` in the worktree venv; a non-zero skipped count (any `verify.zero_skip_patterns` match) fails the attempt. The zero-skip rule applies to the ticket's scoped run only — never to the full suite.
 5. **Test hygiene.** Tests never call `time.sleep(` (use `threading.Barrier`/`Event` for concurrency), never touch the network (loopback `127.0.0.1` servers/clients for the dashboard are allowed) or a real GPU, and use `tmp_path`/monkeypatch injection seams; every test file must import its target module cleanly so pytest is red until the ticket lands.
 6. **Atomic, resumable state.** `tasks.json`, the state file, and `MORNING_REPORT.md` are written via `atomic_write` (tmp + `os.replace`); recorded phase/worktree/branch let a crashed run be resumed or cleaned.
@@ -381,3 +386,122 @@ it back, and `GET /api/logs` returns a bounded tail of a named log file
 overlay so the Monitor renders live control state.
 
 - `examples/sample_morning_report.md` — a filled example of the §3.3 report format (date header, counts, LOCAL triage, SYSTEMIC audit, squash-merge command).
+
+## 11. v3.1 Reliability + Studio/Monitor UI Upgrade (tickets T21-T25)
+
+The v3.1 upgrade keeps every v1/v2/v3 contract frozen while hardening the
+reliability path and completing the dashboard UI. Runtime modules stay
+100% stdlib (§6.1); `harness_config.json` stays read-only during a run
+(§6.8/§10.1); every new suite is committed red first (Two-Step TDD).
+
+### 11.1 Failure-preserving pytest clipping (T21)
+
+`boa.clip_pytest_output(out, head=1300, tail=1800) -> str` wraps §3.4
+`boa.clip`: when the middle is truncated, every `FAILED ...` / `ERROR ...`
+summary line from the FULL output is extracted and appended under a dedicated
+`--- All Failing Tests ---` block, so multi-failure runs (e.g. 16 failures)
+never lose failing test names or assertion summaries to middle truncation.
+Outputs that fit (`len(out) <= head + tail`) are returned unchanged with no
+block; truncated outputs without failure lines get no block either. `harness.py`
+uses it everywhere scoped/regression pytest output is clipped for prompts and
+`AttemptRecord["output"]` (§3.1/§3.2), replacing the bare `boa.clip` calls at
+those sites.
+
+### 11.2 Per-ticket role routing & safer escalation defaults (T22)
+
+- Any ticket in `tasks.json` may carry an optional `"role"` field
+  (`"planner_and_triage"`, `"implementer"`, or `"deep_audit"`); omitted or
+  empty falls back to `"implementer"`. `execute_ticket` resolves
+  `(url, model)` and calls `ensure_server(cfg, role)` for that role, so large
+  or UI-heavy tickets run directly on the planner model (Qwen4, 393K context)
+  with zero server-swap overhead. Unknown roles fall back to `implementer`
+  with a logged warning; `single_model_mode` still collapses every role.
+- `DEFAULT_CONFIG["escalation"]["temperatures"]` is now `[0.7, 0.95]`: the
+  old third step `1.15` caused XML `<file>` envelope loss. Escalation stays
+  fully configurable through `harness_config.json` (strictly ascending).
+- The runtime overlay accepts `schedule.cutoff: null` = "No Cutoff (Run Until
+  Complete)": `harness.past_cutoff` returns False whenever the effective
+  cutoff is falsy, and `config.validate_runtime_overlay` accepts the null
+  while still rejecting malformed `HH:MM` strings.
+
+### 11.3 Forced sub-ticket splitting on broad failures (T23)
+
+In `requeue_blocked_with_hints` (§3.3), a ticket blocked after Pass 1 whose
+worst attempt shows `failed_count >= 8` (or `> 10` total tests:
+`passed + failed + error`) is split-eligible even without partial progress or
+high complexity, and the `planner_and_triage` verdict MUST be a split: a
+hint-only or malformed verdict (or a failed planner call) is replaced by a
+synthesized fallback split so a hint-only verdict is never returned for these
+broad failures. Sub-tickets `<id>a` -> `<id>b` stay dependency-ordered with
+shared `scope_files` and start from the synthesized Best-of-Attempts
+boilerplate on disk (§3.2.4). Polish-only tickets are never split (§10.3),
+and a split that fails `validate_manifest(..., allow_subticket_suffix=True)`
+still reverts to a hint (§3.3 safety). `attach_scorecard` now persists
+per-attempt `failed_count` / `error_count` so the threshold is computable
+from the manifest alone.
+
+### 11.4 Studio/Monitor UI completion + runtime endpoints (T24)
+
+`dashboard.index_html()` is a single raw-string page (`r"""..."""`, exactly
+one `<script>` block, zero broken JS escapes) preserving every pre-existing
+DOM id, API route, and test marker. New backend routes (all JSON, stdlib
+`http.server`; see the §5 table):
+
+- `GET /api/roles` - `{"roles": [{"role", "model", "temperature"}...],
+  "single_model_mode": bool, "single_model": {"model"}}` with roles in
+  `planner_and_triage`, `implementer`, `deep_audit` order; populates the
+  Studio Model Role Selector dropdowns (plus a `single_model_mode` option
+  when the flag is on).
+- `POST /api/schedule` - `{"cutoff": "HH:MM"}` or `{"no_cutoff": true}`
+  validates and atomically merges `{"schedule": {"cutoff": ...}}` into
+  `.harness_runtime.json`; 400 bad shape, 200 `{"ok": true, "runtime": merged}`.
+- `POST /api/queue/reorder` - `{"order": [names], "run_now"?: bool}` rewrites
+  `projects_queue.json` in the given order with priorities reassigned `1..N`
+  (1 = Highest ... 10 = Lowest); 400 unknown/missing names, 200
+  `{"ok": true, "projects": count, "order": [...]}`; `run_now` additionally
+  spawns the module-level `spawn_queue_runner` seam. `POST /api/roles` and
+  GET on the two POST-only routes return 405 JSON.
+
+Monitor v3.1: hardware KPI cards (GPU temp, VRAM bar, token-weighted
+progress bar via `weighted_progress` embedded as `build_state["progress"]`,
+active Implementer & Planner models); a Live Runtime Controls card
+(`POST /api/runtime` + `POST /api/schedule` -> `.harness_runtime.json`:
+cutoff time + "No Cutoff (Run Until Complete)" toggle, `tries_per_temp`
+1-10, `expansion.enabled` + `rounds_max` + Polish Only toggle, and "Stop
+After Current Attempt" -> `{"stop_requested": true}`, which `execute_ticket`
+honors between attempts); the non-finalized ticket default view with a
+"Show Completed (N)" toggle + search filter, open `<details>` preserved and
+DOM re-renders paused while typing/dragging (render guard); and a
+drag-and-drop queue panel (`POST /api/queue/reorder`, HTML5 DnD with
+up/down fallback buttons, "Start queue runner" button, collapsible
+`GET /api/logs` tail).
+
+Architect Studio v3.1: multi-turn `chatHistory` chat with Enter-to-send,
+clear button, and Model Role Selector dropdowns populated from `GET
+/api/roles`. `POST /api/architect/chat` accepts an optional `"role"` - the
+frozen one-arg `architect_chat_send(messages)` seam keeps working via a
+TypeError fallback, and the default seam resolves the endpoint/temperature
+for the selected role. `POST /api/architect/compile` accepts an optional
+`"mode"` (`"new"` / `"existing"`), which is **advisory UI state only**: routing
+always goes through the safe continuation path
+(`compile_project_continuation` / `prepare_target` - timestamped backup +
+isolated `agent/compile-*` worktree). Per the §6.3 invariant `compile_project`
+is never called directly, so an existing checkout is never written onto `main`
+regardless of the toggle; the response surfaces `requested_mode` alongside the
+actual worktree/backup/branch details. The UI shows backup
+path + branch + worktree path, auto-fills the Queue path, and auto-switches
+the New/Existing toggle when a compile reveals the target was an existing
+project.
+
+### 11.5 HTML/JS integrity gate (T25)
+
+`tests/test_dashboard_ui_integrity.py` parses the single `<script>` block of
+`dashboard.index_html()` and asserts: (a) every `getElementById('...')`
+resolves to a real `id="..."` in the HTML; (b) every `onclick="fn(...)"`
+handler name is defined as `function fn(` in the script; (c) every
+`fetch('/api/...')` URL maps to a real `DashboardHandler` route - a static
+route-literal check plus live loopback probes with the frontend's HTTP
+method (no 404/405 mismatches); and (d) no unescaped literal newline exists
+inside any single- or double-quoted JS string literal (mini-lexer over the
+script body). This gate is what keeps earlier UI features from silently
+going unwired again.

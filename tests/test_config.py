@@ -26,7 +26,7 @@ def _load(tmp_path, payload):
 
 def test_defaults_mirror_seed_constants(tmp_path):
     cfg = _load(tmp_path, {})
-    assert cfg["escalation"]["temperatures"] == [0.7, 0.95, 1.15]
+    assert cfg["escalation"]["temperatures"] == [0.7, 0.95]  # v3.1 §11.2: 1.15 dropped (XML envelope loss)
     assert cfg["escalation"]["tries_per_temp"] == 3
     assert cfg["schedule"]["cutoff"] == "14:30"
     assert cfg["schedule"]["max_ticket_passes"] == 3

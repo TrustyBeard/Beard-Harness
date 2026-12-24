@@ -23,6 +23,8 @@ non-machine-specific uses are therefore not flagged:
 import ast
 import json
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -388,3 +390,207 @@ def test_readme_covers_quickstart_hardware_and_contact():
     assert "VRAM" in text
     assert "@trustybeard" in text
     assert "Discord" in text
+
+
+# ---------------------------------------------------------------------------
+# §6.3 compile-path isolation invariant (v3.1): the Studio compile seam always
+# routes through compile_project_continuation / prepare_target (never a direct
+# compile_project call), and compiling against an existing directory always
+# isolates in an agent/compile-* git worktree, never modifying the original
+# checkout. Enforced per the revised ARCHITECTURE.md §6 invariant 3.
+# ---------------------------------------------------------------------------
+
+def test_architect_compile_routes_through_continuation_seam():
+    """§6.3 static: dashboard.architect_compile wires the continuation seam and
+    never calls compile_project directly; the continuation wires prepare_target."""
+    import inspect
+
+    import architect_compiler
+    import dashboard
+
+    src = inspect.getsource(dashboard.architect_compile)
+    assert "compile_project_continuation" in src
+    assert "_ac.compile_project(" not in src, (
+        "architect_compile must not call compile_project directly (§6.3)")
+    cont_src = inspect.getsource(architect_compiler.compile_project_continuation)
+    assert "prepare_target" in cont_src
+
+
+def test_architect_compile_never_calls_compile_project_directly(monkeypatch):
+    """§6.3 behavioral: with both seams available the routing recorder sees
+    the continuation only."""
+    import architect_compiler as ac
+    import dashboard
+
+    calls = []
+
+    def fake_continuation(cfg, transcript, target_path, chat, run_cmd=None):
+        calls.append("continuation")
+        return {"ok": True, "written": [], "errors": [], "mode": "worktree",
+                "target": target_path, "branch": "agent/compile-x",
+                "backup_dir": None}
+
+    def fake_compile(*args, **kwargs):
+        calls.append("direct")
+        return (True, None, [], [])
+
+    monkeypatch.setattr(ac, "compile_project_continuation", fake_continuation)
+    monkeypatch.setattr(ac, "compile_project", fake_compile)
+    monkeypatch.setattr(ac, "default_run_cmd", lambda cmd, cwd, timeout=180: (0, ""))
+    out = dashboard.architect_compile(
+        {"transcript": "idea", "target_path": "/nonexistent-target"})
+    assert calls == ["continuation"]
+    assert out["ok"] is True
+
+
+_INVARIANT_STAGE1 = (
+    "```markdown\n"
+    "# Demo\n\n## Overview\nA demo.\n\n## Directory Layout\ncore.py\n\n"
+    "## Data & Schema Contracts\nNone.\n\n"
+    "## Module Boundaries & Exact Function Signatures\ndef f() -> int: ...\n\n"
+    "## Error Handling & Invariants\nRaise ValueError.\n\n"
+    "## Testability Rules\ntmp_path only, no sleeps.\n"
+    "```"
+)
+_INVARIANT_STAGE2 = (
+    "```json\n" + json.dumps({
+        "project_name": "iso",
+        "tickets": [{"id": "T1", "title": "t", "depends_on": [],
+                     "scope_files": ["a.py"], "spec_refs": [], "notes": "n",
+                     "verify_cmd": ".venv/bin/python -m pytest tests/test_a.py -q"}],
+    }) + "```"
+)
+_INVARIANT_STAGE3 = (
+    '<file path="tests/test_a.py">\ndef test_a():\n    assert True\n</file>'
+)
+
+
+def _invariant_chat_router(url, model, messages, temperature=1.0, timeout=1800):
+    prompt = ""
+    if isinstance(messages, list):
+        prompt = messages[-1].get("content", "") if messages else ""
+    else:
+        prompt = str(messages)
+    if "COMPLETE deterministic pytest suite" in prompt:
+        return _INVARIANT_STAGE3
+    if "produce the project's tasks.json" in prompt:
+        return _INVARIANT_STAGE2
+    return _INVARIANT_STAGE1
+
+
+def _wire_invariant_compile(tmp_path, monkeypatch):
+    """Fake the LLM/server seams and wrap the REAL default_run_cmd in a
+    recorder so every git call stays genuine and observable."""
+    import architect_compiler as ac
+    import dashboard
+
+    cfg = {"runtime": {"chat_timeout_sec": 30, "cmd_timeout_sec": 60},
+           "verify": {"sanity_collect_cmd":
+                      shlex.quote(sys.executable) + " -m pytest --collect-only -q"}}
+    monkeypatch.setattr(dashboard, "_load_config_file", lambda path=None: cfg)
+    monkeypatch.setattr(dashboard, "ensure_server", lambda cfg_, role, **kw: None)
+    monkeypatch.setattr(dashboard, "resolve_endpoint",
+                        lambda cfg_, role: ("http://127.0.0.1:9/v1/chat/completions", "m"))
+    monkeypatch.setattr(dashboard, "chat_completion", _invariant_chat_router)
+    real = ac.default_run_cmd
+    calls = []
+
+    def spy(cmd, cwd, timeout=180):
+        calls.append(cmd)
+        return real(cmd, cwd, timeout=timeout)
+
+    monkeypatch.setattr(ac, "default_run_cmd", spy)
+    return calls
+
+
+def _git_identity_env(monkeypatch):
+    """Hermetic git identity for the invariant tests (no global config needed)."""
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Invariant")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "invariant@localhost")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Invariant")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "invariant@localhost")
+
+
+def _run_git(args, cwd):
+    proc = subprocess.run(["git"] + args, cwd=str(cwd), capture_output=True,
+                          text=True, timeout=60)
+    assert proc.returncode == 0, "git %s failed: %s" % (" ".join(args), proc.stderr)
+    return proc.stdout
+def test_compile_existing_git_repo_isolates_worktree(tmp_path, monkeypatch):
+    """§6.3: compiling against an existing Git repo isolates in an
+    agent/compile-* worktree; the original checkout is never modified."""
+    _git_identity_env(monkeypatch)
+    calls = _wire_invariant_compile(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("original readme\n", encoding="utf-8")
+    _run_git(["init", "-q", "-b", "main"], repo)
+    _run_git(["add", "-A"], repo)
+    _run_git(["commit", "-q", "-m", "initial"], repo)
+    initial_sha = _run_git(["rev-parse", "HEAD"], repo).strip()
+
+    import dashboard
+    out = dashboard.architect_compile({"transcript": "idea",
+                                       "target_path": str(repo)})
+    assert out["ok"] is True, out
+    assert out["mode"] == "worktree"
+    branch = out["branch"]
+    assert branch and branch.startswith("agent/compile-")
+    # a real worktree on the agent branch was created under the target
+    wt_adds = [c for c in calls
+               if isinstance(c, list) and c[:3] == ["git", "worktree", "add"]]
+    assert wt_adds, "no git worktree add was issued"
+    assert any(branch in c for c in wt_adds)
+    assert all(any(str(repo) + "/.worktrees/" in str(part) for part in c[3:])
+               for c in wt_adds)
+    # the workflow branch exists in the source repo
+    assert branch in _run_git(["branch", "--list", branch], repo)
+    # the original checkout is untouched: README byte-identical, never
+    # modified in history, and only ADDED files ever appear after it
+    assert (repo / "README.md").read_text(encoding="utf-8") == "original readme\n"
+    assert _run_git(["rev-list", "--count", "HEAD", "--", "README.md"],
+                    repo).strip() == "1"
+    diff = _run_git(["diff", "--name-status", initial_sha + "..HEAD"], repo)
+    statuses = [ln.split("\t")[0][0] for ln in diff.splitlines() if ln.strip()]
+    assert statuses and all(s == "A" for s in statuses), diff
+    assert out["merged"] is True
+
+
+def test_compile_plain_dir_isolates_worktree(tmp_path, monkeypatch):
+    """§6.3: a plain (non-repo) directory is git-initialized first, then
+    worktree-isolated; its original files are never modified."""
+    _git_identity_env(monkeypatch)
+    calls = _wire_invariant_compile(tmp_path, monkeypatch)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "README.md").write_text("plain original\n", encoding="utf-8")
+    (plain / "notes.txt").write_text("keep me\n", encoding="utf-8")
+
+    import dashboard
+    out = dashboard.architect_compile({"transcript": "idea",
+                                       "target_path": str(plain)})
+    assert out["ok"] is True, out
+    assert out["mode"] == "worktree"
+    branch = out["branch"]
+    assert branch and branch.startswith("agent/compile-")
+    # non-repo targets are git-initialized before isolation
+    inits = [c for c in calls if isinstance(c, list) and c[:2] == ["git", "init"]]
+    assert inits, "plain directory was not git-initialized before isolation"
+    wt_adds = [c for c in calls
+               if isinstance(c, list) and c[:3] == ["git", "worktree", "add"]]
+    assert wt_adds and any(branch in c for c in wt_adds)
+    # original files untouched
+    assert (plain / "README.md").read_text(encoding="utf-8") == "plain original\n"
+    assert (plain / "notes.txt").read_text(encoding="utf-8") == "keep me\n"
+    init_sha = None
+    for ln in _run_git(["log", "--format=%H %s", "--reverse"], plain).splitlines():
+        if ln.endswith(" initial"):
+            init_sha = ln.split(" ", 1)[0]
+            break
+    assert init_sha, "no bootstrap initial commit found"
+    assert _run_git(["rev-list", "--count", "HEAD", "--", "README.md"],
+                    plain).strip() == "1"
+    diff = _run_git(["diff", "--name-status", init_sha + "..HEAD"], plain)
+    statuses = [ln.split("\t")[0][0] for ln in diff.splitlines() if ln.strip()]
+    assert statuses and all(s == "A" for s in statuses), diff
+    assert out["merged"] is True

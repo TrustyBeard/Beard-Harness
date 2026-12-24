@@ -4,7 +4,10 @@
     "managed_by_harness": true,
     "engine_dir": "~/ai/basalt",
     "binary": "bin/basalt",
-    "serve_args": ["serve", "--config"],
+    "serve_args": [
+      "serve",
+      "--config"
+    ],
     "health_timeout_sec": 180,
     "health_poll_interval_sec": 1.5,
     "stop_timeout_sec": 15,
@@ -18,7 +21,10 @@
   "roles": {
     "implementer": {
       "managed_by_harness": true,
-      "managed": { "port": 8081, "engine_config": "glimmer_32k.json" },
+      "managed": {
+        "port": 8081,
+        "engine_config": "glimmer_32k.json"
+      },
       "url": "http://127.0.0.1:8081/v1/chat/completions",
       "model": "Muse-Glimmer-1.5-30B-STQ-2.50bpw-Attn3.00",
       "temperature": 0.7,
@@ -26,7 +32,10 @@
     },
     "planner_and_triage": {
       "managed_by_harness": true,
-      "managed": { "port": 8080, "engine_config": "qwen4_128k.json" },
+      "managed": {
+        "port": 8080,
+        "engine_config": "qwen4_128k.json"
+      },
       "url": "http://127.0.0.1:8080/v1/chat/completions",
       "model": "Qwen4-35B-A3B",
       "temperature": 0.35,
@@ -34,25 +43,47 @@
     },
     "deep_audit": {
       "managed_by_harness": true,
-      "managed": { "port": 8081, "engine_config": "glimmer_128k.json" },
+      "managed": {
+        "port": 8081,
+        "engine_config": "glimmer_128k.json"
+      },
       "url": "http://127.0.0.1:8081/v1/chat/completions",
       "model": "Muse-Glimmer-1.5-30B-STQ-2.50bpw-Attn3.00",
       "temperature": 0.7,
       "reasoning_effort": "high"
     }
   },
-  "escalation": { "temperatures": [0.7, 0.95, 1.15], "tries_per_temp": 3 },
-  "schedule": { "cutoff": "14:30", "max_ticket_passes": 3 },
-  "expansion": { "enabled": true, "rounds_max": 4 },
+  "escalation": {
+    "temperatures": [
+      0.7,
+      0.95
+    ],
+    "tries_per_temp": 3
+  },
+  "schedule": {
+    "cutoff": "14:30",
+    "max_ticket_passes": 3
+  },
+  "expansion": {
+    "enabled": true,
+    "rounds_max": 4
+  },
   "thermal": {
     "enabled": true,
     "soft_limit_c": 78,
     "hard_limit_c": 86,
     "soft_cooldown_sec": 15,
     "hard_cooldown_sec": 45,
-    "poll_command": ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"]
+    "poll_command": [
+      "nvidia-smi",
+      "--query-gpu=temperature.gpu",
+      "--format=csv,noheader,nounits"
+    ]
   },
-  "runtime": { "cmd_timeout_sec": 180, "chat_timeout_sec": 1800 },
+  "runtime": {
+    "cmd_timeout_sec": 180,
+    "chat_timeout_sec": 1800
+  },
   "clipping": {
     "pytest_head": 1300,
     "pytest_tail": 1800,
@@ -61,20 +92,37 @@
     "doc_head": 9000
   },
   "context": {
-    "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md", "LESSONS.md"],
+    "default_docs": [
+      "ARCHITECTURE.md",
+      "docs/API_SPECS.md",
+      "LESSONS.md"
+    ],
     "extra_context_globs": [],
     "repo_map": {
       "enabled": true,
       "max_chars": 12000,
-      "include_globs": ["*.py"],
-      "exclude_dirs": [".venv", ".git", "__pycache__", "build", "dist"]
+      "include_globs": [
+        "*.py"
+      ],
+      "exclude_dirs": [
+        ".venv",
+        ".git",
+        "__pycache__",
+        "build",
+        "dist"
+      ]
     }
   },
   "verify": {
-    "zero_skip_patterns": ["\\b[1-9]\\d*\\s+skipped\\b"],
+    "zero_skip_patterns": [
+      "\\b[1-9]\\d*\\s+skipped\\b"
+    ],
     "sanity_collect_cmd": ".venv/bin/python -m pytest --collect-only -q",
     "regression_cmd": null
   },
-  "dashboard": { "host": "127.0.0.1", "port": 8090 },
+  "dashboard": {
+    "host": "127.0.0.1",
+    "port": 8090
+  },
   "state_file": ".harness_state.json"
 }
