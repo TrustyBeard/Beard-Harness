@@ -392,3 +392,35 @@ def test_merge_html_markers():
                    "finished builds", "/api/merge", "/api/merge/rollback",
                    "merge the finished build into your project?"):
         assert marker in low, "missing merge marker: %r" % marker
+
+
+# --- T45 (red): repo-hygiene merge gate + /api/hygiene route (ARCH §15.4) ----
+# The planted violation below is built at runtime from safe fragments, so this
+# file never carries a raw machine-fact literal itself.
+
+_T45_LEAK_BODY = "a1B2c3D4e5F6g7H8i9J0"
+
+
+def test_merge_blocks_on_raw_hygiene_violation(tmp_path):
+    import write_guard
+
+    repo = _make_repo(tmp_path)
+    token = "sk-" + _T45_LEAK_BODY
+    (repo / "leak.py").write_text("KEY = \"%s\"\n" % token, encoding="utf-8")
+    with pytest.raises(write_guard.WriteGuardError) as excinfo:
+        _merge(repo, tmp_path, [], test_cmd="true")
+    message = str(excinfo.value)
+    assert "hygiene" in message.lower()
+    assert token not in message, "the raw token must never leak into the error"
+    assert "sk-a1***" in message, "the masked finding must be surfaced"
+
+
+def test_hygiene_route_and_merge_card_wired(base_url):
+    status, body = _request("GET", base_url + "/api/hygiene")
+    assert status == 200
+    assert body["ok"] is True
+    assert body["count"] == 0
+    assert body["findings"] == []
+    html = dashboard.index_html()
+    assert 'id="hygiene-output"' in html
+    assert "function checkRepoHygiene(" in html

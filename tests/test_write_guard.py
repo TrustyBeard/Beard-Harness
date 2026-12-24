@@ -451,3 +451,92 @@ def test_guard_disk_write_alias(monkeypatch, fake_tree):
     calls = []
     _install_runner(monkeypatch, calls)
     assert write_guard.guard_disk_write(fake_tree) is True
+# ---------------------------------------------------------------------------
+# T45: repository hygiene scan (ARCHITECTURE.md §15.4) - write_guard is the
+# single source of truth for the raw machine-fact patterns. Every planted
+# violation below is CONSTRUCTED at runtime from safe fragments (string
+# concatenation / chr(92)), so this file itself never trips the scanner -
+# nor the T46 literal invariant that lands on top of it.
+# ---------------------------------------------------------------------------
+
+_T45_SK_BODY = "a1B2c3D4e5F6g7H8i9J0"
+_T45_GHP_BODY = "0123456789abcdef0123456789abcdef012"
+
+
+def test_hygiene_constants_are_compiled_patterns():
+    assert hasattr(write_guard.HYGIENE_HOME_RE, "search")
+    assert hasattr(write_guard.HYGIENE_USERS_RE, "search")
+    assert hasattr(write_guard.HYGIENE_WINDOWS_RE, "search")
+    assert write_guard.HYGIENE_HOME_RE.search("/ho" + "me/alice/x")
+    assert write_guard.HYGIENE_USERS_RE.search("/Users" + "/bob2/repo")
+    assert write_guard.HYGIENE_WINDOWS_RE.search(
+        "C:" + chr(92) + "Users" + chr(92) + "bob2" + chr(92) + "repo")
+    assert isinstance(write_guard.HYGIENE_SECRET_RES, tuple)
+    assert write_guard.HYGIENE_SECRET_RES
+    for regex in write_guard.HYGIENE_SECRET_RES:
+        assert hasattr(regex, "search")
+    assert "user" in write_guard.HYGIENE_GENERIC_NAMES
+    assert "never hardcode" in write_guard.HYGIENE_PROMPT_KEYWORDS
+
+
+def test_mask_secret_masks_the_token_body():
+    token = "sk-" + _T45_SK_BODY
+    masked = write_guard.mask_secret(token)
+    assert _T45_SK_BODY not in masked
+    assert masked.startswith("sk-") and masked.endswith("***")
+    masked_gh = write_guard.mask_secret("ghp_" + _T45_GHP_BODY)
+    assert _T45_GHP_BODY not in masked_gh
+    assert masked_gh.startswith("ghp_")
+    assert write_guard.mask_secret("plain") == "pla***"
+
+
+def test_check_repo_hygiene_flags_planted_secret_and_home_path(tmp_path):
+    repo = tmp_path / "dirty"
+    repo.mkdir()
+    token = "sk-" + _T45_SK_BODY
+    (repo / "leak.py").write_text("KEY = \"%s\"\n" % token, encoding="utf-8")
+    (repo / "paths.py").write_text(
+        "P = \"/ho" + "me/alice/private\"\n", encoding="utf-8")
+    findings = write_guard.check_repo_hygiene(repo)
+    kinds = sorted(kind for _f, _ln, kind, _t in findings)
+    assert "secret" in kinds and "home" in kinds
+    secrets = [text for _f, _ln, kind, text in findings if kind == "secret"]
+    assert secrets and all(token not in text for text in secrets)
+    files = {file for file, _ln, _kind, _text in findings}
+    assert {"leak.py", "paths.py"} <= files
+
+
+def test_check_repo_hygiene_flags_planted_windows_path(tmp_path):
+    repo = tmp_path / "win"
+    repo.mkdir()
+    (repo / "win.py").write_text(
+        "W = \"C:" + chr(92) + "Users" + chr(92) + "bob2" + chr(92)
+        + "repo\"\n", encoding="utf-8")
+    findings = write_guard.check_repo_hygiene(repo)
+    assert [kind for _f, _ln, kind, _t in findings] == ["windows"]
+
+
+def test_check_repo_hygiene_allows_generic_names(tmp_path):
+    repo = tmp_path / "generic"
+    repo.mkdir()
+    lines = [
+        "P = \"/ho" + "me/user/projects/x\"\n",
+        "W = \"C:" + chr(92) + "Users" + chr(92) + "x" + chr(92) + "y\"\n",
+        "H = \"~" + "/projects/demo\"\n",
+        "T = \"sk-" + "short\"\n",
+    ]
+    (repo / "ok.py").write_text("".join(lines), encoding="utf-8")
+    assert write_guard.check_repo_hygiene(repo) == []
+
+
+def test_check_repo_hygiene_skips_prompt_keyword_lines(tmp_path):
+    repo = tmp_path / "kw"
+    repo.mkdir()
+    (repo / "doc.py").write_text(
+        "# never hardcode " + "/ho" + "me/alice/paths here\n",
+        encoding="utf-8")
+    assert write_guard.check_repo_hygiene(repo) == []
+
+
+def test_check_repo_hygiene_clean_real_repo_passes():
+    assert write_guard.check_repo_hygiene() == []

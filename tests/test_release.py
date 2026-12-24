@@ -70,3 +70,47 @@ def test_sample_report_has_no_user_paths():
     text = _read("examples/sample_morning_report.md")
     assert "/home/" not in text
     assert "~/" not in text
+
+
+# --- T45 (red): repo-hygiene scan rule coverage ------------------------------
+
+
+def test_runtime_artifact_constants_are_gitignored():
+    """T45: every top-level *_FILE/*_DIR/*_ROOT runtime constant names a
+    path that .gitignore keeps out of commits (pure AST + text scan - the
+    no-subprocess rule of this file holds)."""
+    import ast
+    import re
+
+    modules = ("config.py", "boa.py", "repo_map.py", "server_ctl.py",
+               "harness.py", "queue_runner.py", "dashboard.py",
+               "architect_compiler.py", "write_guard.py", "visual_qa.py")
+    name_re = re.compile(r"^[A-Z][A-Z0-9_]*_(FILE|DIR|ROOT)$")
+    found = {}
+    for name in modules:
+        tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+                continue
+            target = node.targets[0]
+            if not (isinstance(target, ast.Name)
+                    and name_re.match(target.id)):
+                continue
+            if (isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)):
+                found[target.id] = node.value.value
+    assert len(found) >= 10, "the runtime-constants scan must not be vacuous"
+    ignored = {line.rstrip("/") for line in _gitignore_lines() if line}
+    for const, value in sorted(found.items()):
+        assert value.rstrip("/") in ignored, (
+            "%s = %r is not gitignored" % (const, value))
+
+
+def test_docs_cover_repo_hygiene():
+    """T45: all three rule layers document the repo-hygiene scan."""
+    base = _read("BASE_ARCHITECTURE.md")
+    harness = _read("HARNESS_ARCHITECTURE.md")
+    arch = _read("ARCHITECTURE.md")
+    assert "## 5." in base and "hygiene" in base.lower()
+    assert "## 8." in harness and "hygiene" in harness.lower()
+    assert "### 15.4" in arch and "check_repo_hygiene" in arch
