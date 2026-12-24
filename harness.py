@@ -887,7 +887,12 @@ def run_morning_triage(cfg, wt_dir, manifest_data, branch):
 
 def main(repo_root=None, config_path=None):
     repo_root = Path(repo_root) if repo_root else Path.cwd()
-    cfg_path = Path(config_path) if config_path else repo_root / "harness_config.json"
+    if config_path:
+        cfg_path = Path(config_path)
+    elif (repo_root / "harness_config.json").exists():
+        cfg_path = repo_root / "harness_config.json"
+    else:
+        cfg_path = Path(__file__).resolve().parent / "harness_config.json"
     cfg = config.load_config(str(cfg_path))
     tasks_path = repo_root / "tasks.json"
     if not tasks_path.exists():
