@@ -750,3 +750,53 @@ are strict per-project memory:
   enforce all three: the backup/merge file lists exclude `LESSONS.md`, the
   root file is untracked (and gitignored when present), and context loading
   never crosses project boundaries.
+## 14. v3.4 Architect Studio UX Blockers (tickets T33-T34)
+
+### 14.1 Target auto-creation and tilde expansion (T33)
+
+Users must never need a terminal to start a compile:
+
+- `prepare_target` expands `~` (`os.path.expanduser`) and creates missing
+  target directories automatically (`Path.mkdir(parents=True, exist_ok=True)`)
+  before the `git init -b main` + initial commit and the
+  `agent/compile-<stamp>` worktree bootstrap.
+- Rejections (clean `{'ok': False, 'error': ...}`, never a traceback):
+  empty/whitespace paths ("target_dir is required"), the filesystem root
+  (`/`), and existing regular files. Existing directories keep the v3.3
+  behaviour (init-or-worktree).
+- The Studio seams (`architect_compile`, `architect_detect_self`,
+  `architect_custom_architecture`) apply `os.path.expanduser` to the
+  incoming `target_path` before probing or compiling, matching the repo's
+  existing path convention; a whitespace-only path still fails as a 400.
+
+### 14.2 Multi-turn discovery prompt (T34)
+
+`ARCHITECT_SYSTEM_PROMPT` must run a genuine discovery dialogue instead of
+jumping to a finished specification on turn 1:
+
+- Every discovery turn asks 2-3 concise, plain-English clarifying questions
+  about what the software should do, who uses it, its inputs and outputs,
+  and the preferred tech stack and constraints, building incrementally
+  across as many turns as needed.
+- The verbatim handoff (`CONSENSUS_OPENING` -> structured specification ->
+  `CONSENSUS_CLOSING`, section 13.1) unlocks only when the core
+  requirements are clear or the user signals they are ready to lock the
+  plan. All v3.3 token contracts (frozen role phrase, framing constants,
+  plain/non-technical/breakdown/as-is vocabulary) stay intact.
+
+### 14.3 Studio chat UI contract (T34)
+
+- `#chat-messages` holds only message bubbles. Every control - the
+  consensus notice, the "Thinking..." indicator, the Helper select, and
+  the input row - lives outside it, because `renderChat()` replaces the
+  container's innerHTML on every turn. (The v3.3 edit accidentally nested
+  the controls inside the container, which destroyed the input after the
+  first reply; this section and the appended integrity guard prevent any
+  recurrence.)
+- The chat input is a `<textarea>`: Enter sends, Shift+Enter inserts a
+  newline. The input is never disabled; it is refocused after every turn.
+- `#chat-thinking` ("Thinking...") is visible while `POST
+  /api/architect/chat` is in flight and hidden in `finally`.
+- The full multi-turn `chatHistory` (`{role, content}` turns) posts to
+  `/api/architect/chat` and is mapped to `role: content` transcript lines
+  for `POST /api/architect/compile`; only `clearChat()` resets it.

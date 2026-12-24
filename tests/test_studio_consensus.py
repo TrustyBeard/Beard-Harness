@@ -149,3 +149,27 @@ def test_new_consensus_ui_keeps_jargon_out():
     low = dashboard.index_html().lower()
     for banned in ("workspace path", "compile project", "target workspace"):
         assert banned not in low
+
+
+# --- T34: multi-turn discovery contract (ARCHITECTURE.md section 14.2) -------
+
+def test_system_prompt_requires_multiturn_discovery():
+    prompt = ac.ARCHITECT_SYSTEM_PROMPT
+    low = prompt.lower()
+    assert "clarifying questions" in low
+    assert "2-3" in prompt
+    assert "each turn" in low
+    assert "who uses it" in low
+    assert "inputs and outputs" in low
+    assert "constraints" in low
+    assert "never jump to a finished specification" in low
+
+
+def test_system_prompt_gates_handoff_on_ready_signal():
+    prompt = ac.ARCHITECT_SYSTEM_PROMPT
+    low = prompt.lower()
+    # Discovery instructions must precede the handoff framing.
+    assert prompt.index("clarifying") < prompt.index(ac.CONSENSUS_OPENING)
+    # The handoff unlocks only on clear requirements or a ready signal.
+    assert "ready" in low
+    assert prompt.index(ac.CONSENSUS_OPENING) < prompt.index(ac.CONSENSUS_CLOSING)

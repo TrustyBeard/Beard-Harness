@@ -169,3 +169,75 @@ def test_no_unescaped_newlines_in_js_strings():
     violations = _js_string_newline_violations(script)
     assert not violations, (
         "unescaped newline inside JS string literal at (quote, line): %s" % violations)
+
+
+# --- T34: multi-turn chat UI contract (ARCHITECTURE.md section 14.3) ---------
+# Append-only guards; the existing checks above stay untouched.
+
+def _js_fn(script, name):
+    """Body of a top-level (optionally async) function closing at column 0."""
+    m = re.search(r"(?:async\s+)?function\s+" + re.escape(name)
+                  + r"\(\)\s*\{(.*?)\n\}", script, re.DOTALL)
+    assert m, "function %s not found in the script block" % name
+    return m.group(1)
+
+
+def test_chat_controls_live_outside_wiped_container():
+    html = dashboard.index_html()
+    start = html.rindex("<div", 0, html.index('id="chat-messages"'))
+    depth = 0
+    close_pos = None
+    for m in re.finditer(r"<div\b|</div>", html[start:]):
+        depth += -1 if m.group(0) == "</div>" else 1
+        if depth == 0:
+            close_pos = start + m.end()
+            break
+    assert close_pos is not None, "#chat-messages never closes"
+    for control in ("consensus-notice", "chat-thinking", "chat-role", "chat-input"):
+        assert 'id="%s"' % control in html, "missing control #%s" % control
+        pos = html.index('id="%s"' % control)
+        assert pos > close_pos, (
+            "#%s lives inside #chat-messages; renderChat() wipes the "
+            "container on every reply (section 14.3 guard)" % control)
+
+
+def test_chat_input_is_textarea_with_shift_enter_guard():
+    html = dashboard.index_html()
+    assert 'id="chat-input" type="text"' not in html
+    m = re.search(r"<textarea[^>]*id=\"chat-input\"[^>]*>", html)
+    assert m, "chat input must be a <textarea> so Shift+Enter can insert newlines"
+    tag = m.group(0)
+    assert "event.shiftKey" in tag
+    assert "event.preventDefault()" in tag
+    assert "sendChat()" in tag
+
+
+def test_thinking_indicator_present_and_wired():
+    html = dashboard.index_html()
+    assert 'id="chat-thinking"' in html
+    assert "Thinking..." in html
+    script, _html = _script_block()
+    body = _js_fn(script, "sendChat")
+    assert 'getElementById("chat-thinking")' in body
+    assert "display" in body
+
+
+def test_send_chat_appends_multiturn_history_without_reset():
+    script, _html = _script_block()
+    # Declaration + clearChat are the only resets; sendChat never resets.
+    assert script.count("chatHistory = []") == 2
+    body = _js_fn(script, "sendChat")
+    assert "chatHistory = []" not in body
+    assert body.count("chatHistory.push") >= 2
+    assert "input.disabled" not in body
+    assert "input.focus()" in body
+
+
+def test_compile_sends_full_multiturn_transcript():
+    script, _html = _script_block()
+    body = _js_fn(script, "compileProject")
+    assert "chatHistory.map" in body
+    assert 'm.role + ": " + m.content' in body
+    assert '.join("\\n")' in body
+    send = _js_fn(script, "sendChat")
+    assert "{messages: chatHistory}" in send

@@ -1,6 +1,6 @@
 {
   "project": "beard-harness",
-  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md. v3.1 upgrade (tickets T21-T25, ARCHITECTURE.md section 11): failure-preserving pytest clipping (boa.clip_pytest_output), per-ticket \"role\" routing with safer [0.7, 0.95] escalation defaults and a null-cutoff runtime overlay, forced sub-ticket splitting on broad failures (failed_count >= 8 or > 10 total tests), the completed Studio/Monitor UI with GET /api/roles + POST /api/schedule + POST /api/queue/reorder, and an automated HTML/JS integrity gate; every v3.1 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.2 UX upgrade (tickets T26-T29, ARCHITECTURE.md section 12): plain-language dashboard labels with a purpose line, Monitor information-architecture reorder with a collapsed Advanced disclosure, confirmation guards for destructive actions, and a merge loop (POST /api/merge + POST /api/merge/rollback with automatic backup and rollback); every v3.2 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.3 upgrade (tickets T30-T32, ARCHITECTURE.md section 13): Architect Studio consensus prompt handoff (verbatim framing lines CONSENSUS_OPENING/CONSENSUS_CLOSING inside ARCHITECT_SYSTEM_PROMPT), three-tier architecture rule layering (BASE_ARCHITECTURE.md / HARNESS_ARCHITECTURE.md / CUSTOM_ARCHITECTURE.md loaded during Stage 1-3 compilation) with beard-harness self-upgrade auto-detection (detect_harness_self_target), POST /api/architect/detect-self + POST /api/architect/custom-architecture endpoints, and strict per-project LESSONS.md isolation guards; every v3.3 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips.",
+  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md. v3.1 upgrade (tickets T21-T25, ARCHITECTURE.md section 11): failure-preserving pytest clipping (boa.clip_pytest_output), per-ticket \"role\" routing with safer [0.7, 0.95] escalation defaults and a null-cutoff runtime overlay, forced sub-ticket splitting on broad failures (failed_count >= 8 or > 10 total tests), the completed Studio/Monitor UI with GET /api/roles + POST /api/schedule + POST /api/queue/reorder, and an automated HTML/JS integrity gate; every v3.1 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.2 UX upgrade (tickets T26-T29, ARCHITECTURE.md section 12): plain-language dashboard labels with a purpose line, Monitor information-architecture reorder with a collapsed Advanced disclosure, confirmation guards for destructive actions, and a merge loop (POST /api/merge + POST /api/merge/rollback with automatic backup and rollback); every v3.2 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.3 upgrade (tickets T30-T32, ARCHITECTURE.md section 13): Architect Studio consensus prompt handoff (verbatim framing lines CONSENSUS_OPENING/CONSENSUS_CLOSING inside ARCHITECT_SYSTEM_PROMPT), three-tier architecture rule layering (BASE_ARCHITECTURE.md / HARNESS_ARCHITECTURE.md / CUSTOM_ARCHITECTURE.md loaded during Stage 1-3 compilation) with beard-harness self-upgrade auto-detection (detect_harness_self_target), POST /api/architect/detect-self + POST /api/architect/custom-architecture endpoints, and strict per-project LESSONS.md isolation guards; every v3.3 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.4 Studio UX upgrade (tickets T33-T34, ARCHITECTURE.md section 14): prepare_target auto-creates missing target directories with ~ expansion (rejecting empty/whitespace, filesystem-root, and regular-file paths) plus tilde expansion in the compile/detect-self/custom-architecture seams; a genuine multi-turn discovery prompt (2-3 plain-English clarifying questions per turn before the verbatim consensus handoff); and a repaired Studio chat UI (controls outside the wiped #chat-messages container, textarea with Enter-send/Shift+Enter newline, Thinking... indicator); every v3.4 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips.",
   "tickets": [
     {
       "id": "T1",
@@ -619,6 +619,44 @@
       "notes": "v3.3 LESSONS isolation (ARCHITECTURE.md section 13.6). Append-only guards in tests/test_invariants.py: (a) _BACKUP_FILES and _MERGE_BACKUP_FILES exclude LESSONS.md; (b) beard-harness root LESSONS.md is never git-tracked (and gitignored when present - T32 amends .gitignore, the documented exception to the bootstrap rule); (c) load_existing_context is strictly target-relative (a canary LESSONS.md in one project dir never appears in another project's context). HARNESS_ARCHITECTURE.md carries the per-project memory isolation section; BASE_ARCHITECTURE.md requires each project to own its own LESSONS.md (never copied). Gate: tests/test_invariants.py.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_invariants.py -q",
       "result": "Implemented: append-only LESSONS.md isolation guards in tests/test_invariants.py (_BACKUP_FILES/_MERGE_BACKUP_FILES exclude LESSONS.md; root LESSONS.md never git-tracked and gitignored when present; load_existing_context strictly target-relative); HARNESS_ARCHITECTURE.md per-project memory isolation section; BASE_ARCHITECTURE.md own-your-lessons rule; .gitignore LESSONS.md entry (the documented T32 amendment). tests/test_invariants.py green. Full suite: 410 passed, zero skips."
+    },
+    {
+      "id": "T33",
+      "title": "prepare_target auto-creation + tilde expansion in Studio seams",
+      "status": "pending",
+      "depends_on": [
+        "T32"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "dashboard.py",
+        "tests/test_prepare_target.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.1"
+      ],
+      "notes": "v3.4 target auto-creation + tilde expansion (ARCHITECTURE.md section 14.1). architect_compiler.prepare_target: os.path.expanduser(str(target_dir).strip()) first; reject empty/whitespace ('target_dir is required'), filesystem root '/' ('refusing to compile into the filesystem root'), existing regular files ('target path is an existing file, not a directory'); Path(target).mkdir(parents=True, exist_ok=True) before the git rev-parse probe / init / worktree bootstrap; existing directories keep v3.3 behaviour. dashboard seams architect_compile / architect_detect_self / architect_custom_architecture apply os.path.expanduser(target.strip()) before probe/compile (repo path convention); whitespace-only still 400. Red gate: tests/test_prepare_target.py (appended to the legacy fake-run suite; the root case uses a call-recording fake so no git probe ever runs at /).",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_prepare_target.py -q"
+    },
+    {
+      "id": "T34",
+      "title": "True multi-turn brainstorming + Studio chat UI repair",
+      "status": "pending",
+      "depends_on": [
+        "T33"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "dashboard.py",
+        "tests/test_studio_consensus.py",
+        "tests/test_dashboard_ui_integrity.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.2",
+        "ARCHITECTURE.md §14.3"
+      ],
+      "notes": "v3.4 multi-turn brainstorming + Studio chat UI repair (ARCHITECTURE.md sections 14.2-14.3). ARCHITECT_SYSTEM_PROMPT: genuine discovery dialogue - 2-3 concise plain-English clarifying questions each turn (what/who/inputs-outputs/stack-constraints), never jump to a finished specification on turn 1; verbatim CONSENSUS handoff only when requirements are clear or the user signals ready; all v3.3 token contracts preserved. dashboard: restore #chat-messages closing div (the v3.3 edit nested the controls inside the wiped container), move #consensus-notice outside, add #chat-thinking ('Thinking...') toggled in sendChat, chat input becomes <textarea> with Enter-send/Shift+Enter-newline onkeydown, roleSel null guard; input never disabled, refocused each turn; full chatHistory transcript into /api/architect/compile. Red gate: tests/test_studio_consensus.py + tests/test_dashboard_ui_integrity.py (append-only).",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py tests/test_dashboard_ui_integrity.py -q"
     }
   ]
 }
