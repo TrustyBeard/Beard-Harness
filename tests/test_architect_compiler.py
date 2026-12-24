@@ -452,3 +452,54 @@ def test_compile_project_uses_cfg_sanity_cmd(tmp_path):
     assert cmd.startswith("custom-collect -q")
     assert str(tmp_path / "w") == cwd
     assert timeout == 42
+
+
+# --- T46 (red): synthetic-fixture enforcement in validate_test_source -------
+# All violation strings below are CONSTRUCTED from safe fragments so this
+# file itself never trips the repo hygiene scanners (T45 §15.4 / T46 §15.4).
+
+_T46_SK_BODY = "a1B2c3D4e5F6g7H8i9J0"
+_T46_GHP_BODY = "0123456789abcdef0123456789abcdef012"
+
+
+def test_validate_test_source_rejects_secret_literals():
+    src = 'T = "sk-' + _T46_SK_BODY + '"\n\n\ndef test_a():\n    assert T\n'
+    errs = ac.validate_test_source(src)
+    assert any("secret" in e for e in errs), errs
+    assert any("concatenation" in e for e in errs), errs
+    assert not any(_T46_SK_BODY in e for e in errs), "secrets are masked"
+    src = 'G = "ghp_' + _T46_GHP_BODY + '"\n\n\ndef test_a():\n    assert G\n'
+    errs = ac.validate_test_source(src)
+    assert any("secret" in e for e in errs), errs
+    assert not any(_T46_GHP_BODY in e for e in errs), "secrets are masked"
+
+
+def test_validate_test_source_rejects_non_generic_paths_with_guidance():
+    src = 'P = "/ho' + 'me/alice/private"\n\n\ndef test_a():\n    assert P\n'
+    errs = ac.validate_test_source(src)
+    assert any("root path" in e for e in errs), errs
+    assert any("concatenation" in e for e in errs), errs
+
+
+def test_validate_test_source_accepts_synthetic_fixtures():
+    # Regression pin: synthetic construction must never be over-rejected.
+    src = ('P = "/ho" + "me/alice/x"\n'
+           'T = "sk-" + "a" * 20\n'
+           'W = "C:" + chr(92) + "Users" + chr(92) + "x"\n'
+           '\n\n'
+           'def test_a():\n'
+           '    assert P and T and W\n')
+    assert ac.validate_test_source(src) == []
+
+
+def test_find_hygiene_literals_flags_raw_and_passes_synthetic():
+    raw = 'P = "/ho' + 'me/alice/x"\nT = "sk-' + _T46_SK_BODY + '"\n'
+    findings = ac.find_hygiene_literals(raw)
+    kinds = sorted(kind for _ln, kind, _txt in findings)
+    assert kinds == ["home", "secret"], findings
+    secret_txt = [txt for _ln, kind, txt in findings if kind == "secret"]
+    assert secret_txt and _T46_SK_BODY not in secret_txt[0]
+    syn = 'P = "/ho" + "me/alice/x"\nT = "sk-" + "a" * 20\n'
+    assert ac.find_hygiene_literals(syn) == []
+    kw = 'MSG = "never hardcode root/' + 'home/alice paths"\n'
+    assert ac.find_hygiene_literals(kw) == []

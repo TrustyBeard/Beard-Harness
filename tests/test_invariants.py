@@ -645,3 +645,30 @@ def test_load_existing_context_is_strictly_target_relative(tmp_path):
     own_ctx = ac.load_existing_context(str(harness_like))
     assert own_ctx is not None
     assert "HARNESS-ROOT-CANARY" in own_ctx.get("lessons_md", "")
+# ---------------------------------------------------------------------------
+# §15.4 literal-hygiene invariant (T46): no tests/test_*.py string literal
+# may carry a raw machine fact (secret token, non-generic home-directory
+# path), so generated tests and human commits can never self-trigger
+# write_guard.check_repo_hygiene(). The scanner is architect_compiler's
+# find_hygiene_literals (built on the write_guard HYGIENE_* patterns);
+# synthetic fixtures (string concatenation / multiplication) pass by
+# construction. Appended per §7 (the invariant suite grows; existing
+# tests are never rewritten or deleted).
+# ---------------------------------------------------------------------------
+
+def test_test_files_do_not_contain_raw_hygiene_fixtures():
+    """T46: AST literal scan over every tests/test_*.py file."""
+    import architect_compiler as ac
+
+    files = sorted((ROOT / "tests").glob("test_*.py"))
+    assert len(files) >= 30, "the literal scan must not be vacuous"
+    bad = []
+    for path in files:
+        src = path.read_text(encoding="utf-8")
+        for lineno, kind, text in ac.find_hygiene_literals(src):
+            bad.append("%s:%d %s %s" % (path.name, lineno, kind, text))
+    assert not bad, "raw hygiene fixtures found: %s" % bad
+    # self-test: the scanner catches raw forms and passes synthetic ones
+    raw_src = 'P = "/ho' + 'me/alice/x"\n'
+    assert ac.find_hygiene_literals(raw_src), "scanner must flag raw forms"
+    assert ac.find_hygiene_literals('P = "/ho" + "me/alice/x"\n') == []
