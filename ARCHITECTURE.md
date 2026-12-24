@@ -151,6 +151,7 @@ Schema notes:
 - `clipping.*` sizes feed `boa.clip` (§3.4); defaults reproduce the seed's `out[:1300] + ... + out[-1800:]` behavior.
 - `schedule.cutoff` is 24-hour `"HH:MM"`; the loop halts at/after it.
 - Every path-like value is expanded with `os.path.expanduser` at load time; runtime source must contain no user paths (§6.2).
+- Configuration resolution order: explicit `--config` / `config_path` argument -> `<target_repo>/harness_config.json` -> `<beard-harness_root>/harness_config.json` fallback so target workspaces do not require a local config copy.
 - `config.validate_manifest(manifest, allow_subticket_suffix=False)` enforces the §6/§7 ticket rules; with `allow_subticket_suffix=True` ticket ids may carry one lowercase suffix (`^T\d+[a-z]?$`) for runtime re-scoped sub-tickets (§3.3) - the repo's committed manifest never uses suffixes (T12 scans `^T\d+$`).
 - Runtime changes during a run go through the `.harness_runtime.json` overlay (§10.1), never by editing `harness_config.json`; the overlay is partial and read-modify-write, with `current` reserved for the harness.
 
