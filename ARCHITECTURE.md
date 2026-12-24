@@ -22,8 +22,8 @@ Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracte
 | `server_ctl.py` | Config-driven model-server lifecycle: health polling, clean unload/reload on role switch, session recycling; no-op when `managed_by_harness: false` | `config`; stdlib `subprocess`, `urllib.request`, `signal`, `time` | Hardcoded binaries/ports/paths; running prompts; two resident servers at once |
 | `harness.py` | Core isolated-worktree execution engine: BoA attempt loop (§3.2), escalation & synthesis, 4-stage VRAM-batched expansion (§4), requeue/hints & morning triage (§3.3) | `config`, `boa`, `repo_map`, `server_ctl`; stdlib | Hardcoded user paths/models; bypassing zero-skip (§6.4) or regression (§3.5.3) gates; committing outside `scope_files` |
 | `queue_runner.py` | Priority-ordered multi-project driver over `projects_queue.json` | `harness`, `config`; stdlib `subprocess`, `json` | Project-specific logic; parallel model servers; editing project repos beyond the harness's own worktree flow |
-| `dashboard.py` | Zero-dependency local web UI on `http.server` (§5) + the Architect Studio tab (§8.1) | `config`, `architect_compiler`, `server_ctl`, the harness chat client; stdlib `http.server`, `json`, `subprocess` (nvidia-smi), `pathlib` | Binding anything other than `dashboard.host`; mutating repo/state beyond the explicit §8.1 compile target + `projects_queue.json`; importing harness internals beyond the chat client |
-| `architect_compiler.py` | Offline 3-stage project compiler (§8.2): deterministic prompt templates + extraction validators turning a brainstorm transcript into verified `ARCHITECTURE.md` / `tasks.json` / `tests/test_*.py` | `config`; stdlib `ast`, `json`, `os`, `re`, `subprocess`, `pathlib` | Its own network/LLM calls (chat + collect are injected seams); writing outside the compile target; skipping any stage validation |
+| `dashboard.py` | Zero-dependency local web UI on `http.server` (§5) + the Architect Studio tab (§8.1) + Monitor v3 (§10.4) | `config`, `architect_compiler`, `server_ctl`, the harness chat client; stdlib `http.server`, `json`, `subprocess` (nvidia-smi), `pathlib` | Binding anything other than `dashboard.host`; mutating repo/state beyond the explicit §8.1 compile target + `projects_queue.json` + the §10.1 runtime overlay; importing harness internals beyond the chat client |
+| `architect_compiler.py` | Offline 3-stage project compiler (§8.2): deterministic prompt templates + extraction validators turning a brainstorm transcript into verified `ARCHITECTURE.md` / `tasks.json` / `tests/test_*.py`, plus safe-branching `prepare_target` (§10.2) | `config`; stdlib `ast`, `json`, `os`, `re`, `subprocess`, `pathlib` | Its own network/LLM calls (chat + collect are injected seams); writing outside the compile target; skipping any stage validation |
 
 Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_map`} → `config`; `dashboard` → {`config`, `server_ctl`, harness chat client, `architect_compiler`}; `architect_compiler` → `config`. Tests may import any module.
 
@@ -152,6 +152,7 @@ Schema notes:
 - `schedule.cutoff` is 24-hour `"HH:MM"`; the loop halts at/after it.
 - Every path-like value is expanded with `os.path.expanduser` at load time; runtime source must contain no user paths (§6.2).
 - `config.validate_manifest(manifest, allow_subticket_suffix=False)` enforces the §6/§7 ticket rules; with `allow_subticket_suffix=True` ticket ids may carry one lowercase suffix (`^T\d+[a-z]?$`) for runtime re-scoped sub-tickets (§3.3) - the repo's committed manifest never uses suffixes (T12 scans `^T\d+$`).
+- Runtime changes during a run go through the `.harness_runtime.json` overlay (§10.1), never by editing `harness_config.json`; the overlay is partial and read-modify-write, with `current` reserved for the harness.
 
 ## 3. Execution Model
 
@@ -242,11 +243,14 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 | `/api/architect/chat` | POST | Studio brainstorming turn (§8.1): forwards `messages` + the embedded Systems Architect system prompt to the `planner_and_triage` endpoint; 200 `{"reply": str}`, 400 bad body, 502 model failure |
 | `/api/architect/compile` | POST | Runs the 3-stage offline compiler (§8.2) over the transcript into the target workspace; 200 `{"ok", "errors", "written"}` |
 | `/api/architect/queue` | POST | Appends the compiled workspace to `projects_queue.json` (§8.1); 200 `{"queued", "projects", "duplicate"}` |
+| `/api/runtime` | GET / POST | Read/write the `.harness_runtime.json` overlay (§10.1, §10.5): POST validates and atomically merges dashboard-owned keys; 400 bad shape |
+| `/api/logs` | GET | Bounded tail of a named log file (§10.4): `?name=<file>&lines=<n>`; 400 unsafe name, 404 absent |
 | anything else | any | 404 JSON; unsupported methods on API routes (e.g. GET on `/api/architect/*`, POST on `/api/state`) ⇒ 405 JSON |
 
 - GPU telemetry: `nvidia-smi` temp/VRAM via `subprocess`, rendered as "unavailable" when the command is missing or fails (timeout-bounded, injectable).
 - Markdown rendering: minimal stdlib renderer (headings, bullets, code fences, bold, inline code) — no third-party markdown library, no external JS frameworks or CDNs.
-- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json`.
+- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json` — plus the §10.1 runtime overlay.
+- Monitor v3 (§10.4): non-finalized tickets by default with a "Show Completed (N)" toggle, weighted progress bar, drag-and-drop reorder with ↑/↓ fallback, live status banner, and a render guard pausing DOM writes while dragging or typing.
 - Test seams (§8.1): `create_server(host, port, cfg=None)` returns the `ThreadingHTTPServer` (port 0 allowed) so tests serve on 127.0.0.1 without binding the default port; the Studio handler defaults `architect_chat_send` / `architect_compile` / `architect_enqueue` / `spawn_queue_runner` are module-level and monkeypatchable.
 
 ## 6. Strict Invariants
@@ -258,6 +262,7 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 5. **Test hygiene.** Tests never call `time.sleep(` (use `threading.Barrier`/`Event` for concurrency), never touch the network (loopback `127.0.0.1` servers/clients for the dashboard are allowed) or a real GPU, and use `tmp_path`/monkeypatch injection seams; every test file must import its target module cleanly so pytest is red until the ticket lands.
 6. **Atomic, resumable state.** `tasks.json`, the state file, and `MORNING_REPORT.md` are written via `atomic_write` (tmp + `os.replace`); recorded phase/worktree/branch let a crashed run be resumed or cleaned.
 7. **Single-residency VRAM batching & thermal safety.** At most one model server is resident at a time; every expansion round's planner stages complete within one residency before the implementer server starts; `thermal_guard` (config soft/hard limits + cooldowns) runs before every LLM call.
+8. **Runtime overlay discipline (§10.1).** Live control changes go only through the partial `.harness_runtime.json` overlay (dashboard-owned keys vs. harness-owned `current`); `harness_config.json` is never written during a run.
 
 ## 7. Testing Strategy
 
@@ -307,4 +312,61 @@ Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tes
 - `.gitignore` — the §0 bootstrap entries plus `harness_config.json` (the real config is never committed), `.harness_state.json`, `.harness_attempts/`, `MORNING_REPORT.md`. T15 is the only ticket allowed to extend the bootstrap file.
 - `harness_config.example.json` — the full default config mirroring §2; it must load cleanly through `config.load_config`.
 - `CONTRIBUTING.md` — venv bootstrap, config setup, the Two-Step TDD convention, the §6 invariants summary, worktree flow, Studio pointer.
+## 10. v3 Studio & Monitor (tickets T16–T20)
+
+The v3 upgrades add live runtime control and a safer compile path without
+changing the v1/v2 contracts: `harness_config.json` stays read-only during a
+run, and the eight runtime modules stay stdlib-only (§6.1).
+
+### 10.1 Runtime control overlay (T16)
+
+`.harness_runtime.json` is a partial, read-modify-write overlay, read at
+every checkpoint (never cached at startup). The dashboard writes
+`schedule`, `escalation`, `expansion`, `polish_only`, and `stop_requested`;
+the harness writes `current` only. `config.load_runtime_overlay` /
+`config.write_runtime_overlay` / `config.apply_runtime_overlay` /
+`config.validate_runtime_overlay` own the schema; writes are atomic
+(tmp + `os.replace`) and preserve keys the writer does not own.
+`harness.apply_runtime_overlay(cfg, root)` re-reads the overlay on demand
+and merges it over the loaded config; `harness.runtime_stop_requested`
+and `harness.read_runtime_overlay` are the checkpoint seams. A
+`stop_requested` overlay halts the main loop / `execute_ticket` between
+attempts; a `schedule.cutoff` change takes effect on the next checkpoint.
+
+### 10.2 Roles & safe branching (T17)
+
+`architect_compiler.prepare_target(target_dir, run_cmd=None)` is the
+safe-branching seam for compiles: non-repo targets compile in place
+(`{"ok": True, "mode": "in_place", ...}`); git repos get an isolated
+`git worktree` on an `agent/compile-<stamp>` branch, leaving the source
+checkout and any dirty state untouched. The `run_cmd` seam is injected
+for tests; the default runner is `default_run_cmd`.
+
+### 10.3 Polish Only (T18)
+
+`polish_only` restricts the implementer to non-functional clarity changes
+inside `scope_files`: `build_ticket_prompt` adds a polish-only system
+instruction, `execute_ticket` passes the flag through, `maybe_expand_scope`
+refuses to expand while polish-only, and `requeue_blocked_with_hints`
+does not split or re-scope a polish-only ticket. The scoped `verify_cmd`
+must still pass.
+
+### 10.4 Monitor v3 (T19)
+
+The Monitor shows non-finalized tickets by default with a
+"Show Completed (N)" toggle, a weighted progress bar (done weight 1,
+blocked 0.5, skipped 0.25, pending 0), drag-and-drop queue reorder with
+↑/↓ fallback buttons, a live status banner, and a bounded
+`GET /api/logs` tail. A render guard pauses DOM writes while dragging or
+typing, and the 3 s auto-refresh preserves expanded details panels.
+
+### 10.5 Runtime controls (T20)
+
+`POST /api/runtime` (dashboard) writes the overlay via
+`config.write_runtime_overlay` (validated; 400 on bad shape, 200
+`{"ok": true, "runtime": <merged overlay>}`), `GET /api/runtime` reads
+it back, and `GET /api/logs` returns a bounded tail of a named log file
+(400 for an unsafe name, 404 when absent). `build_state` embeds the
+overlay so the Monitor renders live control state.
+
 - `examples/sample_morning_report.md` — a filled example of the §3.3 report format (date header, counts, LOCAL triage, SYSTEMIC audit, squash-merge command).
