@@ -54,7 +54,7 @@ def test_default_clipping_and_verify(tmp_path):
     assert cfg["verify"]["regression_cmd"] is None
     assert cfg["verify"]["sanity_collect_cmd"] == ".venv/bin/python -m pytest --collect-only -q"
     assert cfg["verify"]["zero_skip_patterns"] == [r"\b[1-9]\d*\s+skipped\b"]
-    assert cfg["context"]["default_docs"] == ["ARCHITECTURE.md", "docs/API_SPECS.md"]
+    assert cfg["context"]["default_docs"] == ["ARCHITECTURE.md", "docs/API_SPECS.md", "LESSONS.md"]
     rm = cfg["context"]["repo_map"]
     assert rm == {"enabled": True, "max_chars": 12000, "include_globs": ["*.py"],
                   "exclude_dirs": [".venv", ".git", "__pycache__", "build", "dist"]}

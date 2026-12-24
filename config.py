@@ -73,7 +73,7 @@ DEFAULT_CONFIG = {
     "clipping": {"pytest_head": 1300, "pytest_tail": 1800, "result_head": 1000,
                  "result_tail": 2000, "doc_head": 9000},
     "context": {
-        "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md"],
+        "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md", "LESSONS.md"],
         "extra_context_globs": [],
         "repo_map": {"enabled": True, "max_chars": 12000, "include_globs": ["*.py"],
                      "exclude_dirs": [".venv", ".git", "__pycache__", "build", "dist"]},

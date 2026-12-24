@@ -36,6 +36,58 @@ def atomic_write(path, content):
     os.replace(tmp, path)
 
 
+def _normalize_lesson(text, max_chars=160):
+    """Collapse to one line (<=max_chars), stripping bullets/markdown headers."""
+    if not isinstance(text, str):
+        return ""
+    line = " ".join(text.split())  # collapses newlines + whitespace
+    line = re.sub(r"^(?:[-*•]\s*|\d+\.\s*|[-#]+\s*)", "", line).strip()
+    return line[:max_chars].strip()
+
+
+def append_lesson(wt_dir, ticket_id, lesson_text, max_lines=80):
+    """Append one deduped, capped LESSONS.md line atomically; return bool."""
+    lesson = _normalize_lesson(lesson_text)
+    if not lesson:
+        return False
+    entry = f"- [{ticket_id}] {lesson}"
+    path = Path(wt_dir) / "LESSONS.md"
+    existing = []
+    if path.exists():
+        try:
+            existing = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except OSError:
+            existing = []
+    if entry in existing:
+        return False
+    existing.append(entry)
+    if max_lines and len(existing) > max_lines:
+        existing = existing[-max_lines:]
+    atomic_write(path, "\n".join(existing) + "\n")
+    return True
+
+
+def _extract_lesson(cfg, wt_dir, ticket, attempts):
+    """Planner extraction of one <=160-char lesson after multi-attempt failure."""
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+        tail = boa.clip((attempts[-1].get("output", "") if attempts else ""), 0,
+                        cfg.get("clipping", {}).get("result_tail", 2000))
+        prompt = (f"Ticket {ticket.get('id')} ({ticket.get('title', '')}) failed after "
+                  f"{len(attempts)} attempts. Failure tail:\n```\n{tail}\n```\n"
+                  "Reply with exactly one LESSONS.md lesson: a single line, at most "
+                  "160 characters, stating a durable rule for future attempts. "
+                  "No bullets, no explanation.")
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp, timeout=cfg["runtime"]["chat_timeout_sec"])
+        lesson = _normalize_lesson(re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL))
+        return append_lesson(wt_dir, ticket.get("id", ""), lesson) if lesson else False
+    except Exception:
+        return False
+
+
 def read_runtime_overlay(root):
     """Re-read .harness_runtime.json at every checkpoint (§10.1); never cached."""
     return config.load_runtime_overlay(Path(root) / config.RUNTIME_FILE)
@@ -659,6 +711,8 @@ def execute_ticket(cfg, wt_dir, ticket):
         synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts)
     run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
     run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR], cwd=wt_dir, timeout=cto)
+    if attempts:
+        _extract_lesson(cfg, wt_dir, ticket, attempts)
     note_ticket_completed()
     detail = last_error[-3000:]
     if best is not None:
@@ -799,13 +853,36 @@ def maybe_expand_scope(cfg, wt_dir, manifest_data, round_num):
 
 
 def run_morning_triage(cfg, wt_dir, manifest_data, branch):
-    """Single-point hook: generalized config-driven morning triage lands in T9
-    (ARCHITECTURE.md §3.3). Until then print the tallies."""
+    """Triage: for blocked LOCAL/SYSTEMIC tickets, extract 1-2 planner lessons."""
     tickets = manifest_data.get("tickets", [])
     done = sum(1 for t in tickets if t.get("status") == "done")
     blocked = sum(1 for t in tickets if t.get("status") == "blocked")
     skipped = sum(1 for t in tickets if t.get("status") == "skipped_dep")
-    print(f"[triage] deferred to T9: done={done} blocked={blocked} skipped={skipped} branch={branch}")
+    print(f"[triage] done={done} blocked={blocked} skipped={skipped} branch={branch}")
+    candidates = [t for t in tickets if t.get("status") == "blocked" and
+                  re.search(r"LOCAL|SYSTEMIC", " ".join(
+                      str(t.get(k, "")) for k in ("result", "notes", "title")), re.I)]
+    if not candidates:
+        return
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+    except Exception:
+        return
+    for t in candidates:
+        prompt = (f"Ticket {t.get('id')} ({t.get('title', '')}) is blocked: "
+                  f"{t.get('result', '')} {t.get('notes', '')}\n"
+                  "Reply with 1-2 LESSONS.md lessons, one per line, each at most "
+                  "160 characters, stating durable rules for future attempts.")
+        try:
+            raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                                  temperature=role_temp, timeout=cfg["runtime"]["chat_timeout_sec"])
+        except Exception:
+            continue
+        cleaned = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL)
+        for line in cleaned.splitlines()[:2]:
+            append_lesson(wt_dir, t.get("id", ""), line)
 
 
 def main(repo_root=None, config_path=None):

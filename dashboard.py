@@ -601,7 +601,11 @@ def architect_compile(payload):
         return _planner_chat_completion(cfg, msgs)
 
     run_cmd = getattr(_ac, "default_run_cmd", None)
-    if callable(run_cmd):
+    continuation = getattr(_ac, "compile_project_continuation", None)
+    if callable(continuation) and callable(run_cmd):
+        result = continuation(cfg, transcript, target_path, _chat,
+                              run_cmd=run_cmd)
+    elif callable(run_cmd):
         result = _ac.compile_project(cfg, transcript, target_path, _chat, run_cmd=run_cmd)
     else:
         result = _ac.compile_project(cfg, transcript, target_path, _chat)
@@ -621,7 +625,14 @@ def architect_compile(payload):
             return {"ok": bool(ok), "errors": errors or [], "written": written or []}
         raise ValueError("unexpected compile_project result")
     if isinstance(result, dict):
-        return result
+        out = dict(result)
+        # Surface continuation details even if the compiler only returned
+        # target/mode: worktree_path (worktree dest), backup_dir, branch.
+        if not out.get("worktree_path"):
+            out["worktree_path"] = out.get("target") if out.get("mode") == "worktree" else None
+        out.setdefault("backup_dir", None)
+        out.setdefault("branch", None)
+        return out
     raise ValueError("unexpected compile_project result")
 
 
@@ -1216,8 +1227,17 @@ async function compileProject() {
     if (data.ok) {
       const nameGuess = target.split('/').filter(Boolean).pop() || 'project';
       if (!document.getElementById('queue-name').value) document.getElementById('queue-name').value = nameGuess;
-      if (!document.getElementById('queue-path').value) document.getElementById('queue-path').value = target;
-      out.innerHTML = '<span class="ok-text">Compiled successfully:</span><pre>' + esc(JSON.stringify(data.written || [], null, 2)) + '</pre>';
+      // Auto-populate Queue Workspace Path with the workflow worktree.
+      document.getElementById('queue-path').value = data.worktree_path || data.target || target;
+      const info = [];
+      if (data.backup_dir) info.push('Backup: ' + data.backup_dir);
+      if (data.branch) info.push('Branch: ' + data.branch);
+      if (data.worktree_path) info.push('Worktree: ' + data.worktree_path);
+      const hint = 'Review with: git diff ' + (data.branch || '') + ' (or git diff --stat ' + (data.branch || '') + ')'
+        + '; cleanup: git worktree remove ' + (data.worktree_path || target) + ' and git branch -d ' + (data.branch || '');
+      out.innerHTML = '<span class="ok-text">Compiled successfully:</span><pre>' + esc(JSON.stringify(data.written || [], null, 2)) + '</pre>'
+        + (info.length ? '<pre>' + esc(info.join('\n')) + '</pre>' : '')
+        + '<p class="muted">' + esc(hint) + '</p>';
     } else {
       out.innerHTML = '<span class="err-text">Compilation errors:</span><pre>' + esc(JSON.stringify(data.errors || data, null, 2)) + '</pre>';
     }

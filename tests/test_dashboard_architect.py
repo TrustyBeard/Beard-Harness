@@ -125,6 +125,30 @@ def test_compile_ok(monkeypatch, base_url, tmp_path):
     assert recorded["payload"]["target_path"] == target
 
 
+def test_compile_result_surfaces_worktree_backup_branch(monkeypatch):
+    # architect_compile must normalize a continuation dict so callers/JS
+    # get backup_dir, worktree_path and branch (even if the compiler
+    # only returned target/mode).
+    def fake_continuation(cfg, transcript, target_path, chat, run_cmd=None):
+        return {"ok": True, "mode": "worktree", "target": "/wt/branch",
+                "source": "/src", "branch": "agent/compile-1",
+                "backup_dir": "/src/.harness_backups/compile-1",
+                "written": ["ARCHITECTURE.md"], "errors": []}
+    monkeypatch.setattr(architect_compiler, "compile_project_continuation", fake_continuation)
+    out = dashboard.architect_compile({"transcript": "idea", "target_path": "/src"})
+    assert out["backup_dir"] == "/src/.harness_backups/compile-1"
+    assert out["branch"] == "agent/compile-1"
+    assert out["worktree_path"] == "/wt/branch"
+
+
+def test_page_compile_js_surfaces_backup_branch_and_queue_worktree():
+    html = dashboard.index_html()
+    assert "compile-output" in html
+    assert "worktree_path" in html
+    assert "backup_dir" in html
+    assert "git diff" in html
+    assert "cleanup" in html.lower()
+
 def test_compile_400_missing_fields(base_url):
     status, body = _request("POST", base_url + "/api/architect/compile", {})
     assert status == 400 and "error" in body

@@ -11,10 +11,13 @@ import ast
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
 import config
+import boa
 
 ARCHITECT_SYSTEM_PROMPT = (
     "You are the Systems Architect of beard-harness: a senior software "
@@ -80,7 +83,32 @@ def _render_transcript(transcript) -> str:
     return "\n".join(lines)
 
 
-def build_architecture_prompt(transcript) -> str:
+def _existing_context_block(existing_context):
+    """Render existing-artifact context for incremental prompts, or ''."""
+    if not isinstance(existing_context, dict) or not existing_context:
+        return ""
+    parts = []
+    if existing_context.get("architecture_md"):
+        parts.append(f"<existing_architecture>\n{existing_context['architecture_md']}\n</existing_architecture>")
+    if existing_context.get("tasks_json") is not None:
+        parts.append(f"<existing_tasks>\n{json.dumps(existing_context['tasks_json'], indent=2)}\n</existing_tasks>")
+    if existing_context.get("repo_map"):
+        parts.append(f"<repo_map>\n{existing_context['repo_map']}\n</repo_map>")
+    if existing_context.get("lessons_md"):
+        parts.append(f"<lessons>\n{boa.clip(existing_context['lessons_md'], 9000, 0)}\n</lessons>")
+    if not parts:
+        return ""
+    return ("\n\nEXISTING PROJECT - extend, do not overwrite from scratch:\n"
+            + "\n".join(parts) + "\n"
+            "- Preserve the existing ARCHITECTURE.md structure and all existing "
+            "tickets, including tickets with status \"done\" (never mark them "
+            "not-done or drop them).\n"
+            "- Append new tickets after the existing ones, using ids after the "
+            "highest existing id (T_next...), and add new test modules "
+            "without clobbering existing tests.\n")
+
+
+def build_architecture_prompt(transcript, existing_context=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
@@ -99,10 +127,11 @@ def build_architecture_prompt(transcript) -> str:
         "only, no sleeps, no network).\n"
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
+        + _existing_context_block(existing_context)
     )
 
 
-def build_tasks_prompt(architecture_md: str, transcript) -> str:
+def build_tasks_prompt(architecture_md: str, transcript, existing_context=None) -> str:
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md below (and "
         "the transcript for context), produce the project's tasks.json ticket "
@@ -126,10 +155,11 @@ def build_tasks_prompt(architecture_md: str, transcript) -> str:
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
         "implements.\n"
+        + _existing_context_block(existing_context)
     )
 
 
-def build_tests_prompt(architecture_md: str, manifest) -> str:
+def build_tests_prompt(architecture_md: str, manifest, existing_context=None) -> str:
     tickets = manifest.get("tickets", []) if isinstance(manifest, dict) else []
     lines = []
     for ticket in tickets:
@@ -157,6 +187,7 @@ def build_tests_prompt(architecture_md: str, manifest) -> str:
         "the pytest tmp_path fixture.\n"
         "- Each module imports its target module cleanly and is fully "
         "deterministic.\n"
+        + _existing_context_block(existing_context)
     )
 
 
@@ -321,6 +352,8 @@ def validate_test_source(src) -> list:
 
 def default_run_cmd(cmd, cwd, timeout=180):
     """Stdlib subprocess seam: (rc, combined-output); timeout => (124, msg)."""
+    if isinstance(cmd, (list, tuple)):
+        cmd = shlex.join(str(part) for part in cmd)
     try:
         proc = subprocess.run(
             cmd, shell=True, cwd=cwd, capture_output=True,
@@ -330,24 +363,41 @@ def default_run_cmd(cmd, cwd, timeout=180):
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
-def prepare_target(target_dir, run_cmd=None):
-    """§10.2: non-repo targets compile in place; git repos get an isolated
-    `git worktree` on branch agent/compile-<stamp>, leaving the source
-    checkout untouched. Failures return {'ok': False, 'error': ...}."""
-    run = run_cmd or default_run_cmd
-    target = str(target_dir)
+def _utc_stamp():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+
+def _has_files(root):
     try:
-        rc, out = run(["git", "rev-parse", "--is-inside-work-tree"], cwd=target)
+        return any(p.is_file() for p in Path(root).rglob("*") if ".git" not in p.parts)
+    except OSError:
+        return False
+
+
+def _init_git_repo(target, run):
+    """git init -b main + initial commit (allow-empty if empty) for non-repos."""
+    try:
+        Path(target).mkdir(parents=True, exist_ok=True)
+        rc, out = run(["git", "init", "-b", "main"], cwd=target)
+        if rc != 0:
+            return {"ok": False, "error": out.strip() or "git init failed"}
+        if _has_files(target):
+            rc, out = run(["git", "add", "-A"], cwd=target)
+            if rc != 0:
+                return {"ok": False, "error": out.strip() or "git add failed"}
+        rc, out = run(["git", "-c", "user.name=Architect",
+                       "-c", "user.email=architect@localhost", "commit",
+                       "--allow-empty", "-m", "initial"], cwd=target)
+        if rc != 0:
+            return {"ok": False, "error": out.strip() or "git commit failed"}
+        return {"ok": True}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
-    if rc == 128:
-        return {"ok": True, "mode": "in_place", "target": target}
-    if rc != 0:
-        return {"ok": False, "error": out.strip() or "git rev-parse failed"}
-    if out.strip() != "true":
-        return {"ok": True, "mode": "in_place", "target": target}
-    import datetime
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def _make_worktree(target, run):
+    stamp = _utc_stamp()
     branch = f"agent/compile-{stamp}"
     wt = f"{target}/.worktrees/{branch.replace('/', '-')}"
     try:
@@ -356,7 +406,274 @@ def prepare_target(target_dir, run_cmd=None):
         return {"ok": False, "error": str(exc)}
     if rc != 0:
         return {"ok": False, "error": out.strip() or "git worktree add failed"}
-    return {"ok": True, "mode": "worktree", "target": wt, "branch": branch}
+    return {"ok": True, "mode": "worktree", "target": wt,
+            "worktree_path": wt, "branch": branch}
+
+
+def prepare_target(target_dir, run_cmd=None):
+    """§10.2: every target gets an isolated ``git worktree`` on branch
+    agent/compile-<stamp>, leaving the source checkout untouched.
+    Non-repos are first initialized (``git init -b main`` + initial commit
+    of existing files, or an empty initial commit) so they can be
+    worktree-isolated too - never writing onto ``main``.
+    Failures return {'ok': False, 'error': ...}.
+    """
+    run = run_cmd or default_run_cmd
+    target = str(target_dir)
+    try:
+        rc, out = run(["git", "rev-parse", "--is-inside-work-tree"], cwd=target)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if rc == 128:
+        init = _init_git_repo(target, run)
+        if not init.get("ok"):
+            return init
+        # Re-probe: should now be inside a work tree.
+        try:
+            rc, out = run(["git", "rev-parse", "--is-inside-work-tree"], cwd=target)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if rc != 0 or out.strip() != "true":
+            return {"ok": False, "error": out.strip() or "git rev-parse failed"}
+        return _make_worktree(target, run)
+    if rc != 0:
+        return {"ok": False, "error": out.strip() or "git rev-parse failed"}
+    if out.strip() != "true":
+        return {"ok": True, "mode": "in_place", "target": target}
+    return _make_worktree(target, run)
+
+
+def _stamp():
+    return _utc_stamp()
+
+
+_BACKUP_FILES = ("ARCHITECTURE.md", "tasks.json")
+
+
+def backup_existing_project(target_dir, stamp=None):
+    """Snapshot existing compile artifacts under ``.harness_backups/compile-<stamp>/``."""
+    target = Path(str(target_dir))
+    sources = [rel for rel in _BACKUP_FILES if (target / rel).is_file()]
+    tests_dir = target / "tests"
+    if tests_dir.is_dir():
+        sources.extend(
+            str(p.relative_to(target))
+            for p in sorted(tests_dir.rglob("*.py")) if p.is_file())
+    if not sources:
+        return {"ok": True, "backup_dir": None, "backed_up": []}
+    backup_dir = target / ".harness_backups" / ("compile-" + (stamp or _stamp()))
+    backed_up = []
+    try:
+        for rel in sources:
+            dest = backup_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target / rel, dest)
+            backed_up.append(rel)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc), "backup_dir": None,
+                "backed_up": backed_up}
+    return {"ok": True, "backup_dir": str(backup_dir), "backed_up": backed_up}
+
+
+def _merge_manifest(existing, new):
+    """Preserve existing tickets the new manifest dropped (new wins on id),
+    and preserve ``status: "done"`` on tickets regenerated by the new manifest."""
+    if not isinstance(existing, dict) or not isinstance(new, dict):
+        return new
+    existing_by_id = {t.get("id"): t for t in existing.get("tickets", []) if isinstance(t, dict)}
+    new_tickets = []
+    for ticket in new.get("tickets", []):
+        if isinstance(ticket, dict) and ticket.get("id") in existing_by_id \
+                and existing_by_id[ticket["id"]].get("status") == "done":
+            ticket = dict(ticket)
+            ticket["status"] = "done"
+        new_tickets.append(ticket)
+    merged = dict(new)
+    merged["tickets"] = new_tickets
+    extra = [t for t in existing.get("tickets", [])
+             if isinstance(t, dict) and t.get("id") not in {t.get("id") for t in new_tickets}]
+    if extra:
+        merged["tickets"] = list(new_tickets) + extra
+    return merged
+
+
+def build_repo_map(target_dir):
+    """AST repo map: ``path: def name(...) / class Name`` lines for *.py files."""
+    root = Path(str(target_dir))
+    lines = []
+    try:
+        files = sorted(p for p in root.rglob("*.py")
+                       if p.is_file() and ".git" not in p.relative_to(root).parts
+                       and ".harness_backups" not in p.relative_to(root).parts)
+    except (OSError, ValueError):
+        return ""
+    for path in files:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+        rel = str(path.relative_to(root))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = ", ".join(a.arg for a in node.args.args)
+                lines.append(f"{rel}: def {node.name}({args})")
+            elif isinstance(node, ast.ClassDef):
+                lines.append(f"{rel}: class {node.name}")
+    return "\n".join(lines)
+
+
+def load_existing_context(target_dir):
+    """Existing ARCHITECTURE.md + tasks.json + AST repo map from ``target_dir``."""
+    root = Path(str(target_dir))
+    ctx = {}
+    try:
+        if (root / "ARCHITECTURE.md").is_file():
+            ctx["architecture_md"] = (root / "ARCHITECTURE.md").read_text(encoding="utf-8")
+        if (root / "tasks.json").is_file():
+            ctx["tasks_json"] = json.loads((root / "tasks.json").read_text(encoding="utf-8"))
+        if (root / "LESSONS.md").is_file():
+            ctx["lessons_md"] = (root / "LESSONS.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+    repo_map = build_repo_map(root)
+    if repo_map:
+        ctx["repo_map"] = repo_map
+    return ctx or None
+
+
+def commit_workflow_branch(worktree, written, branch, run_cmd=None,
+                           message=None):
+    """Commit only ``written`` files on the workflow branch in ``worktree``."""
+    run = run_cmd or default_run_cmd
+    try:
+        rc, out = run(["git", "status", "--porcelain", "--"] + list(written),
+                      cwd=str(worktree), timeout=180)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if rc != 0:
+        return {"ok": False, "error": out.strip() or "git status failed"}
+    if not out.strip():
+        return {"ok": True, "committed": False}
+    try:
+        rc, out = run(["git", "add", "--"] + list(written), cwd=str(worktree),
+                      timeout=180)
+        if rc != 0:
+            return {"ok": False, "error": out.strip() or "git add failed"}
+        rc, out = run(["git", "commit", "-m",
+                       message or "architect: compile continuation"],
+                      cwd=str(worktree), timeout=180)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if rc != 0:
+        return {"ok": False, "error": out.strip() or "git commit failed"}
+    return {"ok": True, "committed": True, "branch": branch}
+
+
+def merge_workflow_branch(source_dir, branch, run_cmd=None):
+    """Merge workflow ``branch`` into ``source_dir`` (--no-ff); abort on failure."""
+    run = run_cmd or default_run_cmd
+    try:
+        rc, out = run(["git", "merge", "--no-ff", branch], cwd=str(source_dir),
+                      timeout=180)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "merged": False}
+    if rc != 0:
+        try:
+            run(["git", "merge", "--abort"], cwd=str(source_dir), timeout=180)
+        except Exception:
+            pass
+        return {"ok": False, "error": out.strip() or "git merge failed",
+                "merged": False}
+    return {"ok": True, "merged": True, "branch": branch}
+
+
+def _remove_worktree(source_dir, worktree, run_cmd):
+    try:
+        run_cmd(["git", "worktree", "remove", str(worktree)],
+                cwd=str(source_dir), timeout=180)
+    except Exception:
+        pass
+
+
+def compile_project_continuation(cfg, transcript, target_dir, chat,
+                                 run_cmd=None):
+    """Continue an existing project: backup, branch, compile, merge.
+
+    Git repos compile in an isolated ``prepare_target`` worktree on a
+    workflow branch; artifacts are committed there and merged back into
+    the source checkout. Non-repo targets are backed up and compiled in
+    place. Returns a dict: ok, manifest, errors, written, mode, target,
+    source, branch, backup_dir, backed_up, merged.
+    """
+    run = run_cmd or default_run_cmd
+    prepared = prepare_target(target_dir, run_cmd=run)
+    if not prepared.get("ok"):
+        return {"ok": False, "manifest": None,
+                "errors": [prepared.get("error") or "prepare_target failed"],
+                "written": [], "mode": None, "target": str(target_dir),
+                "source": str(target_dir), "branch": None, "worktree_path": None,
+                "backup_dir": None, "backed_up": [], "merged": False}
+    source, dest, branch = str(target_dir), prepared["target"], prepared.get("branch")
+    worktree_path = prepared.get("worktree_path") or (dest if prepared.get("mode") == "worktree" else None)
+    backup = backup_existing_project(dest)
+    if not backup.get("ok"):
+        return {"ok": False, "manifest": None,
+                "errors": [backup.get("error") or "backup failed"],
+                "written": [], "mode": prepared["mode"], "target": dest,
+                "source": source, "branch": branch, "worktree_path": worktree_path, "backup_dir": None,
+                "backed_up": backup.get("backed_up", []), "merged": False}
+    existing_ctx = load_existing_context(dest)
+    existing = {}
+    if existing_ctx:
+        if existing_ctx.get("architecture_md"):
+            existing["ARCHITECTURE.md"] = existing_ctx["architecture_md"]
+        if existing_ctx.get("tasks_json") is not None:
+            existing["tasks.json"] = existing_ctx["tasks_json"]
+    ok, manifest, errors, written = compile_project(
+        cfg, transcript, dest, chat, run_cmd=run, existing_context=existing_ctx)
+    if not ok or manifest is None:
+        return {"ok": False, "manifest": manifest, "errors": errors,
+                "written": written, "mode": prepared["mode"], "target": dest,
+                "source": source, "branch": branch, "worktree_path": worktree_path,
+                "backup_dir": backup.get("backup_dir"),
+                "backed_up": backup.get("backed_up", []), "merged": False}
+    if existing.get("tasks.json"):
+        manifest = _merge_manifest(existing["tasks.json"], manifest)
+        _atomic_write_json(Path(dest) / "tasks.json", manifest)
+        if "tasks.json" not in written:
+            written.append("tasks.json")
+    if prepared["mode"] != "worktree":
+        return {"ok": True, "manifest": manifest, "errors": [],
+                "written": written, "mode": "in_place", "target": dest,
+                "source": source, "branch": None, "worktree_path": worktree_path,
+                "backup_dir": backup.get("backup_dir"),
+                "backed_up": backup.get("backed_up", []), "merged": False}
+    committed = commit_workflow_branch(dest, written, branch, run_cmd=run)
+    if not committed.get("ok"):
+        return {"ok": False, "manifest": manifest,
+                "errors": [committed.get("error") or "commit failed"],
+                "written": written, "mode": "worktree", "target": dest,
+                "source": source, "branch": branch, "worktree_path": worktree_path,
+                "backup_dir": backup.get("backup_dir"),
+                "backed_up": backup.get("backed_up", []), "merged": False}
+    merged = ({"ok": True, "merged": True} if not committed.get("committed")
+              else merge_workflow_branch(source, branch, run_cmd=run))
+    if not merged.get("ok"):
+        return {"ok": False, "manifest": manifest,
+                "errors": [merged.get("error") or "merge failed"],
+                "written": written, "mode": "worktree", "target": dest,
+                "source": source, "branch": branch, "worktree_path": worktree_path,
+                "backup_dir": backup.get("backup_dir"),
+                "backed_up": backup.get("backed_up", []), "merged": False}
+    _remove_worktree(source, dest, run)
+    return {"ok": True, "manifest": manifest, "errors": [],
+            "written": written, "mode": "worktree", "target": dest,
+            "source": source, "branch": branch, "worktree_path": worktree_path,
+            "backup_dir": backup.get("backup_dir"),
+            "backed_up": backup.get("backed_up", []), "merged": True}
+
+
+continue_project = compile_project_continuation
 
 
 def _atomic_write_json(path, data) -> None:
@@ -412,7 +729,7 @@ def _collect_command(cfg) -> str:
     return DEFAULT_COLLECT_CMD
 
 
-def compile_project(cfg, transcript, target_dir, chat, run_cmd=None):
+def compile_project(cfg, transcript, target_dir, chat, run_cmd=None, existing_context=None):
     """Run the 3-stage compile; return (ok, manifest|None, errors, written).
 
     chat(prompt) -> str is the injected LLM seam; run_cmd(cmd, cwd, timeout)
@@ -425,9 +742,11 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None):
     if run_cmd is None:
         run_cmd = default_run_cmd
     timeout = _cmd_timeout(cfg)
+    if existing_context is None:
+        existing_context = load_existing_context(target)
 
     # Stage 1 - ARCHITECTURE.md
-    raw = chat(build_architecture_prompt(transcript))
+    raw = chat(build_architecture_prompt(transcript, existing_context=existing_context))
     arch = extract_fenced_block(raw, "markdown")
     if arch is None:
         return (False, None,
@@ -440,7 +759,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None):
     written.append("ARCHITECTURE.md")
 
     # Stage 2 - tasks.json
-    raw = chat(build_tasks_prompt(arch, transcript))
+    raw = chat(build_tasks_prompt(arch, transcript, existing_context=existing_context))
     manifest = extract_fenced_json(raw)
     if manifest is None:
         return (False, None,
@@ -452,7 +771,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None):
     written.append("tasks.json")
 
     # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
-    raw = chat(build_tests_prompt(arch, manifest))
+    raw = chat(build_tests_prompt(arch, manifest, existing_context=existing_context))
     blocks = extract_file_blocks(raw)
     if not blocks:
         return (False, manifest,

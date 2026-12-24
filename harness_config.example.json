@@ -61,7 +61,7 @@
     "doc_head": 9000
   },
   "context": {
-    "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md"],
+    "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md", "LESSONS.md"],
     "extra_context_globs": [],
     "repo_map": {
       "enabled": true,
