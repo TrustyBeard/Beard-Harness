@@ -6,9 +6,11 @@ Config-driven: every machine fact comes from harness_config.json via config.py
 (tasks.json T5): execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts)
 with AttemptRecord dicts per §3.1. BoA escalation/synthesis/re-scoping
 (§3.2-§3.3, T6) and the four stdlib primitives' wiring (§3.5, T7) are
-implemented here. The 4-stage expansion loop (§4, T8) and generalized morning
-triage (§3.3, T9) are clearly-marked single-point hooks for their tickets.
+implemented here. The 5-stage expansion lifecycle (§16.1, T39), the
+context-budget decomposition (§16.2, T40), the morning-report handoff
+(§17.2, T41) and the telemetry ledger (§17.4, T43) land in v3.6.
 """
+import ast
 import datetime
 import json
 import os
@@ -28,12 +30,72 @@ FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)\n?</file>', re.DOTA
 ATTEMPTS_DIR = ".harness_attempts"
 _sleep = time.sleep  # test seam for thermal cooldowns
 
+# --- v3.6 constants (§16-§17) ------------------------------------------------
+EXPANSION_LIFECYCLE = ("plan", "review", "act", "test", "review_tests")
+SUBSTEP_ID_RE = re.compile(r"^T\d+_s\d+$")
+EXPANSION_ROADMAP_FILE = "EXPANSION_ROADMAP.md"
+EXPANSION_STATE_FILE = ".harness_expansion.json"
+ANALYTICS_FILE = ".harness_analytics.json"
+REPORT_FILENAME = "MORNING_REPORT.md"
+NEXT_STEP_HEADER = "## Next-Step Upgrade & Polish Prompt"
+NEXT_STEP_CATEGORIES = ("Code Improvements & Refactoring",
+                        "Intuitively Missed Features",
+                        "Visual & General UX Polish")
+
 
 def atomic_write(path, content):
     path = Path(path)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------
+# build-telemetry ledger (§17.4, T43): .harness_analytics.json
+# ---------------------------------------------------------------------------
+
+def load_analytics(root):
+    """Read the cumulative telemetry ledger; missing/corrupt -> {}."""
+    p = Path(root) / ANALYTICS_FILE
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def record_ticket_telemetry(root, ticket_id, prompt_tokens=0,
+                            completion_tokens=0, elapsed_sec=0.0,
+                            gpu_temp=None):
+    """Accumulate one ticket-run's telemetry into .harness_analytics.json.
+
+    Per ticket: runs, prompt/completion tokens (pure boa estimator), average
+    tokens_per_sec, wall-clock elapsed_sec, and the peak GPU temperature.
+    Returns the updated entry.
+    """
+    data = load_analytics(root)
+    entry = data.get(ticket_id)
+    if not isinstance(entry, dict):
+        entry = {"runs": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                 "elapsed_sec": 0.0, "peak_gpu_temp_c": None,
+                 "tokens_per_sec": 0.0}
+    entry["runs"] = int(entry.get("runs", 0)) + 1
+    entry["prompt_tokens"] = int(entry.get("prompt_tokens", 0)) + int(prompt_tokens)
+    entry["completion_tokens"] = (int(entry.get("completion_tokens", 0))
+                                  + int(completion_tokens))
+    entry["elapsed_sec"] = round(float(entry.get("elapsed_sec", 0.0))
+                                 + float(elapsed_sec), 3)
+    if gpu_temp is not None:
+        prev = entry.get("peak_gpu_temp_c")
+        entry["peak_gpu_temp_c"] = (gpu_temp if prev is None
+                                    else max(prev, gpu_temp))
+    total_tokens = entry["prompt_tokens"] + entry["completion_tokens"]
+    elapsed = float(entry.get("elapsed_sec", 0.0))
+    entry["tokens_per_sec"] = (round(total_tokens / elapsed, 2)
+                               if elapsed > 0 else 0.0)
+    data[ticket_id] = entry
+    atomic_write(Path(root) / ANALYTICS_FILE, json.dumps(data, indent=2))
+    return entry
 
 
 def _normalize_lesson(text, max_chars=160):
@@ -528,14 +590,32 @@ def attach_scorecard(ticket, attempts):
     return ticket
 
 
-def execute_ticket(cfg, wt_dir, ticket):
+def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
     """Frozen contract (T5): (ok, detail, attempts) for one ticket.
 
     attempts is a list of AttemptRecord dicts (§3.1): temp, try, passed,
     passed_count, failed_count, skipped_count, error_count, fingerprint,
     output (clipped), files (snapshot dir). Escalation (§3.2), synthesis
     (§3.2.4), the primitives' wiring (§3.5) and cutoff halting are all here.
+
+    v3.6 additions (both backward-compatible): the optional ``telemetry``
+    dict keyword (§17.4) is filled with prompt_tokens / completion_tokens /
+    elapsed_sec / peak_gpu_temp_c on the normal exits; the §16.2
+    context-budget gate may decompose an over-budget or stalled ticket into
+    surgical sub-steps before/while escalating.
     """
+    _t0 = time.monotonic()
+    _tok = {"prompt": 0, "completion": 0}
+    _peak = [get_gpu_temp(cfg)]
+
+    def _fill_telemetry():
+        if telemetry is None:
+            return
+        telemetry["prompt_tokens"] = _tok["prompt"]
+        telemetry["completion_tokens"] = _tok["completion"]
+        telemetry["elapsed_sec"] = round(time.monotonic() - _t0, 3)
+        telemetry["peak_gpu_temp_c"] = _peak[0]
+
     wt_dir = Path(wt_dir)
     if runtime_stop_requested(cfg):
         return False, "Halted: stop_requested in runtime overlay.", []
@@ -552,7 +632,24 @@ def execute_ticket(cfg, wt_dir, ticket):
         pre = boa.parse_verify_output(pre_rc, pre_out, zero_skip)
         if pre["passed"]:
             committed, detail = commit_scope(wt_dir, ticket, timeout=cto)
+            _fill_telemetry()
             return True, f"Already verified on branch (0 LLM tokens used) ({detail})", []
+
+    # §16.2 context-budget gate: an over-budget prompt is decomposed into
+    # surgical sub-steps BEFORE any implementer token is spent.
+    budget = cfg["escalation"].get("max_implementer_tokens", 16000)
+    probe_messages = build_ticket_prompt(cfg, wt_dir, ticket,
+                                         polish_only=bool(cfg.get("polish_only")))
+    estimated = estimate_prompt_tokens(probe_messages)
+    if estimated > budget:
+        sub_steps = decompose_ticket(cfg, wt_dir, ticket)
+        if sub_steps:
+            ok, detail, sub_attempts = _run_substeps(
+                cfg, wt_dir, ticket, sub_steps,
+                reason="prompt budget %d > %d" % (estimated, budget), tok=_tok)
+            attempts.extend(sub_attempts)
+            _fill_telemetry()
+            return ok, detail, attempts
 
     role = ticket.get("role") or "implementer"
     if role not in config.REQUIRED_ROLES:
@@ -597,6 +694,11 @@ def execute_ticket(cfg, wt_dir, ticket):
             thermal_guard(cfg)
             reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
                                     timeout=cfg["runtime"]["chat_timeout_sec"])
+            _tok["prompt"] += estimate_prompt_tokens(messages)
+            _tok["completion"] += boa.estimate_token_count(reply or "")
+            _sample = get_gpu_temp(cfg)
+            if _sample is not None:
+                _peak[0] = _sample if _peak[0] is None else max(_peak[0], _sample)
             written = apply_file_blocks(wt_dir, reply, set(ticket["scope_files"]))
             if not written:
                 err = "Model produced no valid <file path=...> blocks for scope_files."
@@ -680,6 +782,7 @@ def execute_ticket(cfg, wt_dir, ticket):
                     note_ticket_completed()
                     hw = (f" [high-water temp={best['temp']}, try={best['try']}, "
                           f"passed={best['passed_count']}]")
+                    _fill_telemetry()
                     return True, (f"Passed on temp={temp}, try {try_no}/{tries} "
                                   f"({commit_detail}){hw}"), attempts
                 eff_out = f"VERIFY PASSED BUT COMMIT FAILED:\n{commit_detail}"
@@ -712,6 +815,20 @@ def execute_ticket(cfg, wt_dir, ticket):
                 break
             prev_fp = fp
 
+        # §16.2 stall trigger: the first temperature exhausted with zero
+        # passing progress -> try a surgical decomposition before escalating.
+        if temp == temps[0] and not any(a.get("passed_count", 0) > 0
+                                        for a in attempts):
+            sub_steps = decompose_ticket(cfg, wt_dir, ticket)
+            if sub_steps:
+                ok, detail, sub_attempts = _run_substeps(
+                    cfg, wt_dir, ticket, sub_steps,
+                    reason="stalled at first temperature", tok=_tok)
+                attempts.extend(sub_attempts)
+                if ok:
+                    _fill_telemetry()
+                    return True, detail, attempts
+
         # §3.2.3/§3.2.4 escalation boundary: reflect, then synthesize when partial.
         if temp != temps[-1]:
             print(f"  [escalate] temp={temp} exhausted; reflecting before the next temp...")
@@ -734,6 +851,7 @@ def execute_ticket(cfg, wt_dir, ticket):
     if best is not None:
         detail += (f"\n[high-water temp={best['temp']}, try={best['try']}, "
                    f"passed={best['passed_count']}]")
+    _fill_telemetry()
     return False, detail, attempts
 
 
@@ -878,13 +996,771 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
     return True
 
 
-def maybe_expand_scope(cfg, wt_dir, manifest_data, round_num):
-    """Single-point hook: the 4-stage VRAM-batched expansion loop lands in T8
-    (ARCHITECTURE.md §4). Until then no scope is ever auto-expanded."""
-    if cfg.get("polish_only"):
+# ---------------------------------------------------------------------------
+# §16.2 context budget + surgical sub-step decomposition (T40)
+# ---------------------------------------------------------------------------
+
+def estimate_prompt_tokens(prompt, scope_files=None, root=None):
+    """Estimated tokens for one implementer prompt (§16.2 budget gate).
+
+    ``prompt`` may be a string or a list of chat messages; ``scope_files``
+    (relative to ``root``) add their on-disk contents when present. Pure
+    counting on the boa estimator: no network, no subprocess.
+    """
+    if isinstance(prompt, str):
+        parts = [prompt]
+    else:
+        parts = [str(m.get("content", "")) for m in prompt
+                 if isinstance(m, dict)]
+    total = sum(boa.estimate_token_count(p) for p in parts)
+    if root is not None and scope_files:
+        base = Path(root)
+        for rel in scope_files:
+            p = base / rel
+            if p.is_file():
+                try:
+                    total += boa.estimate_token_count(
+                        p.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+    return total
+
+
+def decompose_ticket(cfg, wt_dir, ticket):
+    """§16.2: the planner decomposes an over-budget/stalled ticket into 2-4
+    surgical sub-steps. Returns a list of sub-step dicts or None when the
+    verdict is malformed/unavailable (the caller keeps normal escalation).
+    """
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+        files_blob = "\n".join("- " + f for f in ticket.get("scope_files", []))
+        prompt = (
+            f"Ticket {ticket.get('id')} ({ticket.get('title', '')}) exceeds the "
+            f"implementer context budget or is stalled. Decompose it into 2-4 "
+            f"surgical sub-steps. scope_files:\n{files_blob}\n"
+            "Reply with strict JSON only:\n"
+            '{"sub_steps": [{"id": "<parent-id>_s1", "instruction": "exact edit '
+            'instruction", "files": ["subset of scope_files"], "line_range": '
+            '"e.g. lines 40-80 or a function name"}]}\n'
+            "Ids must match ^T\\d+_s\\d+$ and run sequentially from _s1."
+        )
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp,
+                              timeout=cfg["runtime"]["chat_timeout_sec"])
+        cleaned = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.DOTALL).strip()
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not m:
+            return None
+        verdict = json.loads(m.group(0))
+    except Exception:
+        return None
+    if not isinstance(verdict, dict):
+        return None
+    sub_steps = verdict.get("sub_steps")
+    if not isinstance(sub_steps, list) or not sub_steps:
+        return None
+    scope = set(ticket.get("scope_files", []))
+    validated = []
+    for i, step in enumerate(sub_steps, 1):
+        if not isinstance(step, dict):
+            return None
+        sid = step.get("id")
+        if (not _nonempty_str(sid) or not SUBSTEP_ID_RE.fullmatch(sid)
+                or sid != "%s_s%d" % (ticket.get("id"), i)):
+            return None
+        files = step.get("files")
+        if not isinstance(files, list) or not files or not set(files) <= scope:
+            return None
+        instruction = step.get("instruction")
+        if not _nonempty_str(instruction):
+            return None
+        validated.append({"id": sid, "instruction": instruction.strip(),
+                          "files": list(files),
+                          "line_range": str(step.get("line_range", "") or "")})
+    return validated
+
+
+def build_substep_prompt(cfg, wt_dir, ticket, substep, prior_summary=""):
+    """§16.2: the minimal-slice prompt - only the sub-step's files plus the
+    exact instruction/line-range; never the full scope-file dump."""
+    wt_dir = Path(wt_dir)
+    system_prompt = (
+        "You are an autonomous software engineer executing one surgical "
+        "sub-step of a larger ticket.\n"
+        "Output ONLY complete updated files wrapped in exact XML tags:\n"
+        '<file path="relative/path.py">\n...full file contents...\n</file>\n'
+        "Edit only the files listed for this sub-step."
+    )
+    slices = []
+    for rel in substep["files"]:
+        p = wt_dir / rel
+        body = p.read_text(encoding="utf-8") if p.exists() else "# New file"
+        slices.append(f'<file path="{rel}">\n{body}\n</file>')
+    range_hint = (f" Focus on {substep['line_range']}."
+                  if substep.get("line_range") else "")
+    user_parts = [
+        f"## Sub-step {substep['id']} of ticket {ticket.get('id')}: "
+        f"{ticket.get('title', '')}\n{substep['instruction']}{range_hint}",
+        "## Files For This Sub-Step (Only Edit These)\n" + "\n\n".join(slices),
+    ]
+    if prior_summary:
+        user_parts.append("## Prior Sub-Step Failures (Avoid Repeating)\n"
+                          + prior_summary)
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": "\n\n".join(p for p in user_parts if p.strip())},
+    ]
+
+
+def _failed_attempt(temp, try_no, err):
+    return {"temp": temp, "try": try_no, "passed": False, "passed_count": 0,
+            "failed_count": 0, "skipped_count": 0, "error_count": 0,
+            "fingerprint": "", "output": err, "files": ""}
+
+
+def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None):
+    """Execute sub-steps sequentially with minimal-slice prompts; the full
+    verify_cmd runs once at the end so the overarching suite stays green.
+    Returns (ok, detail, attempts) in the frozen §3.1 record shape."""
+    wt_dir = Path(wt_dir)
+    temp = cfg["escalation"]["temperatures"][0]
+    role = ticket.get("role") or "implementer"
+    if role not in config.REQUIRED_ROLES:
+        role = "implementer"
+    impl_url, impl_model = config.resolve_endpoint(cfg, role)
+    ensure_server(cfg, role)
+    clipping = cfg["clipping"]
+    zero_skip = cfg["verify"]["zero_skip_patterns"]
+    cto = cfg["runtime"]["cmd_timeout_sec"]
+    attempts = []
+    prior_summary = ""
+    for idx, step in enumerate(sub_steps, 1):
+        if runtime_stop_requested(cfg) or past_cutoff(cfg):
+            return False, "Halted during sub-step execution.", attempts
+        thermal_guard(cfg)
+        messages = build_substep_prompt(cfg, wt_dir, ticket, step,
+                                        prior_summary=prior_summary)
+        reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
+                                timeout=cfg["runtime"]["chat_timeout_sec"])
+        if tok is not None:
+            tok["prompt"] += estimate_prompt_tokens(messages)
+            tok["completion"] += boa.estimate_token_count(reply or "")
+        written = apply_file_blocks(wt_dir, reply, set(step["files"]))
+        err = ""
+        if not written:
+            err = f"Sub-step {step['id']}: no valid <file> blocks for {step['files']}."
+        else:
+            broken = []
+            for rel in written:
+                if rel.endswith(".py"):
+                    ok, serr = boa.syntax_gate(
+                        (wt_dir / rel).read_text(encoding="utf-8"))
+                    if not ok:
+                        broken.append(f"{rel}: {serr}")
+            if broken:
+                err = f"Sub-step {step['id']}: SyntaxError: " + "; ".join(broken)
+        if err:
+            attempts.append(_failed_attempt(temp, idx, err))
+            prior_summary = (prior_summary + f"\n### {step['id']}: {err}"
+                             ).strip()[-2000:]
+            continue
+        attempts.append({"temp": temp, "try": idx, "passed": True,
+                         "passed_count": 0, "failed_count": 0,
+                         "skipped_count": 0, "error_count": 0,
+                         "fingerprint": "", "files": "",
+                         "output": f"sub-step {step['id']} applied "
+                                   f"({', '.join(written)})"})
+    # Final full-suite verification keeps the overarching suite green (§16.2).
+    rc, out = run_scoped_verify(wt_dir, ticket, timeout=cto)
+    parsed = boa.parse_verify_output(rc, out, zero_skip)
+    rec = {"temp": temp, "try": len(sub_steps) + 1, "passed": parsed["passed"],
+           "passed_count": parsed["passed_count"],
+           "failed_count": parsed["failed_count"],
+           "skipped_count": parsed["skipped_count"],
+           "error_count": parsed["error_count"], "fingerprint": "",
+           "files": "",
+           "output": boa.clip_pytest_output(out, clipping["pytest_head"],
+                                            clipping["pytest_tail"])}
+    attempts.append(rec)
+    suffix = f" ({reason})" if reason else ""
+    if parsed["passed"]:
+        committed, detail = commit_scope(
+            wt_dir, ticket,
+            message=f"boa(decompose): {ticket.get('id')} sub-steps applied")
+        if committed:
+            note_ticket_completed()
+            return True, (f"Decomposed into {len(sub_steps)} sub-step(s){suffix}; "
+                          f"full verify passed ({detail})"), attempts
+        rec["passed"] = False
+        rec["output"] = ("VERIFY PASSED BUT COMMIT FAILED: " + detail
+                         + "\n" + rec["output"])
+        return False, rec["output"][-3000:], attempts
+    return False, rec["output"][-3000:], attempts
+
+
+# ---------------------------------------------------------------------------
+# §16.1 the 5-stage expansion lifecycle (T39)
+# ---------------------------------------------------------------------------
+
+def _load_expansion_state(wt_dir):
+    p = Path(wt_dir) / EXPANSION_STATE_FILE
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"rounds": []}
+    return (data if isinstance(data, dict) and isinstance(data.get("rounds"), list)
+            else {"rounds": []})
+
+
+def _save_expansion_state(wt_dir, state):
+    atomic_write(Path(wt_dir) / EXPANSION_STATE_FILE, json.dumps(state, indent=2))
+
+
+def _append_report_lines(wt_dir, lines):
+    """Append live trace lines to MORNING_REPORT.md (created when absent)."""
+    p = Path(wt_dir) / REPORT_FILENAME
+    existing = p.read_text(encoding="utf-8") if p.is_file() else ""
+    chunk = "\n".join(lines)
+    if existing.strip():
+        existing = existing.rstrip("\n") + "\n\n" + chunk + "\n"
+    else:
+        existing = chunk + "\n"
+    atomic_write(p, existing)
+
+
+def _append_round_trace(wt_dir, entry, round_num):
+    lines = [f"### expansion_round_{round_num}_base {entry.get('base_sha', '')}",
+             ""]
+    for stage in EXPANSION_LIFECYCLE:
+        lines.append("- %s: %s" % (stage,
+                                   (entry.get("stages") or {}).get(stage, "-")))
+    lines.append("")
+    _append_report_lines(wt_dir, lines)
+
+
+def plan_expansion(cfg, wt_dir, manifest_data, round_num):
+    """§16.1 stage 1 (Plan): the planner drafts EXPANSION_ROADMAP.md plus the
+    next milestone tickets, or declares saturation. A planner outage always
+    saturates - scope is never expanded on a failed planner call."""
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+        wt_dir = Path(wt_dir)
+        arch = ""
+        p = wt_dir / "ARCHITECTURE.md"
+        if p.is_file():
+            arch = boa.clip(p.read_text(encoding="utf-8"),
+                            cfg["clipping"]["doc_head"], 0)
+        tickets_blob = json.dumps(
+            [{"id": t.get("id"), "title": t.get("title"),
+              "status": t.get("status")}
+             for t in manifest_data.get("tickets", [])], indent=1)
+        report_tail = ""
+        rp = wt_dir / REPORT_FILENAME
+        if rp.is_file():
+            report_tail = boa.clip(rp.read_text(encoding="utf-8"), 0,
+                                   cfg["clipping"]["result_tail"])
+        prompt = (
+            f"Expansion round {round_num}: plan the next milestone for this "
+            "project.\n"
+            f"## ARCHITECTURE.md (head)\n{arch}\n"
+            f"## Current tickets\n{tickets_blob}\n"
+            f"## Morning report tail\n{report_tail}\n"
+            "Reply with strict JSON only:\n"
+            '{"done_expanding": false, "roadmap_md": "...markdown...", '
+            '"tickets": [{"id": "T<n> continuing the sequence", "title": "...", '
+            '"depends_on": [...], "scope_files": ["implementation files only"], '
+            '"verify_cmd": ".venv/bin/python -m pytest tests/test_x.py -q", '
+            '"notes": "explicit acceptance criteria; at most 12 tests", '
+            '"test_count": 8}]}\n'
+            "If no high-value work remains, reply "
+            '{"done_expanding": true} instead.'
+        )
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp,
+                              timeout=cfg["runtime"]["chat_timeout_sec"])
+        cleaned = re.sub(r"<think>.*?</think>", "", raw or "",
+                         flags=re.DOTALL).strip()
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not m:
+            return {"done_expanding": True, "tickets": [], "roadmap": ""}
+        verdict = json.loads(m.group(0))
+        if not isinstance(verdict, dict) or verdict.get("done_expanding") is True:
+            return {"done_expanding": True, "tickets": [], "roadmap": ""}
+        tickets = verdict.get("tickets")
+        if not isinstance(tickets, list):
+            tickets = []
+        roadmap = str(verdict.get("roadmap_md", "") or "")
+        if roadmap:
+            atomic_write(wt_dir / EXPANSION_ROADMAP_FILE,
+                         roadmap if roadmap.endswith("\n") else roadmap + "\n")
+        return {"done_expanding": False, "tickets": tickets, "roadmap": roadmap}
+    except Exception as exc:
+        print(f"[expand] planner unavailable ({exc}); round treated as saturated")
+        return {"done_expanding": True, "tickets": [], "roadmap": ""}
+
+
+def _expansion_critique(cfg, revised):
+    """Planner review-critique gate; 'accept'|'revise'|'split'|None. A
+    malformed or failed critique returns None (deterministic verdict only);
+    'revise' behaves like 'accept' - only 'split' lowers the split bar."""
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+        blob = json.dumps([{k: t.get(k) for k in ("id", "title", "scope_files",
+                                                  "verify_cmd", "test_count")}
+                           for t in revised], indent=1)
+        prompt = (
+            "Review this expansion plan for scope overlap, hidden coupling, "
+            "or complexity:\n" + blob + "\n"
+            'Reply with strict JSON: {"verdict": "accept"|"revise"|"split", '
+            '"notes": "..."}'
+        )
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp,
+                              timeout=cfg["runtime"]["chat_timeout_sec"])
+        cleaned = re.sub(r"<think>.*?</think>", "", raw or "",
+                         flags=re.DOTALL).strip()
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not m:
+            return None
+        verdict = json.loads(m.group(0))
+        v = verdict.get("verdict") if isinstance(verdict, dict) else None
+        return v if v in ("accept", "revise", "split") else None
+    except Exception:
+        return None
+
+
+def _split_plan_ticket(t):
+    """§16.1 complexity cap: one bloated plan ticket becomes two sequential
+    runtime-only sub-steps; the manifest-visible id stays ^T\\d+$."""
+    tid = t.get("id", "?")
+    scope = list(t.get("scope_files", []))
+    return [
+        {"id": tid + "_s1",
+         "instruction": ("First half of the acceptance criteria for %s: "
+                         "implement and verify the core path only; keep every "
+                         "other file unchanged." % tid),
+         "files": scope, "line_range": ""},
+        {"id": tid + "_s2",
+         "instruction": ("Second half of the acceptance criteria for %s: "
+                         "complete the remaining acceptance criteria on top "
+                         "of the first half; the full verify_cmd must pass "
+                         "at the end." % tid),
+         "files": scope, "line_range": ""},
+    ]
+
+
+def _plan_has_cycle(graph):
+    state = {}
+
+    def visit(node):
+        if state.get(node) == 1:
+            return True
+        if state.get(node) == 2:
+            return False
+        state[node] = 1
+        for dep in graph.get(node, []):
+            if visit(dep):
+                return True
+        state[node] = 2
+        return False
+
+    return any(visit(node) for node in graph)
+
+
+def validate_expansion_plan(new_tickets, manifest_data, cfg):
+    """§16.1 stage 2 (Review): deterministic gates first (unique ^T\\d+$ ids,
+    non-overlapping scope_files, verify_cmd prefix/tests/-q rules, legal
+    acyclic depends_on), then the planner critique gate and the complexity
+    cap. Returns (errors, revised); bloated tickets carry runtime-only
+    sub_steps and keep their manifest-valid parent id."""
+    errors = []
+    existing_ids = {t.get("id") for t in manifest_data.get("tickets", [])
+                    if isinstance(t, dict)}
+    seen = set()
+    scope_owner = {}
+    revised = []
+    for i, t in enumerate(new_tickets):
+        if not isinstance(t, dict):
+            errors.append(f"plan ticket {i}: must be an object")
+            continue
+        tid = t.get("id")
+        if not _nonempty_str(tid) or not config.TICKET_ID_RE.fullmatch(tid):
+            errors.append(f"plan ticket {i}: id {tid!r} invalid "
+                          "(pattern ^T\\d+$)")
+            continue
+        if tid in existing_ids or tid in seen:
+            errors.append(f"plan ticket {tid}: duplicate id")
+            continue
+        seen.add(tid)
+        scope = t.get("scope_files")
+        if (not isinstance(scope, list) or not scope
+                or not all(_nonempty_str(s) for s in scope)):
+            errors.append(f"plan ticket {tid}: scope_files must be a "
+                          "non-empty list of strings")
+            continue
+        bad = [s for s in scope if s in scope_owner]
+        if bad:
+            errors.append(f"plan ticket {tid}: scope_files overlap with "
+                          f"{scope_owner[bad[0]]} on {bad}")
+            continue
+        for s in scope:
+            scope_owner[s] = tid
+        verify = t.get("verify_cmd")
+        v = verify.strip() if _nonempty_str(verify) else ""
+        if (not v.startswith(config.VERIFY_PREFIX) or not v.endswith("-q")
+                or "tests/" not in v):
+            errors.append(f"plan ticket {tid}: verify_cmd must start with "
+                          f"{config.VERIFY_PREFIX!r}, reference tests/, and "
+                          "end with '-q'")
+            continue
+        deps = t.get("depends_on", [])
+        if not isinstance(deps, list) or not all(_nonempty_str(d) for d in deps):
+            errors.append(f"plan ticket {tid}: depends_on must be a list "
+                          "of strings")
+            continue
+        revised.append(dict(t))
+    all_ids = existing_ids | seen
+    for t in revised:
+        for d in t.get("depends_on", []):
+            if d not in all_ids:
+                errors.append(f"plan ticket {t['id']}: depends_on unknown "
+                              f"id {d!r}")
+    graph = {t["id"]: [d for d in t.get("depends_on", []) if d in seen]
+             for t in revised}
+    if _plan_has_cycle(graph):
+        errors.append("plan tickets: dependency cycle among "
+                      + ", ".join(sorted(graph)))
+    if not errors:
+        critique = _expansion_critique(cfg, revised)
+        split_bar_notes = 600 if critique == "split" else 1200
+        split_bar_tests = 6 if critique == "split" else 12
+        for t in revised:
+            notes = str(t.get("notes", "") or "")
+            tc = t.get("test_count")
+            tc_int = tc if isinstance(tc, int) and not isinstance(tc, bool) else None
+            bloat = ((tc_int is not None and tc_int > split_bar_tests)
+                     or len(notes) > split_bar_notes)
+            if bloat:
+                t["sub_steps"] = _split_plan_ticket(t)
+    return errors, revised
+
+
+def commit_expansion_red_tests(cfg, wt_dir, round_num, tickets):
+    """§16.1 stage 3 (Act, red first): author complete test suites through
+    the planner seam, gate them (validate_test_source + collect-only), and
+    commit `test(expand-<round>): ...`. A gate failure leaves no commit."""
+    import architect_compiler  # lazy: keeps the documented dep order intact
+    wt_dir = Path(wt_dir)
+    errors = []
+    written = []
+    cto = cfg["runtime"]["cmd_timeout_sec"]
+    for t in tickets:
+        tid = t.get("id", "?")
+        candidates = re.findall(r"(tests/[^\s]+\.py)", t.get("verify_cmd", ""))
+        rel = candidates[0] if candidates else f"tests/test_{tid.lower()}.py"
+        try:
+            ensure_server(cfg, "planner_and_triage")
+            url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+            role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+            prompt = (
+                f"Ticket {tid} ({t.get('title', '')}) acceptance criteria:\n"
+                f"{t.get('notes', '')}\n"
+                f"Write the COMPLETE pytest suite for {rel} (the file its "
+                "verify_cmd runs). Reply with the raw Python source only - no "
+                "markdown fences, no explanation. Use tmp_path for filesystem "
+                "state; never call time.sleep; never hardcode root paths."
+            )
+            raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                                  temperature=role_temp,
+                                  timeout=cfg["runtime"]["chat_timeout_sec"])
+            src = re.sub(r"<think>.*?</think>", "", raw or "",
+                         flags=re.DOTALL).strip()
+            fence = re.match(r"^```[a-zA-Z0-9_]*\n(.*)\n```$", src,
+                             flags=re.DOTALL)
+            if fence:
+                src = fence.group(1).strip()
+        except Exception as exc:
+            errors.append(f"{tid}: planner unavailable ({exc})")
+            continue
+        verrors = architect_compiler.validate_test_source(src)
+        if verrors:
+            errors.append(f"{tid}: {rel}: " + "; ".join(verrors))
+            continue
+        dest = wt_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(dest, src + ("\n" if not src.endswith("\n") else ""))
+        written.append(rel)
+    if errors or not written:
+        if not errors:
+            errors.append("no test files were authored")
+        return {"ok": False, "errors": errors, "written": written}
+    rc, out = run_cmd(cfg["verify"]["sanity_collect_cmd"], cwd=wt_dir,
+                      shell=True, env=verify_env(wt_dir), timeout=cto)
+    if rc != 0:
+        return {"ok": False,
+                "errors": ["collect-only gate failed: " + boa.clip(out, 0, 500)],
+                "written": written}
+    msg = "test(expand-%d): %s" % (
+        round_num, ", ".join(t.get("id", "?") for t in tickets))
+    add_rc, add_out = run_cmd(["git", "add", "--", *written], cwd=wt_dir,
+                              timeout=cto)
+    if add_rc != 0:
+        return {"ok": False, "errors": ["git add failed: " + add_out],
+                "written": written}
+    commit_rc, commit_out = run_cmd(["git", "commit", "-m", msg], cwd=wt_dir,
+                                    timeout=cto)
+    if commit_rc != 0:
+        return {"ok": False, "errors": ["git commit failed: " + commit_out],
+                "written": written}
+    return {"ok": True, "errors": [], "written": written}
+
+
+def _scan_expansion_tests(cfg, wt_dir, tickets):
+    """AST + pytest verification: every public function in the round's
+    scope_files is exercised by some test source, no trivial 'assert True',
+    and every scoped verify reports 0 skipped (§16.1 stage 5)."""
+    wt_dir = Path(wt_dir)
+    issues = []
+    test_sources = []
+    tests_dir = wt_dir / "tests"
+    if tests_dir.is_dir():
+        for p in sorted(tests_dir.rglob("*.py")):
+            if p.is_file():
+                try:
+                    test_sources.append(
+                        p.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    continue
+    joined = "\n".join(test_sources)
+    for src in test_sources:
+        if re.search(r"\bassert\s+True\b", src):
+            issues.append("trivial assertion: a test file contains "
+                          "'assert True'")
+    for t in tickets:
+        tid = t.get("id", "?")
+        for rel in t.get("scope_files", []):
+            p = wt_dir / rel
+            if not p.is_file() or not rel.endswith(".py"):
+                continue
+            try:
+                tree = ast.parse(p.read_text(encoding="utf-8"))
+            except SyntaxError as exc:
+                issues.append(f"{tid}: {rel}: syntax error: {exc}")
+                continue
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.FunctionDef)
+                        and not node.name.startswith("_")
+                        and node.name not in joined):
+                    issues.append(f"{tid}: public function {node.name} ({rel}) "
+                                  "is not exercised by any test")
+        rc, out = run_scoped_verify(wt_dir, t,
+                                    timeout=cfg["runtime"]["cmd_timeout_sec"])
+        parsed = boa.parse_verify_output(rc, out,
+                                         cfg["verify"]["zero_skip_patterns"])
+        if parsed["skipped_count"] > 0 or parsed["violation"]:
+            issues.append(f"{tid}: scoped verify reports skipped tests "
+                          f"(skipped={parsed['skipped_count']})")
+    return {"ok": not issues, "issues": issues, "retried": False}
+
+
+def _harden_expansion_tests(cfg, wt_dir, tickets, issues):
+    """The ONE targeted retry: regenerate only the flagged test files."""
+    import architect_compiler  # lazy: keeps the documented dep order intact
+    wt_dir = Path(wt_dir)
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+        rewritten = False
+        done = set()
+        for t in tickets:
+            for rel in re.findall(r"(tests/[^\s]+\.py)", t.get("verify_cmd", "")):
+                if rel in done:
+                    continue
+                done.add(rel)
+                p = wt_dir / rel
+                current = p.read_text(encoding="utf-8") if p.is_file() else ""
+                prompt = (
+                    f"Ticket {t.get('id', '?')}'s test file {rel} was flagged "
+                    "by review-tests:\n"
+                    + "\n".join("- " + i for i in issues)
+                    + f"\nCurrent source:\n{current}\n"
+                    "Reply with the COMPLETE hardened pytest source for this "
+                    "file only (raw Python, no fences): every public function "
+                    "exercised, zero trivial assertions, zero skips."
+                )
+                raw = chat_completion(
+                    url, model, [{"role": "user", "content": prompt}],
+                    temperature=role_temp,
+                    timeout=cfg["runtime"]["chat_timeout_sec"])
+                src = re.sub(r"<think>.*?</think>", "", raw or "",
+                             flags=re.DOTALL).strip()
+                if not src:
+                    continue
+                if architect_compiler.validate_test_source(src):
+                    continue  # a malformed rewrite never replaces a real file
+                p.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(p, src + ("\n" if not src.endswith("\n") else ""))
+                rewritten = True
+        return rewritten
+    except Exception:
+        return False
+
+
+def review_expansion_tests(cfg, wt_dir, tickets):
+    """§16.1 stage 5 (Review-Tests): scan, then at most one targeted
+    test-hardening retry before the round is marked done."""
+    result = _scan_expansion_tests(cfg, wt_dir, tickets)
+    if result["ok"]:
+        return result
+    if _harden_expansion_tests(cfg, wt_dir, tickets, result["issues"]):
+        result = _scan_expansion_tests(cfg, wt_dir, tickets)
+        result["retried"] = True
+    return result
+
+
+def run_expansion_ticket(cfg, wt_dir, ticket, round_num):
+    """§16.1 stage 4 (Test): execute ONE expansion ticket in its own
+    isolated worktree (branch agent/expand-<round>-<id>); merge green with
+    --no-ff, discard a stalled branch+worktree so earlier greens stay clean.
+    Returns {"ok", "detail", "branch", "attempts"}."""
+    wt_dir = Path(wt_dir)
+    tid = ticket.get("id", "?")
+    branch = f"agent/expand-{round_num}-{tid}"
+    isolated = wt_dir.parent / f"{wt_dir.name}-expand-{round_num}-{tid}"
+    cto = cfg["runtime"]["cmd_timeout_sec"]
+    rc, out = run_cmd(["git", "worktree", "add", str(isolated), "-b", branch],
+                      cwd=wt_dir, timeout=cto)
+    if rc != 0:
+        return {"ok": False, "detail": "worktree isolation failed: " + out,
+                "branch": branch, "attempts": []}
+    try:
+        shared_venv = wt_dir / ".venv"
+        if shared_venv.exists() and not (isolated / ".venv").exists():
+            (isolated / ".venv").symlink_to(shared_venv)
+        if ticket.get("sub_steps"):
+            ok, detail, attempts = _run_substeps(
+                cfg, isolated, ticket, ticket["sub_steps"],
+                reason="stage-2 complexity split")
+        else:
+            ok, detail, attempts = execute_ticket(cfg, isolated, ticket)
+    except Exception as exc:  # isolation guarantees wt_dir stays pristine
+        ok, detail, attempts = False, f"expansion ticket crashed: {exc}", []
+    if ok:
+        rc, out = run_cmd(["git", "merge", "--no-ff", branch], cwd=wt_dir,
+                          timeout=cto)
+        if rc != 0:
+            run_cmd(["git", "worktree", "remove", "--force", str(isolated)],
+                    cwd=wt_dir, timeout=cto)
+            return {"ok": False, "detail": "merge failed: " + out,
+                    "branch": branch, "attempts": attempts}
+        run_cmd(["git", "worktree", "remove", "--force", str(isolated)],
+                cwd=wt_dir, timeout=cto)
+        run_cmd(["git", "branch", "-D", branch], cwd=wt_dir, timeout=cto)
+        return {"ok": True, "detail": detail, "branch": branch,
+                "attempts": attempts}
+    # stalled: discard branch and worktree so the checkpoint stays untouched
+    run_cmd(["git", "worktree", "remove", "--force", str(isolated)],
+            cwd=wt_dir, timeout=cto)
+    run_cmd(["git", "branch", "-D", branch], cwd=wt_dir, timeout=cto)
+    return {"ok": False, "detail": detail, "branch": branch,
+            "attempts": attempts}
+
+
+def run_expansion_round(cfg, wt_dir, manifest_data, round_num):
+    """§16.1: one full 5-stage expansion round. Returns the tickets added to
+    the runtime manifest (empty on saturation, cutoff, rounds_max, gates)."""
+    exp = cfg.get("expansion", {})
+    if (not exp.get("enabled", False) or cfg.get("polish_only")
+            or past_cutoff(cfg) or round_num > exp.get("rounds_max", 0)):
         return []
-    print("[expand] deferred: the 4-stage expansion loop lands in T8 (ARCHITECTURE.md §4)")
-    return []
+    wt_dir = Path(wt_dir)
+    cto = cfg["runtime"]["cmd_timeout_sec"]
+    state = _load_expansion_state(wt_dir)
+    entry = {"round": round_num, "base_sha": "", "stages": {},
+             "tickets": [], "done_expanding": False}
+    state["rounds"].append(entry)
+
+    # checkpoint: the SHA a stalled ticket can never dirty (§16.1)
+    rc, out = run_cmd(["git", "rev-parse", "HEAD"], cwd=wt_dir, timeout=cto)
+    entry["base_sha"] = out.strip() if rc == 0 else ""
+
+    # stage 1: plan
+    plan = plan_expansion(cfg, wt_dir, manifest_data, round_num)
+    if plan.get("done_expanding"):
+        entry["done_expanding"] = True
+        entry["stages"]["plan"] = "done_expanding (saturation)"
+        _save_expansion_state(wt_dir, state)
+        _append_round_trace(wt_dir, entry, round_num)
+        return []
+    plan_tickets = plan.get("tickets") or []
+    entry["stages"]["plan"] = (f"{len(plan_tickets)} ticket(s) proposed"
+                               if plan_tickets else "no tickets proposed")
+    if not plan_tickets:
+        _save_expansion_state(wt_dir, state)
+        _append_round_trace(wt_dir, entry, round_num)
+        return []
+
+    # stage 2: review
+    errs, revised = validate_expansion_plan(plan_tickets, manifest_data, cfg)
+    if errs:
+        entry["stages"]["review"] = "rejected: " + "; ".join(errs)[:500]
+        _save_expansion_state(wt_dir, state)
+        _append_round_trace(wt_dir, entry, round_num)
+        return []
+    entry["stages"]["review"] = f"{len(revised)} ticket(s) approved"
+
+    # stage 3: act (red first)
+    gate = commit_expansion_red_tests(cfg, wt_dir, round_num, revised)
+    if not gate.get("ok"):
+        entry["stages"]["act"] = ("red-commit gate failed: "
+                                  + "; ".join(gate.get("errors", []))[:500])
+        _save_expansion_state(wt_dir, state)
+        _append_round_trace(wt_dir, entry, round_num)
+        return []
+    entry["stages"]["act"] = "red tests committed: " + ", ".join(
+        gate.get("written", []))
+
+    # stage 4: test (per-ticket isolated worktrees)
+    manifest_data.setdefault("tickets", []).extend(revised)
+    for t in revised:
+        t.setdefault("status", "pending")
+        t.setdefault("result", "")
+    results = []
+    for t in revised:
+        res = run_expansion_ticket(cfg, wt_dir, t, round_num)
+        t["status"] = "done" if res["ok"] else "blocked"
+        t["result"] = str(res["detail"])[:2000]
+        results.append((t.get("id", "?"), res["ok"]))
+    entry["stages"]["test"] = "; ".join(
+        f"{tid}:{'ok' if ok else 'stalled'}" for tid, ok in results)
+    entry["tickets"] = [t.get("id", "?") for t in revised]
+
+    # stage 5: review-tests
+    review = review_expansion_tests(cfg, wt_dir, revised)
+    if not review["ok"]:
+        for t in revised:
+            t["result"] = (str(t.get("result", "")) + " | review-issues: "
+                           + "; ".join(review["issues"])[:800])
+    entry["stages"]["review_tests"] = (
+        "ok" if review["ok"]
+        else "issues: " + "; ".join(review["issues"])[:500])
+    _save_expansion_state(wt_dir, state)
+    _append_round_trace(wt_dir, entry, round_num)
+    return revised
+
+
+def maybe_expand_scope(cfg, wt_dir, manifest_data, round_num):
+    """§16.1: the expansion hook. Delegates to the 5-stage
+    run_expansion_round; returns the tickets added to the manifest (empty on
+    saturation, cutoff, rounds_max, polish_only, or a failed gate)."""
+    return run_expansion_round(cfg, wt_dir, manifest_data, round_num)
 
 
 def run_morning_triage(cfg, wt_dir, manifest_data, branch):
@@ -920,6 +1796,154 @@ def run_morning_triage(cfg, wt_dir, manifest_data, branch):
             append_lesson(wt_dir, t.get("id", ""), line)
 
 
+# ---------------------------------------------------------------------------
+# §17.2 morning report + next-step prompt handoff (T41)
+# ---------------------------------------------------------------------------
+
+_CATEGORY_LINE_RE = re.compile(r"^#{2,4}\s*(?:\d+[.)]\s*)?(.+?)\s*$")
+_BULLET_LINE_RE = re.compile(r"^[-*]\s+(.*)$")
+
+
+def _parse_categorized_items(raw):
+    """Parse the planner's categorized markdown into (category, item) pairs,
+    capped at 5 high-impact items total (§17.2)."""
+    items = []
+    current = None
+    for ln in (raw or "").splitlines():
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            m = _CATEGORY_LINE_RE.match(stripped)
+            name = (m.group(1) if m else stripped.lstrip("# ").strip()).lower()
+            current = None
+            for cat in NEXT_STEP_CATEGORIES:
+                if cat.lower() in name:
+                    current = cat
+                    break
+            continue
+        m = _BULLET_LINE_RE.match(stripped)
+        if m and current is not None:
+            items.append((current, m.group(1).strip()))
+    return items[:5]
+
+
+def _render_next_step_items(items):
+    lines = []
+    current = None
+    for cat, item in items:
+        if cat != current:
+            if current is not None:
+                lines.append("")
+            lines.append("### " + cat)
+            current = cat
+        lines.append("- " + item)
+    return "\n".join(lines)
+
+
+def _fallback_next_step_items(candidates):
+    """Deterministic handoff when the planner is unavailable: one item per
+    blocked/open ticket (capped), or a single generic polish item."""
+    items = []
+    for t in candidates[:5]:
+        items.append((NEXT_STEP_CATEGORIES[0],
+                      "Review ticket %s (%s): %s" % (
+                          t.get("id", "?"), t.get("status", "?"),
+                          boa.clip(str(t.get("result", "") or "(no result)"),
+                                   0, 160))))
+    if not items:
+        items.append((NEXT_STEP_CATEGORIES[0],
+                      "Polish pass: review the weakest module against "
+                      "LESSONS.md and tighten its tests."))
+    return items
+
+
+def _build_next_step_prompt(cfg, wt_dir, manifest_data):
+    """The planner-authored CLINE_PROMPT handoff; deterministic fallback
+    offline. Skips done tickets and feeds LESSONS.md rejections back in."""
+    tickets = (manifest_data.get("tickets", [])
+               if isinstance(manifest_data, dict) else [])
+    candidates = [t for t in tickets if t.get("status") != "done"]
+    lessons = []
+    lp = Path(wt_dir) / "LESSONS.md"
+    if lp.is_file():
+        try:
+            lessons = [ln.strip() for ln in
+                       lp.read_text(encoding="utf-8").splitlines()
+                       if ln.strip().startswith("- ")]
+        except OSError:
+            lessons = []
+    try:
+        ensure_server(cfg, "planner_and_triage")
+        url, model = config.resolve_endpoint(cfg, "planner_and_triage")
+        role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
+        blob = "\n".join(
+            "- %s [%s]: %s" % (t.get("id", "?"), t.get("status", "?"),
+                               boa.clip(str(t.get("result", "") or ""), 0, 200))
+            for t in candidates) or "- (no open tickets)"
+        lessons_blob = "\n".join(lessons) or "- (none)"
+        prompt = (
+            "CLINE_PROMPT\n"
+            "You are continuing this project's autonomous upgrade. Based on "
+            "the run below, propose the NEXT-STEP Upgrade & Polish work.\n"
+            f"## Open tickets\n{blob}\n"
+            "## Rejected approaches (LESSONS.md - do NOT repeat)\n"
+            f"{lessons_blob}\n"
+            "Propose 3-5 high-impact items IN TOTAL, categorized under "
+            "exactly these three headings (markdown ## headers, one bullet "
+            "per item): Code Improvements & Refactoring; Intuitively "
+            "Missed Features; Visual & General UX Polish. Skip already-done "
+            "tickets."
+        )
+        raw = chat_completion(url, model, [{"role": "user", "content": prompt}],
+                              temperature=role_temp,
+                              timeout=cfg["runtime"]["chat_timeout_sec"])
+        items = _parse_categorized_items(raw or "")
+    except Exception:
+        items = []
+    if not items:
+        items = _fallback_next_step_items(candidates)
+    return "CLINE_PROMPT\n" + _render_next_step_items(items)
+
+
+def write_morning_report(cfg, wt_dir, manifest_data, branch):
+    """§17.2: write MORNING_REPORT.md - run summary, the 5-stage expansion
+    trace with expansion_round_<N>_base checkpoints, and the Next-Step
+    Upgrade & Polish Prompt handoff. Returns the report text."""
+    wt_dir = Path(wt_dir)
+    tickets = (manifest_data.get("tickets", [])
+               if isinstance(manifest_data, dict) else [])
+    done = [t for t in tickets if t.get("status") == "done"]
+    blocked = [t for t in tickets if t.get("status") == "blocked"]
+    skipped = [t for t in tickets if t.get("status") == "skipped_dep"]
+    lines = ["# Morning Report", "", f"Branch: {branch}", "",
+             "## Run Summary", "",
+             f"- done: {len(done)}",
+             f"- blocked: {len(blocked)}",
+             f"- skipped: {len(skipped)}", ""]
+    for t in tickets:
+        lines.append("- %s [%s]: %s" % (
+            t.get("id", "?"), t.get("status", "?"),
+            boa.clip(str(t.get("result", "") or ""), 0, 300)))
+    lines += ["", "## Expansion Rounds", ""]
+    rounds = _load_expansion_state(wt_dir).get("rounds") or []
+    if not rounds:
+        lines.append("- no expansion rounds ran")
+    for r in rounds:
+        n = r.get("round")
+        suffix = " (done_expanding)" if r.get("done_expanding") else ""
+        lines.append("- expansion_round_%s_base %s%s" % (
+            n, r.get("base_sha", ""), suffix))
+        for stage in EXPANSION_LIFECYCLE:
+            lines.append("  - %s: %s" % (
+                stage, (r.get("stages") or {}).get(stage, "-")))
+    lines += ["", NEXT_STEP_HEADER, "",
+              _build_next_step_prompt(cfg, wt_dir, manifest_data), ""]
+    text = "\n".join(lines)
+    atomic_write(wt_dir / REPORT_FILENAME, text)
+    return text
+
+
 def main(repo_root=None, config_path=None):
     repo_root = Path(repo_root) if repo_root else Path.cwd()
     if config_path:
@@ -941,6 +1965,7 @@ def main(repo_root=None, config_path=None):
     wt_tasks_path = wt_dir / "tasks.json"
     tickets = manifest_data["tickets"]
     pass_num = 1
+    expansion_round = 0
     try:
         while not past_cutoff(cfg):
             pending = [t for t in tickets if t.get("status") == "pending"]
@@ -949,7 +1974,9 @@ def main(repo_root=None, config_path=None):
                     pass_num += 1
                     atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
                     continue
-                added = maybe_expand_scope(cfg, wt_dir, manifest_data, 0)
+                added = maybe_expand_scope(cfg, wt_dir, manifest_data,
+                                           expansion_round)
+                expansion_round += 1
                 if not added:
                     break
                 tickets.extend(added)
@@ -972,13 +1999,22 @@ def main(repo_root=None, config_path=None):
                     print(f"=== Skipping {ticket['id']} (unmet deps: {unmet}) ===")
                     continue
                 print(f"=== Running {ticket['id']}: {ticket['title']} ===")
-                ok, detail, attempts = execute_ticket(cfg, wt_dir, ticket)
+                telemetry = {}
+                ok, detail, attempts = execute_ticket(cfg, wt_dir, ticket,
+                                                      telemetry=telemetry)
+                record_ticket_telemetry(
+                    repo_root, ticket["id"],
+                    prompt_tokens=telemetry.get("prompt_tokens", 0),
+                    completion_tokens=telemetry.get("completion_tokens", 0),
+                    elapsed_sec=telemetry.get("elapsed_sec", 0.0),
+                    gpu_temp=telemetry.get("peak_gpu_temp_c"))
                 ticket["status"] = "done" if ok else "blocked"
                 ticket["result"] = detail
                 attach_scorecard(ticket, attempts)
                 atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
                 print(f" -> {ticket['status'].upper()}: {detail}")
         run_morning_triage(cfg, wt_dir, manifest_data, branch)
+        write_morning_report(cfg, wt_dir, manifest_data, branch)
         print(f"Worktree: {wt_dir} (branch {branch})")
     finally:
         stop_active_server(cfg)

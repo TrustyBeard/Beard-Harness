@@ -763,6 +763,23 @@ def _remove_worktree(source_dir, worktree, run_cmd):
         pass
 
 
+def _expand_cleanup_worktree(source_dir, worktree, run_cmd):
+    """Remove the workflow worktree; untracked artifacts (e.g. a copied
+    .venv) mean a plain remove fails, so force and prune as fallbacks."""
+    run_cmd(["git", "worktree", "remove", "--force", str(worktree)],
+            cwd=str(source_dir), timeout=180)
+    _prune_worktree(source_dir, run_cmd)
+
+
+def _prune_worktree(source_dir, run_cmd):
+    """Drop stale worktree metadata (dirs pruned earlier) so the worktree
+    list never shows leftovers after a successful compile/expand."""
+    try:
+        run_cmd(["git", "worktree", "prune"], cwd=str(source_dir), timeout=180)
+    except Exception:
+        pass
+
+
 def compile_project_continuation(cfg, transcript, target_dir, chat,
                                  run_cmd=None, custom_rules=None):
     """Continue an existing project: backup, branch, compile, merge.
@@ -849,6 +866,124 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
 
 
 continue_project = compile_project_continuation
+
+
+_EXPAND_CLIP = 8000
+
+
+def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
+    """§17.1: grow an existing project's scope on demand.
+
+    Mirrors the compile-continuation isolation pattern under every §15.1
+    rule: ``prepare_target`` worktree isolation, the guarded
+    ``backup_existing_project`` snapshot, strict validators on the chat
+    seam's output (``validate_architecture_md`` / ``validate_project_manifest``
+    / ``validate_test_source``), a workflow-branch commit and a
+    ``--no-ff`` merge back into the source checkout. A failed write-guard
+    gate raises ``write_guard.WriteGuardError`` before any byte moves.
+    Returns the continuation-shaped dict: ok, manifest, errors, written,
+    mode, target, source, branch, worktree_path, backup_dir, backed_up,
+    merged.
+    """
+    write_guard.assert_write_guard_verified()
+    run = run_cmd or default_run_cmd
+    ideas = str(feature_ideas or "").strip()
+    base = {"ok": False, "manifest": None, "errors": [], "written": [],
+            "mode": None, "target": str(target_dir), "source": str(target_dir),
+            "branch": None, "worktree_path": None, "backup_dir": None,
+            "backed_up": [], "merged": False}
+    if not ideas:
+        return {**base, "errors": ["feature_ideas is required"]}
+    prepared = prepare_target(target_dir, run_cmd=run)
+    if not prepared.get("ok"):
+        return {**base, "errors": [prepared.get("error") or "prepare_target failed"]}
+    source, dest = str(target_dir), prepared["target"]
+    branch = prepared.get("branch")
+    worktree_path = (prepared.get("worktree_path")
+                     or (dest if prepared.get("mode") == "worktree" else None))
+    base.update(mode=prepared.get("mode"), target=dest,
+                branch=branch, worktree_path=worktree_path)
+    backup = backup_existing_project(dest)
+    if not backup.get("ok"):
+        return {**base, "errors": [backup.get("error") or "backup failed"]}
+    base["backup_dir"] = backup.get("backup_dir")
+    base["backed_up"] = backup.get("backed_up", [])
+    ctx = load_existing_context(dest) or {}
+    arch_now = boa.clip(str(ctx.get("architecture_md", "")), _EXPAND_CLIP, 0)
+    repo_map = str(ctx.get("repo_map", ""))
+    tasks_now = json.dumps(ctx.get("tasks_json", {}), indent=1)
+    prompt = (
+        ARCHITECT_SYSTEM_PROMPT
+        + "\n\nExpand the scope of this existing project with the user's new "
+        "feature ideas. Output the COMPLETE updated files as <file path=...> "
+        "blocks: ARCHITECTURE.md (every required section, new features "
+        "integrated) and tasks.json (a full manifest continuing the ticket "
+        "id sequence; existing tickets stay listed with their current "
+        "status). Add tests/test_*.py blocks only when new tests are needed.\n"
+        f"## Feature ideas\n{ideas}\n"
+        f"## Current ARCHITECTURE.md\n{arch_now}\n"
+        f"## Current tasks.json\n{tasks_now}\n"
+        f"## Repo map\n{repo_map}\n"
+    )
+    raw = chat(prompt)
+    if not isinstance(raw, str):
+        raw = str(raw or "")
+    blocks = extract_file_blocks(raw)
+    errors = []
+    written = []
+    new_arch = blocks.get("ARCHITECTURE.md")
+    new_tasks_raw = blocks.get("tasks.json")
+    if new_arch is None:
+        errors.append("no <file path=\"ARCHITECTURE.md\"> block in the reply")
+    else:
+        errors.extend(f"ARCHITECTURE.md: {e}"
+                      for e in validate_architecture_md(new_arch))
+    manifest = None
+    if new_tasks_raw is None:
+        errors.append("no <file path=\"tasks.json\"> block in the reply")
+    else:
+        try:
+            manifest = json.loads(new_tasks_raw)
+        except ValueError as exc:
+            errors.append(f"tasks.json: JSON error: {exc}")
+    for rel, content in blocks.items():
+        if rel.startswith("tests/") and rel.endswith(".py"):
+            errors.extend(f"{rel}: {e}" for e in validate_test_source(content))
+    if ctx.get("tasks_json") and manifest is not None:
+        manifest = _merge_manifest(ctx["tasks_json"], manifest)
+    if manifest is not None:
+        errors.extend(f"tasks.json: {e}" for e in validate_project_manifest(manifest))
+    if errors:
+        return {**base, "errors": errors}
+    # validators passed: write inside the isolated worktree, then commit+merge
+    if new_arch is not None:
+        atomic_write_text(Path(dest) / "ARCHITECTURE.md", new_arch)
+        written.append("ARCHITECTURE.md")
+    if manifest is not None:
+        _atomic_write_json(Path(dest) / "tasks.json", manifest)
+        written.append("tasks.json")
+    for rel, content in blocks.items():
+        if rel.startswith("tests/") and rel.endswith(".py"):
+            p = Path(dest) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(p, content)
+            written.append(rel)
+    if prepared.get("mode") != "worktree":
+        return {**base, "ok": True, "manifest": manifest, "errors": [],
+                "written": written}
+    committed = commit_workflow_branch(dest, written, branch, run_cmd=run,
+                                       message="architect: expand scope")
+    if not committed.get("ok"):
+        return {**base, "manifest": manifest, "written": written,
+                "errors": [committed.get("error") or "commit failed"]}
+    merged = ({"ok": True, "merged": True} if not committed.get("committed")
+              else merge_workflow_branch(source, branch, run_cmd=run))
+    if not merged.get("ok"):
+        return {**base, "manifest": manifest, "written": written,
+                "errors": [merged.get("error") or "merge failed"]}
+    _expand_cleanup_worktree(source, dest, run)
+    return {**base, "ok": True, "manifest": manifest, "errors": [],
+            "written": written, "merged": True}
 
 
 def _atomic_write_json(path, data) -> None:

@@ -196,14 +196,20 @@ def test_build_substep_prompt_folds_in_prior_summary(tmp_path):
 # execute_ticket: the budget + stall triggers
 # --------------------------------------------------------------------------
 
-def _fake_run_verify_pass(monkeypatch, fail=False):
+def _fake_run_verify_pass(monkeypatch, fail=False, fail_first=False):
+    """Fake runner: pytest verify results are scripted; git commands short
+    circuit to success so tmp_path never needs to be a repo."""
     real_run = harness.run_cmd
+    calls = {"n": 0}
 
     def fake_run(cmd, cwd, shell=False, timeout=180, env=None):
         if shell and "pytest" in str(cmd):
-            if fail:
+            calls["n"] += 1
+            if fail or (fail_first and calls["n"] == 1):
                 return 1, "1 failed in 0.01s"
             return 0, "2 passed in 0.01s"
+        if isinstance(cmd, list) and cmd and cmd[0] == "git":
+            return 0, ""
         return real_run(cmd, cwd=cwd, shell=shell, timeout=timeout, env=env)
 
     monkeypatch.setattr(harness, "run_cmd", fake_run)
@@ -213,7 +219,8 @@ def test_execute_ticket_budget_gate_decomposes(tmp_path, seams, monkeypatch):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.py").write_text("A_CONTENT = 1\n", encoding="utf-8")
     (tmp_path / "src" / "b.py").write_text("B_CONTENT = 2\n", encoding="utf-8")
-    _fake_run_verify_pass(monkeypatch)
+    # the pre-check verify fails so the budget gate is what decides
+    _fake_run_verify_pass(monkeypatch, fail_first=True)
     cfg = _cfg()
     cfg["escalation"]["max_implementer_tokens"] = 50  # tiny budget -> trigger
     prompts = []
@@ -230,7 +237,8 @@ def test_execute_ticket_budget_gate_decomposes(tmp_path, seams, monkeypatch):
     assert ok is True
     assert "Decomposed" in detail or "sub-step" in detail
     slice_prompts = [m for m in prompts
-                     if "Sub-step T9_s" in str(m[1].get("content", ""))]
+                     if len(m) > 1
+                     and "Sub-step T9_s" in str(m[1].get("content", ""))]
     assert len(slice_prompts) == 2  # both sub-steps ran, sequentially
     first_user = slice_prompts[0][1]["content"]
     assert "lines 1-20" in first_user
@@ -242,7 +250,8 @@ def test_execute_ticket_stall_trigger_decomposes(tmp_path, seams, monkeypatch):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.py").write_text("A = 0\n", encoding="utf-8")
     (tmp_path / "src" / "b.py").write_text("B = 0\n", encoding="utf-8")
-    _fake_run_verify_pass(monkeypatch)
+    # pre-check fails; only the post-decomposition full verify may pass
+    _fake_run_verify_pass(monkeypatch, fail_first=True)
     cfg = _cfg()  # budget stays 16000: only the stall trigger can fire
     state = {"impl_calls": 0}
 

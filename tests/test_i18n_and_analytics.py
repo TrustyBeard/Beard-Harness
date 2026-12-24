@@ -186,7 +186,7 @@ def test_execute_ticket_telemetry_kwarg_is_additive(tmp_path, monkeypatch):
 
     def fake_run(cmd, cwd, shell=False, timeout=180, env=None):
         if shell and "pytest" in str(cmd):
-            return 0, "1 passed in 0.01s"
+            return 1, "1 failed in 0.01s"  # pre-check fails; LLM never recovers
         return 0, ""
 
     monkeypatch.setattr(harness, "run_cmd", fake_run)

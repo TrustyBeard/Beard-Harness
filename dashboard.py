@@ -111,6 +111,245 @@ DEFAULT_STATE_FILE = ".harness_state.json"
 REPORT_FILENAME = "MORNING_REPORT.md"
 TASKS_FILENAME = "tasks.json"
 QUEUE_FILE = "projects_queue.json"
+ANALYTICS_FILENAME = ".harness_analytics.json"
+NEXT_STEP_HEADER = "## Next-Step Upgrade & Polish Prompt"
+
+# §17.3: pure-stdlib localization catalog (en/de/es). Embedded as JSON in
+# the single <script> block; every key below must exist in all three
+# languages (tests/test_i18n_and_analytics.py pins the completeness).
+I18N_CATALOG = {
+    "en": {
+        "lang_label": "Language",
+        "project_name": "Project Name",
+        "tab_monitor": "Monitor",
+        "tab_architect": "Architect Studio",
+        "tab_visualqa": "GUI Tester",
+        "purpose": "Builds and runs your coding projects for you. Describe an idea and it gets planned, built, tested, and run - while you sleep. Everything stays on your own machine.",
+        "finished_builds": "Finished Builds",
+        "finished_builds_sub": "Bring a completed build into your project",
+        "morning_report": "Morning Report",
+        "morning_report_sub": "What happened while you slept",
+        "your_tasks": "Your Tasks",
+        "gui_tester": "GUI Tester",
+        "gui_tester_sub": "Watch a native live walkthrough of every tab and button, then copy the UX prompt for the Architect Studio.",
+        "brainstorm": "1. Brainstorm With Systems Architect",
+        "clear_chat": "Clear Chat",
+        "build_files": "2. Build Your Project Files",
+        "build_files_sub": "We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.",
+        "put_to_work": "3. Put It to Work",
+        "expand_scope_title": "Expand Project Scope",
+        "expand_scope_sub": "Describe new features or improvements. The architect plans the expansion, validates it, and merges it back safely.",
+        "feature_ideas": "Feature ideas",
+        "expand_scope_ph": "Describe the features or improvements you want added",
+        "project_folder": "Project Folder",
+        "project_mode": "Project Mode",
+        "project_rules": "Project Rules (optional)",
+        "custom_rules_ph": "Describe your project's stack, libraries, naming, and domain rules",
+        "helper": "Helper",
+        "queue_order": "Order (1 = first)",
+        "start_now": "Start right away",
+        "expand_scope_btn": "Expand Scope",
+        "build_project_files": "Build Project Files",
+        "add_to_queue": "Add to Queue",
+        "send": "Send",
+        "test_gui_live": "Test GUI Live",
+        "stop_test": "Stop Test",
+        "copy_prompt": "Copy Prompt",
+        "send_studio": "Send to Architect Studio",
+        "copy_next_step": "Copy Next-Step Prompt",
+        "send_expand_scope": "Send to Expand Scope",
+        "next_step_title": "Next-Step Upgrade & Polish Prompt",
+        "next_step_ph": "The next-step prompt appears here after the run.",
+        "ux_prompt_title": "UX Prompt Output",
+        "ux_prompt_ph": "The CLINE_PROMPT-formatted UX/UI improvement prompt appears here after the live test.",
+        "gui_idle": "Idle - press Test GUI Live to start the walkthrough.",
+        "analytics_title": "Build Telemetry",
+        "analytics_sub": "Cumulative tokens, speed, and GPU heat per task",
+        "no_telemetry": "No telemetry yet - it appears here after the first run.",
+        "yes_merge": "Yes, merge it",
+        "cancel": "Cancel",
+        "yes_undo": "Yes, undo it",
+        "undo_merge": "Undo Last Merge",
+        "merge_confirm_text": "Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.",
+        "undo_confirm_text": "Undo the last merge? Your project goes back to how it was before the merge.",
+        "clear_confirm_text": "Clear the whole conversation? This cannot be undone.",
+        "guard_title": "Save blocked - your files are safe",
+        "guard_text": "The built-in safety tests for overwriting files did not pass, so nothing was saved to your project. Fix the problem shown below the warning, then try saving again.",
+        "guard_got_it": "Got it",
+        "load_rules": "Load Rules",
+        "save_rules": "Save Rules",
+        "yes_clear": "Yes, clear it",
+        "use_rules": "Use my project rules when building",
+        "existing_project": "Continue an existing project",
+        "new_project": "New project",
+        "project_rules_label": "Project rules",
+        "merge_test_cmd": "Test command that proves the build works",
+        "search_ph": "Search tasks by name",
+        "chat_ph": "Describe your idea, inputs, outputs, or constraints",
+        "status_done": "Done",
+        "status_blocked": "Blocked",
+        "status_failed": "Needs Help",
+        "status_pending": "Not Started",
+        "status_skipped_dep": "Waiting on another task",
+        "role_implementer": "Coding Helper",
+        "role_planner_and_triage": "Planning Helper",
+        "role_deep_audit": "Deep Review",
+    },
+    "de": {
+        "lang_label": "Sprache",
+        "project_name": "Projektname",
+        "tab_monitor": "Übersicht",
+        "tab_architect": "Architekt-Studio",
+        "tab_visualqa": "GUI-Tester",
+        "purpose": "Erstellt und startet deine Coding-Projekte für dich. Beschreibe eine Idee – sie wird geplant, gebaut, getestet und gestartet, während du schläfst. Alles bleibt auf deinem eigenen Rechner.",
+        "finished_builds": "Fertige Builds",
+        "finished_builds_sub": "Übernimm einen fertigen Build in dein Projekt",
+        "morning_report": "Morgenbericht",
+        "morning_report_sub": "Was in deiner Abwesenheit passiert ist",
+        "your_tasks": "Deine Aufgaben",
+        "gui_tester": "GUI-Tester",
+        "gui_tester_sub": "Sieh dir eine native Live-Führung durch jeden Tab und jede Schaltfläche an und kopiere dann den UX-Prompt für das Architekt-Studio.",
+        "brainstorm": "1. Brainstorming mit dem Systemarchitekten",
+        "clear_chat": "Chat löschen",
+        "build_files": "2. Projektdateien erstellen",
+        "build_files_sub": "Wir machen aus deiner Idee einen Projektplan, eine Aufgabenliste und automatische Tests. Deine vorhandenen Dateien werden zuerst gesichert.",
+        "put_to_work": "3. In Betrieb nehmen",
+        "expand_scope_title": "Projektumfang erweitern",
+        "expand_scope_sub": "Beschreibe neue Funktionen oder Verbesserungen. Der Architekt plant die Erweiterung, prüft sie und fügt sie sicher wieder ein.",
+        "feature_ideas": "Funktionsideen",
+        "expand_scope_ph": "Beschreibe die gewünschten Funktionen oder Verbesserungen",
+        "project_folder": "Projektordner",
+        "project_mode": "Projektmodus",
+        "project_rules": "Projektregeln (optional)",
+        "custom_rules_ph": "Beschreibe den Stack, die Bibliotheken, die Namensgebung und die Domänenregeln deines Projekts",
+        "helper": "Helfer",
+        "queue_order": "Reihenfolge (1 = zuerst)",
+        "start_now": "Sofort starten",
+        "expand_scope_btn": "Umfang erweitern",
+        "build_project_files": "Projektdateien erstellen",
+        "add_to_queue": "Zur Warteschlange hinzufügen",
+        "send": "Senden",
+        "test_gui_live": "GUI live testen",
+        "stop_test": "Test stoppen",
+        "copy_prompt": "Prompt kopieren",
+        "send_studio": "An das Architekt-Studio senden",
+        "copy_next_step": "Prompt für den nächsten Schritt kopieren",
+        "send_expand_scope": "An die Umfangserweiterung senden",
+        "next_step_title": "Prompt für den nächsten Ausbau und die Politur",
+        "next_step_ph": "Der Prompt für den nächsten Schritt erscheint hier nach dem Lauf.",
+        "ux_prompt_title": "UX-Prompt-Ausgabe",
+        "ux_prompt_ph": "Der UX/UI-Verbesserungsprompt im CLINE_PROMPT-Format erscheint hier nach dem Live-Test.",
+        "gui_idle": "Leerlauf – drücke GUI live testen, um die Führung zu starten.",
+        "analytics_title": "Build-Telemetrie",
+        "analytics_sub": "Kumulierte Tokens, Geschwindigkeit und GPU-Hitze pro Aufgabe",
+        "no_telemetry": "Noch keine Telemetrie – sie erscheint hier nach dem ersten Lauf.",
+        "yes_merge": "Ja, zusammenführen",
+        "cancel": "Abbrechen",
+        "yes_undo": "Ja, rückgängig machen",
+        "undo_merge": "Letzten Merge rückgängig",
+        "merge_confirm_text": "Den fertigen Build in dein Projekt zusammenführen? Ein Backup wird automatisch erstellt; du kannst es später rückgängig machen.",
+        "undo_confirm_text": "Den letzten Merge rückgängig machen? Dein Projekt geht auf den Zustand vor dem Merge zurück.",
+        "clear_confirm_text": "Die gesamte Unterhaltung löschen? Das kann nicht rückgängig gemacht werden.",
+        "guard_title": "Speichern blockiert – deine Dateien sind sicher",
+        "guard_text": "Die eingebauten Sicherheitstests für das Überschreiben von Dateien sind nicht durchgelaufen, daher wurde nichts gespeichert. Behebe das angezeigte Problem und versuche es erneut.",
+        "guard_got_it": "Verstanden",
+        "load_rules": "Regeln laden",
+        "save_rules": "Regeln speichern",
+        "yes_clear": "Ja, löschen",
+        "use_rules": "Meine Projektregeln beim Erstellen verwenden",
+        "existing_project": "Bestehendes Projekt fortsetzen",
+        "new_project": "Neues Projekt",
+        "project_rules_label": "Projektregeln",
+        "merge_test_cmd": "Testbefehl, der beweist, dass der Build funktioniert",
+        "search_ph": "Aufgaben nach Name durchsuchen",
+        "chat_ph": "Beschreibe deine Idee, Eingaben, Ausgaben oder Einschränkungen",
+        "status_done": "Erledigt",
+        "status_blocked": "Blockiert",
+        "status_failed": "Hilfe benötigt",
+        "status_pending": "Nicht gestartet",
+        "status_skipped_dep": "Wartet auf eine andere Aufgabe",
+        "role_implementer": "Coding-Helfer",
+        "role_planner_and_triage": "Planungs-Helfer",
+        "role_deep_audit": "Tiefenprüfung",
+    },
+    "es": {
+        "lang_label": "Idioma",
+        "project_name": "Nombre del proyecto",
+        "tab_monitor": "Monitor",
+        "tab_architect": "Estudio de Arquitecto",
+        "tab_visualqa": "Probador GUI",
+        "purpose": "Construye y ejecuta tus proyectos de programación por ti. Describe una idea y se planifica, construye, prueba y ejecuta mientras duermes. Todo permanece en tu propio ordenador.",
+        "finished_builds": "Construcciones terminadas",
+        "finished_builds_sub": "Introduce una construcción completa en tu proyecto",
+        "morning_report": "Informe matutino",
+        "morning_report_sub": "Lo que sucedió mientras dormías",
+        "your_tasks": "Tus tareas",
+        "gui_tester": "Probador GUI",
+        "gui_tester_sub": "Observa un recorrido en vivo por cada pestaña y botón, y luego copia el prompt de UX para el Estudio de Arquitecto.",
+        "brainstorm": "1. Lluvia de ideas con el Arquitecto de Sistemas",
+        "clear_chat": "Borrar chat",
+        "build_files": "2. Crear los archivos del proyecto",
+        "build_files_sub": "Convertimos tu idea en un plan, una lista de tareas y pruebas automáticas. Tus archivos existentes se respaldan primero.",
+        "put_to_work": "3. Ponerlo en marcha",
+        "expand_scope_title": "Ampliar el alcance del proyecto",
+        "expand_scope_sub": "Describe nuevas funciones o mejoras. El arquitecto planifica la ampliación, la valida y la integra de forma segura.",
+        "feature_ideas": "Ideas de funciones",
+        "expand_scope_ph": "Describe las funciones o mejoras que quieres añadir",
+        "project_folder": "Carpeta del proyecto",
+        "project_mode": "Modo del proyecto",
+        "project_rules": "Reglas del proyecto (opcional)",
+        "custom_rules_ph": "Describe el stack, las bibliotecas, la nomenclatura y las reglas del dominio de tu proyecto",
+        "helper": "Asistente",
+        "queue_order": "Orden (1 = primero)",
+        "start_now": "Empezar ahora",
+        "expand_scope_btn": "Ampliar alcance",
+        "build_project_files": "Crear archivos del proyecto",
+        "add_to_queue": "Añadir a la cola",
+        "send": "Enviar",
+        "test_gui_live": "Probar GUI en vivo",
+        "stop_test": "Detener prueba",
+        "copy_prompt": "Copiar prompt",
+        "send_studio": "Enviar al Estudio de Arquitecto",
+        "copy_next_step": "Copiar prompt del siguiente paso",
+        "send_expand_scope": "Enviar a ampliar alcance",
+        "next_step_title": "Prompt de mejora y pulido del siguiente paso",
+        "next_step_ph": "El prompt del siguiente paso aparece aquí después de la ejecución.",
+        "ux_prompt_title": "Salida del prompt de UX",
+        "ux_prompt_ph": "El prompt de mejora UX/UI en formato CLINE_PROMPT aparece aquí después de la prueba en vivo.",
+        "gui_idle": "Inactivo: pulsa Probar GUI en vivo para iniciar el recorrido.",
+        "analytics_title": "Telemetría de construcción",
+        "analytics_sub": "Tokens acumulados, velocidad y calor de GPU por tarea",
+        "no_telemetry": "Aún no hay telemetría: aparecerá aquí después de la primera ejecución.",
+        "yes_merge": "Sí, fusionar",
+        "cancel": "Cancelar",
+        "yes_undo": "Sí, deshacer",
+        "undo_merge": "Deshacer último merge",
+        "merge_confirm_text": "¿Fusionar la construcción terminada en tu proyecto? Se hace una copia de seguridad automática y puedes deshacerla después.",
+        "undo_confirm_text": "¿Deshacer el último merge? Tu proyecto vuelve a como estaba antes de la fusión.",
+        "clear_confirm_text": "¿Borrar toda la conversación? Esto no se puede deshacer.",
+        "guard_title": "Guardado bloqueado: tus archivos están a salvo",
+        "guard_text": "Las pruebas de seguridad integradas para sobrescribir archivos no pasaron, por lo que no se guardó nada. Corrige el problema mostrado y vuelve a intentarlo.",
+        "guard_got_it": "Entendido",
+        "load_rules": "Cargar reglas",
+        "save_rules": "Guardar reglas",
+        "yes_clear": "Sí, bórralo",
+        "use_rules": "Usar mis reglas del proyecto al construir",
+        "existing_project": "Continuar un proyecto existente",
+        "new_project": "Proyecto nuevo",
+        "project_rules_label": "Reglas del proyecto",
+        "merge_test_cmd": "Comando de prueba que demuestra que la construcción funciona",
+        "search_ph": "Buscar tareas por nombre",
+        "chat_ph": "Describe tu idea, entradas, salidas o restricciones",
+        "status_done": "Hecho",
+        "status_blocked": "Bloqueado",
+        "status_failed": "Necesita ayuda",
+        "status_pending": "Sin empezar",
+        "status_skipped_dep": "Esperando a otra tarea",
+        "role_implementer": "Ayuda de código",
+        "role_planner_and_triage": "Ayuda de planificación",
+        "role_deep_audit": "Revisión profunda",
+    },
+}
 GPU_TIMEOUT_SEC = 5
 GIT_TIMEOUT_SEC = 30
 MERGE_STATE_FILE = ".harness_merge_state.json"
@@ -1267,15 +1506,70 @@ def rollback_last_merge(payload=None, run_cmd=None, root=None):
 # Index page
 # ---------------------------------------------------------------------------
 
+def read_analytics(root):
+    """Read the telemetry ledger written by harness.record_ticket_telemetry
+    (§17.4); missing/corrupt file -> {}."""
+    p = Path(root) / ANALYTICS_FILENAME
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def extract_next_step_prompt(md):
+    """Pure (§17.2): the Next-Step Upgrade & Polish Prompt section of a
+    morning report; "" when the report or the section is missing. Stops at
+    the next level-2 heading so embedded ### category headers survive."""
+    if not isinstance(md, str) or NEXT_STEP_HEADER not in md:
+        return ""
+    start = md.index(NEXT_STEP_HEADER)
+    rest = md[start + len(NEXT_STEP_HEADER):]
+    nxt = re.search(r"^##\s", rest, re.MULTILINE)
+    body = rest[:nxt.start()] if nxt else rest
+    return body.strip()
+
+
+def architect_expand_scope(payload):
+    """Default scope-expansion seam (§17.1): route through
+    architect_compiler.expand_architecture_scope with the planner chat
+    seam; the source checkout is only ever touched by the guarded merge."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target_path = os.path.expanduser(str(payload.get("target_path") or "").strip())
+    ideas = payload.get("ideas")
+    if ideas is None:
+        ideas = payload.get("feature_ideas")
+    if isinstance(ideas, list):
+        ideas = "\n".join(str(x) for x in ideas)
+    ideas = str(ideas or "").strip()
+    if not target_path or not ideas:
+        raise ValueError("target_path and ideas required")
+    try:
+        cfg = _load_config_file()
+    except Exception:
+        cfg = _default_config()
+    import architect_compiler as _ac
+
+    def _chat(prompt, **kwargs):
+        return _planner_chat_completion(
+            cfg, [{"role": "user", "content": str(prompt)}])
+
+    return _ac.expand_architecture_scope(target_path, ideas, _chat,
+                                         run_cmd=_ac.default_run_cmd)
+
+
 def index_html():
     """The single-page Monitor + Architect Studio app (§5, §8.1, §10.4, §11.4).
 
     One raw-string page: exactly one <script> block, inline assets only, no
     external URLs. Every DOM id referenced from JS exists in the markup and
     every onclick handler is defined in the script (enforced by
-    tests/test_dashboard_ui_integrity.py, §11.5).
+    tests/test_dashboard_ui_integrity.py, §11.5). Since §17.3 the page also
+    carries the pure-stdlib I18N_CATALOG (embedded as JSON below) and the
+    §17.1/§17.2/§17.4 scope-expansion, morning-prompt and telemetry UI.
     """
-    return r"""<!DOCTYPE html>
+    html = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -1543,14 +1837,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
     <span class="tag">private &middot; runs on your machine</span>
   </div>
   <nav class="tabs">
-    <button id="btn-monitor" class="active" onclick="switchTab('monitor')">Monitor</button>
-    <button id="btn-architect" onclick="switchTab('architect')">Architect Studio</button>
-    <button id="btn-visual-qa" onclick="switchTab('visualqa')">GUI Tester</button>
+    <button id="btn-monitor" class="active" data-i18n="tab_monitor" onclick="switchTab('monitor')">Monitor</button>
+    <button id="btn-architect" data-i18n="tab_architect" onclick="switchTab('architect')">Architect Studio</button>
+    <button id="btn-visual-qa" data-i18n="tab_visualqa" onclick="switchTab('visualqa')">GUI Tester</button>
+    <select id="lang-select" title="Language" aria-label="Language" onchange="applyLanguage(this.value)">
+      <option value="en">English</option>
+      <option value="de">Deutsch</option>
+      <option value="es">Español</option>
+    </select>
   </nav>
 </header>
 
 <main>
-  <div class="purpose">Builds and runs your coding projects for you. Describe an idea and it gets planned, built, tested, and run - while you sleep. Everything stays on your own machine.</div>
+  <div class="purpose" data-i18n="purpose">Builds and runs your coding projects for you. Describe an idea and it gets planned, built, tested, and run - while you sleep. Everything stays on your own machine.</div>
   <div id="status-banner" class="banner" role="status" aria-live="polite">status banner</div>
 
   <div id="tab-monitor">
@@ -1558,32 +1857,32 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
     <section id="merge-card" class="card">
       <h2>
-        <span>Finished Builds</span>
-        <span class="muted">Bring a completed build into your project</span>
+        <span data-i18n="finished_builds">Finished Builds</span>
+        <span class="muted" data-i18n="finished_builds_sub">Bring a completed build into your project</span>
       </h2>
       <div id="merge-list"></div>
       <div id="merge-confirm" class="confirm-panel" style="display:none">
-        <p id="merge-confirm-text" class="muted" style="margin:0 0 8px;">Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.</p>
+        <p id="merge-confirm-text" class="muted" style="margin:0 0 8px;" data-i18n="merge_confirm_text">Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.</p>
         <div class="row">
-          <button class="primary" onclick="doMerge()">Yes, merge it</button>
-          <button class="secondary" onclick="cancelMergeConfirm()">Cancel</button>
+          <button class="primary" data-i18n="yes_merge" onclick="doMerge()">Yes, merge it</button>
+          <button class="secondary" data-i18n="cancel" onclick="cancelMergeConfirm()">Cancel</button>
         </div>
       </div>
       <div id="undo-wrap" style="display:none;margin-top:8px;">
-        <button id="undo-merge-btn" class="secondary" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
+        <button id="undo-merge-btn" class="secondary" data-i18n="undo_merge" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
       </div>
       <div id="undo-confirm" class="confirm-panel" style="display:none">
-        <p class="muted" style="margin:0 0 8px;">Undo the last merge? Your project goes back to how it was before the merge.</p>
+        <p class="muted" style="margin:0 0 8px;" data-i18n="undo_confirm_text">Undo the last merge? Your project goes back to how it was before the merge.</p>
         <div class="row">
-          <button class="secondary" onclick="doUndoMerge()">Yes, undo it</button>
-          <button class="secondary" onclick="cancelUndoMergeConfirm()">Cancel</button>
+          <button class="secondary" data-i18n="yes_undo" onclick="doUndoMerge()">Yes, undo it</button>
+          <button class="secondary" data-i18n="cancel" onclick="cancelUndoMergeConfirm()">Cancel</button>
         </div>
       </div>
       <div id="merge-output" class="status-box"></div>
       <details class="tech-details">
         <summary>Technical details</summary>
         <div class="field" style="margin-top:8px;">
-          <label for="merge-test-cmd">Test command that proves the build works</label>
+          <label for="merge-test-cmd" data-i18n="merge_test_cmd">Test command that proves the build works</label>
           <input id="merge-test-cmd" type="text" value=".venv/bin/python -m pytest -q">
         </div>
       </details>
@@ -1591,20 +1890,34 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
     <section id="report-card" class="card">
       <h2>
-        <span>Morning Report</span>
-        <span class="muted">What happened while you slept</span>
+        <span data-i18n="morning_report">Morning Report</span>
+        <span class="muted" data-i18n="morning_report_sub">What happened while you slept</span>
       </h2>
       <div id="report"></div>
+      <h3 data-i18n="next_step_title">Next-Step Upgrade &amp; Polish Prompt</h3>
+      <textarea id="morning-prompt-box" readonly data-i18n-ph="next_step_ph" placeholder="The next-step prompt appears here after the run."></textarea>
+      <div class="row" style="margin-top:12px;">
+        <button data-i18n="copy_next_step" onclick="copyMorningPrompt()">Copy Next-Step Prompt</button>
+        <button data-i18n="send_expand_scope" onclick="sendToExpandScope('morning')">Send to Expand Scope</button>
+      </div>
+    </section>
+
+    <section id="analytics-card" class="card">
+      <h2>
+        <span data-i18n="analytics_title">Build Telemetry</span>
+        <span class="muted" data-i18n="analytics_sub">Cumulative tokens, speed, and GPU heat per task</span>
+      </h2>
+      <div id="analytics-grid" class="kpi-grid"></div>
     </section>
 
     <section class="card">
       <h2>
-        <span>Your Tasks</span>
+        <span data-i18n="your_tasks">Your Tasks</span>
         <span id="ticket-summary" class="muted mono"></span>
       </h2>
       <div class="row" style="margin-bottom:10px;">
         <button id="show-completed" class="secondary" onclick="toggleShowCompleted()">Show Completed (0)</button>
-        <input id="ticket-search" type="text" placeholder="Search tasks by name" oninput="filterTickets()">
+        <input id="ticket-search" type="text" data-i18n-ph="search_ph" placeholder="Search tasks by name" oninput="filterTickets()">
       </div>
       <div id="tasks"></div>
     </section>
@@ -1684,14 +1997,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
     <div class="studio-grid">
       <div class="card">
         <h2>
-          <span>1. Brainstorm With Systems Architect</span>
-          <button class="secondary" onclick="askClearChatConfirm()">Clear Chat</button>
+          <span data-i18n="brainstorm">1. Brainstorm With Systems Architect</span>
+          <button class="secondary" data-i18n="clear_chat" onclick="askClearChatConfirm()">Clear Chat</button>
         </h2>
         <div id="chat-confirm" class="confirm-panel" style="display:none">
-          <p class="muted" style="margin:0 0 8px;">Clear the whole conversation? This cannot be undone.</p>
+          <p class="muted" style="margin:0 0 8px;" data-i18n="clear_confirm_text">Clear the whole conversation? This cannot be undone.</p>
           <div class="row">
-            <button class="secondary danger" onclick="doClearChat()">Yes, clear it</button>
-            <button class="secondary" onclick="cancelClearChat()">Cancel</button>
+            <button class="secondary danger" data-i18n="yes_clear" onclick="doClearChat()">Yes, clear it</button>
+            <button class="secondary" data-i18n="cancel" onclick="cancelClearChat()">Cancel</button>
           </div>
         </div>
         <div id="chat-messages" class="chat-box">
@@ -1707,40 +2020,40 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           <select id="chat-role" title="Model Role routing"></select>
         </div>
         <div class="row">
-          <textarea id="chat-input" rows="2" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}"></textarea>
-          <button id="chat-send" class="primary" onclick="sendChat()">Send</button>
+          <textarea id="chat-input" rows="2" data-i18n-ph="chat_ph" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}"></textarea>
+          <button id="chat-send" class="primary" data-i18n="send" onclick="sendChat()">Send</button>
         </div>
       </div>
 
       <div>
         <div class="card">
-          <h3>2. Build Your Project Files</h3>
-          <p class="muted">We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.</p>
+          <h3 data-i18n="build_files">2. Build Your Project Files</h3>
+          <p class="muted" data-i18n="build_files_sub">We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.</p>
           <div class="field">
-            <label for="compile-mode">Project Mode</label>
+            <label for="compile-mode" data-i18n="project_mode">Project Mode</label>
             <select id="compile-mode">
-              <option value="existing">Continue an existing project</option>
-              <option value="new">New project</option>
+              <option value="existing" data-i18n="existing_project">Continue an existing project</option>
+              <option value="new" data-i18n="new_project">New project</option>
             </select>
           </div>
           <div class="field">
-            <label for="compile-target">Project Folder</label>
+            <label for="compile-target" data-i18n="project_folder">Project Folder</label>
             <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app" onchange="detectSelfTarget()" onblur="detectSelfTarget()">
           </div>
           <div id="self-badge" class="status-box" style="display:none">Self-upgrade detected — beard-harness strict rules active</div>
-          <button id="compile-btn" class="primary" onclick="compileProject()">Build Project Files</button>
+          <button id="compile-btn" class="primary" data-i18n="build_project_files" onclick="compileProject()">Build Project Files</button>
           <div id="compile-output" class="status-box"></div>
           <details id="custom-arch-block">
-            <summary>Project Rules (optional)</summary>
+            <summary data-i18n="project_rules">Project Rules (optional)</summary>
             <div class="field">
-              <label for="custom-arch">Project rules</label>
-              <textarea id="custom-arch" rows="4" placeholder="Describe your project's stack, libraries, naming, and domain rules"></textarea>
+              <label for="custom-arch" data-i18n="project_rules_label">Project rules</label>
+              <textarea id="custom-arch" rows="4" data-i18n-ph="custom_rules_ph" placeholder="Describe your project's stack, libraries, naming, and domain rules"></textarea>
             </div>
             <div class="row">
-              <button class="secondary" onclick="loadCustomRules()">Load Rules</button>
-              <button class="secondary" onclick="saveCustomRules()">Save Rules</button>
+              <button class="secondary" data-i18n="load_rules" onclick="loadCustomRules()">Load Rules</button>
+              <button class="secondary" data-i18n="save_rules" onclick="saveCustomRules()">Save Rules</button>
               <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;cursor:pointer;margin:0;">
-                <input id="custom-arch-apply" type="checkbox" checked> Use my project rules when building
+                <input id="custom-arch-apply" type="checkbox" checked> <span data-i18n="use_rules">Use my project rules when building</span>
               </label>
             </div>
             <div id="custom-arch-output" class="status-box"></div>
@@ -1748,25 +2061,40 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
         </div>
 
         <div class="card">
-          <h3>3. Put It to Work</h3>
+          <h3 data-i18n="expand_scope_title">Expand Project Scope</h3>
+          <p class="muted" data-i18n="expand_scope_sub">Describe new features or improvements. The architect plans the expansion, validates it, and merges it back safely.</p>
           <div class="field">
-            <label for="queue-name">Project Name</label>
+            <label for="expand-scope-input" data-i18n="feature_ideas">Feature ideas</label>
+            <textarea id="expand-scope-input" rows="3" data-i18n-ph="expand_scope_ph" placeholder="Describe the features or improvements you want added"></textarea>
+          </div>
+          <div class="field">
+            <label for="expand-scope-target" data-i18n="project_folder">Project Folder</label>
+            <input id="expand-scope-target" type="text" placeholder="/home/user/projects/my-app">
+          </div>
+          <button id="expand-scope-btn" class="primary" data-i18n="expand_scope_btn" onclick="expandProjectScope()">Expand Scope</button>
+          <div id="expand-scope-output" class="status-box"></div>
+        </div>
+
+        <div class="card">
+          <h3 data-i18n="put_to_work">3. Put It to Work</h3>
+          <div class="field">
+            <label for="queue-name" data-i18n="project_name">Project Name</label>
             <input id="queue-name" type="text" placeholder="my-new-app">
           </div>
           <div class="field">
-            <label for="queue-path">Project Folder</label>
+            <label for="queue-path" data-i18n="project_folder">Project Folder</label>
             <input id="queue-path" type="text" placeholder="/home/user/projects/my-new-app">
           </div>
           <div class="row" style="margin-bottom:12px;">
             <div style="flex:1;">
-              <label for="queue-priority" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Order (1 = first)</label>
+              <label for="queue-priority" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;" data-i18n="queue_order">Order (1 = first)</label>
               <input id="queue-priority" type="text" value="1" placeholder="priority">
             </div>
             <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;margin-top:18px;cursor:pointer;">
-              <input id="queue-run-now" type="checkbox"> Start right away
+              <input id="queue-run-now" type="checkbox"> <span data-i18n="start_now">Start right away</span>
             </label>
           </div>
-          <button id="queue-btn" class="primary" onclick="enqueueProject()">Add to Queue</button>
+          <button id="queue-btn" class="primary" data-i18n="add_to_queue" onclick="enqueueProject()">Add to Queue</button>
           <div id="queue-output" class="status-box"></div>
         </div>
       </div>
@@ -1774,23 +2102,24 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   </div>
   <div id="tab-visualqa" style="display:none">
     <div class="card">
-      <h2>GUI Tester</h2>
-      <p class="muted">Watch a native live walkthrough of every tab and button, then copy the UX prompt for the Architect Studio.</p>
+      <h2 data-i18n="gui_tester">GUI Tester</h2>
+      <p class="muted" data-i18n="gui_tester_sub">Watch a native live walkthrough of every tab and button, then copy the UX prompt for the Architect Studio.</p>
       <div class="row" style="margin-bottom:12px;">
-        <button id="visual-qa-run" class="primary" onclick="runVisualQa()">Test GUI Live</button>
-        <button id="visual-qa-stop" onclick="stopVisualQa()">Stop Test</button>
+        <button id="visual-qa-run" class="primary" data-i18n="test_gui_live" onclick="runVisualQa()">Test GUI Live</button>
+        <button id="visual-qa-stop" data-i18n="stop_test" onclick="stopVisualQa()">Stop Test</button>
       </div>
-      <div id="visual-qa-status" class="muted">Idle - press Test GUI Live to start the walkthrough.</div>
+      <div id="visual-qa-status" class="muted" data-i18n="gui_idle">Idle - press Test GUI Live to start the walkthrough.</div>
       <div id="visual-qa-viewport">
         <img id="visual-qa-screenshot" alt="Live GUI walkthrough screenshot" src="">
         <div id="visual-qa-cursor" hidden></div>
         <div id="visual-qa-caption">Waiting for the first live screenshot...</div>
       </div>
-      <h3>UX Prompt Output</h3>
-      <textarea id="visual-qa-prompt-box" readonly placeholder="The CLINE_PROMPT-formatted UX/UI improvement prompt appears here after the live test."></textarea>
+      <h3 data-i18n="ux_prompt_title">UX Prompt Output</h3>
+      <textarea id="visual-qa-prompt-box" readonly data-i18n-ph="ux_prompt_ph" placeholder="The CLINE_PROMPT-formatted UX/UI improvement prompt appears here after the live test."></textarea>
       <div class="row" style="margin-top:12px;">
-        <button onclick="copyVisualQaPrompt()">Copy Prompt</button>
-        <button onclick="sendVisualQaToStudio()">Send to Architect Studio</button>
+        <button data-i18n="copy_prompt" onclick="copyVisualQaPrompt()">Copy Prompt</button>
+        <button data-i18n="send_studio" onclick="sendVisualQaToStudio()">Send to Architect Studio</button>
+        <button data-i18n="send_expand_scope" onclick="sendToExpandScope('visualqa')">Send to Expand Scope</button>
       </div>
     </div>
   </div>
@@ -1798,13 +2127,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
 <div id="write-guard-modal" class="write-guard-overlay" role="alertdialog" aria-modal="true" hidden>
   <div class="write-guard-card">
-    <h3>Save blocked - your files are safe</h3>
-    <p id="write-guard-modal-text">The built-in safety tests for overwriting files did not pass, so nothing was saved to your project. Fix the problem shown below the warning, then try saving again.</p>
-    <div class="row"><button class="primary" onclick="dismissWriteGuard()">Got it</button></div>
+    <h3 data-i18n="guard_title">Save blocked - your files are safe</h3>
+    <p id="write-guard-modal-text" data-i18n="guard_text">The built-in safety tests for overwriting files did not pass, so nothing was saved to your project. Fix the problem shown below the warning, then try saving again.</p>
+    <div class="row"><button class="primary" data-i18n="guard_got_it" onclick="dismissWriteGuard()">Got it</button></div>
   </div>
 </div>
 
 <script>
+const I18N = __I18N_CATALOG__;
 let chatHistory = [];
 let openTicketDetails = new Set();
 let configDetailsOpen = false;
@@ -1814,6 +2144,37 @@ let typing = false;
 let queueOrder = [];
 let dragName = null;
 let lastState = null;
+let currentLang = "en";
+
+// §17.3: built-in localization core (en/de/es). I18N is embedded from
+// dashboard.I18N_CATALOG; every data-i18n / data-i18n-ph attribute below
+// resolves through uiText() with an English fallback.
+function uiText(key) {
+  const table = I18N[currentLang] || I18N["en"];
+  return table[key] || I18N["en"][key] || key;
+}
+
+function applyLanguage(lang) {
+  currentLang = I18N[lang] ? lang : "en";
+  document.querySelectorAll("[data-i18n]").forEach(function (el) {
+    el.textContent = uiText(el.getAttribute("data-i18n"));
+  });
+  document.querySelectorAll("[data-i18n-ph]").forEach(function (el) {
+    el.setAttribute("placeholder", uiText(el.getAttribute("data-i18n-ph")));
+  });
+  // the Helper label keeps its frozen markup; translate it by selector
+  const helperLabel = document.querySelector('label[for="chat-role"]');
+  if (helperLabel) helperLabel.textContent = uiText("helper");
+  const sel = document.getElementById("lang-select");
+  if (sel && sel.value !== currentLang) sel.value = currentLang;
+  try { localStorage.setItem("harness_lang", currentLang); } catch (e) { /* private mode */ }
+}
+
+function initLanguage() {
+  let lang = "en";
+  try { lang = localStorage.getItem("harness_lang") || "en"; } catch (e) { /* private mode */ }
+  applyLanguage(I18N[lang] ? lang : "en");
+}
 
 // render guard: pause DOM writes while dragging or typing
 function renderGuard() { return dragging || typing; }
@@ -1839,10 +2200,9 @@ function pillClass(status) {
 }
 
 function statusLabel(s) {
-  const names = {"done": "Done", "blocked": "Blocked", "failed": "Needs Help",
-                 "pending": "Not Started", "skipped_dep": "Waiting on another task"};
   const v = String(s || "");
-  return names[v] || v;
+  const table = I18N[currentLang] || I18N["en"];
+  return table["status_" + v] || v;
 }
 
 function handleToggle(el) {
@@ -2020,8 +2380,8 @@ let mergeReady = [];
 let pendingMerge = -1;
 
 function roleLabel(r) {
-  const names = {"implementer": "Coding Helper", "planner_and_triage": "Planning Helper", "deep_audit": "Deep Review"};
-  return names[r] || r;
+  const table = I18N[currentLang] || I18N["en"];
+  return table["role_" + r] || r;
 }
 
 function renderMerge(data) {
@@ -2604,10 +2964,13 @@ async function loadAll() {
   loadCommits();
   loadReport();
   loadRoles();
+  loadMorningPrompt();
+  loadAnalytics();
 }
 
 // state poll every 5 seconds; the dashboard default port is 3000;
 // backup dirs and compile worktrees are kept for rollback - cleanup stays manual
+initLanguage();
 loadAll();
 setInterval(function () { loadState(); }, 5000);
 
@@ -2712,10 +3075,114 @@ function sendVisualQaToStudio() {
   switchTab('architect');
   if (input) input.focus();
 }
+
+// ---- §17.1/§17.2 scope-expansion handoff + §17.4 telemetry ----
+
+function copyMorningPrompt() {
+  const box = document.getElementById("morning-prompt-box");
+  if (!box || !box.value) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(box.value);
+  }
+}
+
+function sendToExpandScope(source) {
+  let text = "";
+  if (source === "visualqa") {
+    const qa = document.getElementById("visual-qa-prompt-box");
+    text = qa ? qa.value : "";
+  } else {
+    const box = document.getElementById("morning-prompt-box");
+    text = box ? box.value : "";
+  }
+  if (!text) return;
+  switchTab("architect");
+  const input = document.getElementById("expand-scope-input");
+  const target = document.getElementById("expand-scope-target");
+  if (input) input.value = text;
+  if (target && !target.value) {
+    const src = document.getElementById("compile-target");
+    if (src) target.value = src.value || "";
+  }
+  expandProjectScope();
+}
+
+async function expandProjectScope() {
+  const input = document.getElementById("expand-scope-input");
+  const target = document.getElementById("expand-scope-target");
+  const output = document.getElementById("expand-scope-output");
+  const btn = document.getElementById("expand-scope-btn");
+  const ideas = input ? input.value.trim() : "";
+  const folder = target ? target.value.trim() : "";
+  if (!ideas || !folder) {
+    if (output) { output.textContent = "Feature ideas and a project folder are required."; output.className = "status-box warn"; }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (output) { output.textContent = "Expanding scope..."; output.className = "status-box"; }
+  try {
+    const res = await fetch("/api/architect/expand-scope", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: folder, ideas: ideas})
+    });
+    if (res.status === 423) {
+      showWriteGuardModal("Save blocked: the write guard failed.");
+      if (output) { output.textContent = "Blocked by the write guard - nothing was changed."; output.className = "status-box bad"; }
+      return;
+    }
+    const data = await res.json();
+    if (data.ok) {
+      if (output) { output.textContent = "Scope expanded: " + (data.written || []).join(", "); output.className = "status-box ok"; }
+      if (input) input.value = "";
+      loadAll();
+    } else {
+      if (output) { output.textContent = (data.error || "Expansion failed") + ": " + ((data.errors || []).join("; ")); output.className = "status-box bad"; }
+    }
+  } catch (err) {
+    if (output) { output.textContent = "Expansion request failed: " + err; output.className = "status-box bad"; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadMorningPrompt() {
+  try {
+    const res = await fetch("/api/morning-prompt");
+    const data = await res.json();
+    const box = document.getElementById("morning-prompt-box");
+    if (box) box.value = data.prompt || "";
+  } catch (e) { /* keep the previous prompt */ }
+}
+
+async function loadAnalytics() {
+  const grid = document.getElementById("analytics-grid");
+  if (!grid) return;
+  try {
+    const res = await fetch("/api/analytics");
+    const data = await res.json();
+    const entries = Object.entries(data.analytics || {});
+    if (!entries.length) {
+      grid.innerHTML = '<div class="kpi"><div class="k" data-i18n="no_telemetry">No telemetry yet</div></div>';
+      applyLanguage(currentLang);
+      return;
+    }
+    grid.innerHTML = entries.map(function (pair) {
+      const tid = pair[0], e = pair[1];
+      const temp = (e.peak_gpu_temp_c === null || e.peak_gpu_temp_c === undefined) ? "-" : e.peak_gpu_temp_c + "°C";
+      return '<div class="kpi"><div class="k">' + esc(tid) + '</div>' +
+        '<div class="v">' + esc(String(e.runs || 0)) + ' run(s)</div>' +
+        '<div class="v" style="font-size:0.8rem;">' + esc(String(e.prompt_tokens || 0)) + ' in / ' +
+        esc(String(e.completion_tokens || 0)) + ' out tokens · ' + esc(String(e.tokens_per_sec || 0)) + ' tok/s · ' +
+        esc(String(e.elapsed_sec || 0)) + 's · peak ' + esc(temp) + '</div></div>';
+    }).join("");
+  } catch (e) { /* keep the previous grid */ }
+}
 </script>
 </body>
 </html>
 """
+    return html.replace("__I18N_CATALOG__",
+                       json.dumps(I18N_CATALOG, ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------
@@ -2770,7 +3237,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed, path = self._path()
         if path in ("/api/architect/chat", "/api/architect/compile",
                     "/api/architect/queue", "/api/architect/detect-self",
-                    "/api/architect/custom-architecture", "/api/schedule",
+                    "/api/architect/custom-architecture",
+                    "/api/architect/expand-scope", "/api/schedule",
                     "/api/queue/reorder", "/api/merge", "/api/merge/rollback",
                     "/api/visual-qa/run", "/api/visual-qa/stop"):
             self._send_json(405, {
@@ -2840,6 +3308,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_html(200, render_markdown(text))
         elif path == "/api/visual-qa/state":
             self._send_json(200, visual_qa.read_state(root))
+        elif path == "/api/morning-prompt":
+            report_path = Path(root) / REPORT_FILENAME
+            prompt = ""
+            if report_path.is_file():
+                try:
+                    prompt = extract_next_step_prompt(
+                        report_path.read_text(encoding="utf-8",
+                                              errors="replace"))
+                except OSError:
+                    prompt = ""
+            self._send_json(200, {"prompt": prompt})
+        elif path == "/api/analytics":
+            self._send_json(200, {"analytics": read_analytics(root)})
         else:
             self._send_json(404, {"error": "not found", "path": path, "status": 404})
 
@@ -2954,6 +3435,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             else:
                 self._send_json(502, {"error": "invalid compile result", "status": 502})
+            return
+        if path == "/api/architect/expand-scope":
+            payload = self._read_json_body()
+            ideas = payload.get("ideas") if isinstance(payload, dict) else None
+            if ideas is None and isinstance(payload, dict):
+                ideas = payload.get("feature_ideas")
+            if (not isinstance(payload, dict)
+                    or not str(payload.get("target_path") or "").strip()
+                    or not str(ideas or "").strip()):
+                self._send_json(400, {"error": "target_path and ideas required",
+                                      "status": 400})
+                return
+            try:
+                result = architect_expand_scope(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result if isinstance(result, dict)
+                            else {"ok": bool(result)})
             return
         if path == "/api/architect/queue":
             payload = self._read_json_body()

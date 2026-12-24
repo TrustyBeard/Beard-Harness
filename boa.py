@@ -96,6 +96,18 @@ def syntax_gate(source):
     return True, ""
 
 
+def estimate_token_count(text):
+    """Pure chars/4 token estimate for the §16.2 context-budget gate.
+
+    No tokenizer, no IO, no network: ``ceil(len(text) / 4)``, with 0 for
+    empty input. Deterministic and side-effect free like every other boa
+    primitive.
+    """
+    if not text:
+        return 0
+    return (len(text) + 3) // 4
+
+
 def failure_fingerprint(out):
     """sha256 over sorted, timing-stripped FAILED/ERROR lines (§3.5.4).
 

@@ -180,7 +180,8 @@ def test_plan_expansion_planner_down_saturates(tmp_path, seams, monkeypatch):
 def test_validate_plan_accepts_a_clean_plan(seams, monkeypatch):
     monkeypatch.setattr(harness, "chat_completion",
                         lambda *a, **kw: '{"verdict": "accept", "notes": "ok"}')
-    tickets = [_plan_ticket("T39"), _plan_ticket("T40", depends_on=["T39"])]
+    tickets = [_plan_ticket("T39"),
+               _plan_ticket("T40", depends_on=["T39"], scope_files=["src/other.py"])]
     errs, revised = harness.validate_expansion_plan(tickets, _manifest(), _cfg())
     assert errs == []
     assert [t["id"] for t in revised] == ["T39", "T40"]
@@ -198,8 +199,8 @@ def test_validate_plan_rejects_overlapping_scope(seams, monkeypatch):
 def test_validate_plan_rejects_dependency_cycle(seams, monkeypatch):
     monkeypatch.setattr(harness, "chat_completion",
                         lambda *a, **kw: '{"verdict": "accept"}')
-    tickets = [_plan_ticket("T39", depends_on=["T40"]),
-               _plan_ticket("T40", depends_on=["T39"])]
+    tickets = [_plan_ticket("T39", depends_on=["T40"], scope_files=["src/a.py"]),
+               _plan_ticket("T40", depends_on=["T39"], scope_files=["src/b.py"])]
     errs, _ = harness.validate_expansion_plan(tickets, _manifest(), _cfg())
     assert any("cycle" in e.lower() for e in errs)
 
