@@ -192,7 +192,7 @@ def extract_doc_paths(spec_refs, cfg):
     return seen
 
 
-def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=None):
+def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=None, polish_only=False):
     wt_dir = Path(wt_dir)
     doc_head = cfg.get("clipping", {}).get("doc_head", 9000)
     system_prompt = (
@@ -201,6 +201,12 @@ def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=Non
         '<file path="relative/path.py">\n...full file contents...\n</file>\n'
         "Do not omit lines or use placeholders. Edit only the ticket's scope_files."
     )
+    if polish_only:
+        system_prompt += (
+            " POLISH ONLY: make only non-functional clarity changes "
+            "(comments, docstrings, naming, formatting) inside scope_files. "
+            "Do not change behavior, signatures, or control flow."
+        )
     static_docs = []
     seen_docs = set()
 
@@ -515,7 +521,8 @@ def execute_ticket(cfg, wt_dir, ticket):
         run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
         run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR], cwd=wt_dir, timeout=cto)
         messages = build_ticket_prompt(cfg, wt_dir, ticket,
-                                       prior_summary=rolling_summary, repo_map_blob=repo_blob)
+                                       prior_summary=rolling_summary, repo_map_blob=repo_blob,
+                                       polish_only=bool(cfg.get("polish_only")))
         temp_failures = []
         prev_fp = ""
 
@@ -697,7 +704,7 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
             # §3.3: synthesis before the requeue so the next pass starts from
             # the merged/top boilerplate already on disk.
             synthesize_best_boilerplate(cfg, wt_dir, t, t.get("_attempts", []))
-        eligible = (pass_num >= 1
+        eligible = (pass_num >= 1 and not cfg.get("polish_only")
                     and (best_passed > 0
                          or len(t.get("scope_files", [])) > 2
                          or len(t.get("notes", "")) > 800))
@@ -785,6 +792,8 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
 def maybe_expand_scope(cfg, wt_dir, manifest_data, round_num):
     """Single-point hook: the 4-stage VRAM-batched expansion loop lands in T8
     (ARCHITECTURE.md §4). Until then no scope is ever auto-expanded."""
+    if cfg.get("polish_only"):
+        return []
     print("[expand] deferred: the 4-stage expansion loop lands in T8 (ARCHITECTURE.md §4)")
     return []
 
