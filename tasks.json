@@ -623,7 +623,7 @@
     {
       "id": "T33",
       "title": "prepare_target auto-creation + tilde expansion in Studio seams",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T32"
       ],
@@ -636,12 +636,13 @@
         "ARCHITECTURE.md §14.1"
       ],
       "notes": "v3.4 target auto-creation + tilde expansion (ARCHITECTURE.md section 14.1). architect_compiler.prepare_target: os.path.expanduser(str(target_dir).strip()) first; reject empty/whitespace ('target_dir is required'), filesystem root '/' ('refusing to compile into the filesystem root'), existing regular files ('target path is an existing file, not a directory'); Path(target).mkdir(parents=True, exist_ok=True) before the git rev-parse probe / init / worktree bootstrap; existing directories keep v3.3 behaviour. dashboard seams architect_compile / architect_detect_self / architect_custom_architecture apply os.path.expanduser(target.strip()) before probe/compile (repo path convention); whitespace-only still 400. Red gate: tests/test_prepare_target.py (appended to the legacy fake-run suite; the root case uses a call-recording fake so no git probe ever runs at /).",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_prepare_target.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_prepare_target.py -q",
+      "result": "Implemented: prepare_target expands ~ (os.path.expanduser + strip), rejects empty/whitespace ('target_dir is required'), the filesystem root, and existing regular files with clean errors, and auto-creates missing directories (Path.mkdir(parents=True, exist_ok=True)) before the git init -b main + initial commit + agent/compile-<stamp> worktree bootstrap; existing directories keep v3.3 behaviour. Studio seams (architect_compile, architect_detect_self, architect_custom_architecture) expand ~ before probing/compiling. tests/test_prepare_target.py green (9 new + 4 legacy). Full suite: 426 passed, zero skips."
     },
     {
       "id": "T34",
       "title": "True multi-turn brainstorming + Studio chat UI repair",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T33"
       ],
@@ -656,7 +657,8 @@
         "ARCHITECTURE.md §14.3"
       ],
       "notes": "v3.4 multi-turn brainstorming + Studio chat UI repair (ARCHITECTURE.md sections 14.2-14.3). ARCHITECT_SYSTEM_PROMPT: genuine discovery dialogue - 2-3 concise plain-English clarifying questions each turn (what/who/inputs-outputs/stack-constraints), never jump to a finished specification on turn 1; verbatim CONSENSUS handoff only when requirements are clear or the user signals ready; all v3.3 token contracts preserved. dashboard: restore #chat-messages closing div (the v3.3 edit nested the controls inside the wiped container), move #consensus-notice outside, add #chat-thinking ('Thinking...') toggled in sendChat, chat input becomes <textarea> with Enter-send/Shift+Enter-newline onkeydown, roleSel null guard; input never disabled, refocused each turn; full chatHistory transcript into /api/architect/compile. Red gate: tests/test_studio_consensus.py + tests/test_dashboard_ui_integrity.py (append-only).",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py tests/test_dashboard_ui_integrity.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py tests/test_dashboard_ui_integrity.py -q",
+      "result": "Implemented: ARCHITECT_SYSTEM_PROMPT now runs a genuine multi-turn discovery dialogue (2-3 concise plain-English clarifying questions each turn about what/who/inputs-outputs/stack-constraints; never jumps to a finished specification on turn 1; the verbatim CONSENSUS handoff unlocks only on clear requirements or a ready signal; all v3.3 token contracts preserved). Studio chat repaired: the #chat-messages closing div consumed by the v3.3 edit was restored (controls had been nested inside the container renderChat() wipes, destroying the input after the first reply), #consensus-notice moved outside, #chat-thinking 'Thinking...' indicator added and toggled around the /api/architect/chat fetch, chat input is now a <textarea> with Enter-send / Shift+Enter-newline plus a roleSel null guard; the input is never disabled, is refocused each turn, and the full multi-turn chatHistory feeds /api/architect/compile. tests/test_studio_consensus.py + tests/test_dashboard_ui_integrity.py green. Full suite: 426 passed, zero skips."
     }
   ]
 }

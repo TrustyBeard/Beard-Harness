@@ -32,11 +32,17 @@ CONSENSUS_CLOSING = (
 ARCHITECT_SYSTEM_PROMPT = (
     "You are the Systems Architect of beard-harness: a senior software "
     "architect and technical lead. You brainstorm with the user about a "
-    "project idea in plain, non-technical language. First, ask what the "
-    "program is supposed to do and clarify its goals and constraints "
-    "before proposing anything; during brainstorming you reply in plain "
-    "technical prose and avoid jargon unless the user uses it first.\n"
-    "When the requirements reach consensus, output a structured, "
+    "project idea in plain, non-technical language. Run a genuine "
+    "multi-turn discovery dialogue: never jump to a finished "
+    "specification on the first turn. Each turn, ask 2-3 concise, "
+    "plain-English clarifying questions about what the program should "
+    "do, who uses it, its inputs and outputs, and the preferred tech "
+    "stack and constraints, building incrementally on every answer "
+    "across as many turns as needed. During brainstorming you reply in "
+    "plain technical prose and avoid jargon unless the user uses it "
+    "first.\n"
+    "Only when the core requirements reach consensus, or the user "
+    "signals they are ready to lock the plan, output a structured, "
     "type-safe engineering prompt in the exact ARCHITECTURE "
     "specification format (ARCHITECTURE.md sections, tasks.json tickets, "
     "deterministic pytest suites), wrapped in these two framing lines "
@@ -553,15 +559,28 @@ def _make_worktree(target, run):
 
 
 def prepare_target(target_dir, run_cmd=None):
-    """§10.2: every target gets an isolated ``git worktree`` on branch
-    agent/compile-<stamp>, leaving the source checkout untouched.
-    Non-repos are first initialized (``git init -b main`` + initial commit
-    of existing files, or an empty initial commit) so they can be
-    worktree-isolated too - never writing onto ``main``.
+    """§10.2/§14.1: every target gets an isolated ``git worktree`` on branch
+    agent/compile-<stamp>, leaving the source checkout untouched. ``~`` is
+    expanded and missing directories are created automatically (parents
+    included) before the bootstrap; empty/whitespace paths, the filesystem
+    root, and existing regular files are rejected cleanly. Non-repos are
+    first initialized (``git init -b main`` + initial commit of existing
+    files, or an empty initial commit) so they can be worktree-isolated
+    too - never writing onto ``main``.
     Failures return {'ok': False, 'error': ...}.
     """
     run = run_cmd or default_run_cmd
-    target = str(target_dir)
+    target = os.path.expanduser(str(target_dir).strip())
+    if not target:
+        return {"ok": False, "error": "target_dir is required"}
+    if os.path.abspath(target) == "/":
+        return {"ok": False, "error": "refusing to compile into the filesystem root"}
+    if os.path.isfile(target):
+        return {"ok": False, "error": "target path is an existing file, not a directory"}
+    try:
+        Path(target).mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
     try:
         rc, out = run(["git", "rev-parse", "--is-inside-work-tree"], cwd=target)
     except Exception as exc:

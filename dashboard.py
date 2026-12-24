@@ -642,7 +642,7 @@ def architect_compile(payload):
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dict")
     transcript = payload.get("transcript")
-    target_path = payload.get("target_path")
+    target_path = os.path.expanduser(str(payload.get("target_path") or "").strip())
     if transcript is None or not target_path:
         raise ValueError("missing transcript/target_path")
     try:
@@ -779,11 +779,12 @@ def architect_detect_self(payload):
     target = payload.get("target_path")
     if not isinstance(target, str) or not target.strip():
         raise ValueError("target_path required")
+    target = os.path.expanduser(target.strip())
     try:
         import architect_compiler as _ac
     except Exception as exc:
         raise RuntimeError(str(exc))
-    return {"self_target": bool(_ac.detect_harness_self_target(target.strip()))}
+    return {"self_target": bool(_ac.detect_harness_self_target(target))}
 
 
 def architect_custom_architecture(payload):
@@ -796,7 +797,7 @@ def architect_custom_architecture(payload):
     target = payload.get("target_path")
     if not isinstance(target, str) or not target.strip():
         raise ValueError("target_path required")
-    root = Path(target.strip())
+    root = Path(os.path.expanduser(target.strip()))
     if not root.is_dir():
         raise ValueError("project folder not found")
     action = payload.get("action") or "read"
@@ -1611,13 +1612,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
             <div class="msg-role">Systems Architect</div>
             Describe the project or feature you want to build. Once we refine the requirements, compile it into verified ARCHITECTURE.md, tasks.json, and pytest suites.
           </div>
+        </div>
         <div id="consensus-notice" class="status-box" style="display:none">Your architect wrote up the plan. Click Build Project Files to build it, or ask for a plain-language breakdown first.</div>
+        <div id="chat-thinking" class="muted" style="display:none">Thinking...</div>
         <div class="field">
           <label for="chat-role">Helper</label>
           <select id="chat-role" title="Model Role routing"></select>
         </div>
         <div class="row">
-          <input id="chat-input" type="text" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'){sendChat();}">
+          <textarea id="chat-input" rows="2" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}"></textarea>
           <button id="chat-send" class="primary" onclick="sendChat()">Send</button>
         </div>
       </div>
@@ -2324,10 +2327,12 @@ async function sendChat() {
   chatHistory.push({role: "user", content: text});
   renderChat();
   const btn = document.getElementById("chat-send");
+  const thinking = document.getElementById("chat-thinking");
   btn.disabled = true;
+  if (thinking) thinking.style.display = "block";
   const roleSel = document.getElementById("chat-role");
   const body = {messages: chatHistory};
-  if (roleSel.value) body.role = roleSel.value;
+  if (roleSel && roleSel.value) body.role = roleSel.value;
   try {
     const resp = await fetch("/api/architect/chat", {
       method: "POST",
@@ -2344,6 +2349,7 @@ async function sendChat() {
     renderChat();
   } finally {
     btn.disabled = false;
+    if (thinking) thinking.style.display = "none";
     input.focus();
   }
 }

@@ -125,7 +125,7 @@ def test_prepare_target_expands_tilde(tmp_path, monkeypatch):
     real_expanduser = os.path.expanduser
     monkeypatch.setattr(
         os.path, "expanduser",
-        lambda p: str(home / p[1:]) if p.startswith("~") else real_expanduser(p))
+        lambda p: str(home) + p[1:] if p.startswith("~") else real_expanduser(p))
     out = ac.prepare_target("~/proj")
     assert out["ok"] is True, out
     assert (home / "proj").is_dir()
