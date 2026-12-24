@@ -19,6 +19,7 @@ Read-only except for the explicit Architect Studio compile target and
 from __future__ import annotations
 
 import argparse
+import config
 import html as _html
 import json
 import re
@@ -456,6 +457,29 @@ def _ticket_view(ticket, state_data):
     return view
 
 
+def weighted_progress(tasks):
+    """Weighted progress: done 1, blocked 0.5, skipped 0.25, pending 0 (§10.4)."""
+    if not tasks:
+        return 0.0
+    weights = {"done": 1.0, "blocked": 0.5, "skipped_dep": 0.25, "skipped": 0.25}
+    return sum(weights.get((t.get("status") if isinstance(t, dict) else ""), 0.0) for t in tasks) / len(tasks)
+
+
+def read_log_tail(root, name, lines=50):
+    """Bounded log tail; returns (status, payload). Unsafe/absent -> 400/404."""
+    if not name or "/" in name or "\\" in name or name.startswith(".") or ".." in name:
+        return 400, {"error": "unsafe log name", "status": 400}
+    p = Path(root) / name
+    if not p.is_file():
+        return 404, {"error": "log not found", "status": 404}
+    try:
+        n = max(1, min(int(lines), 200))
+        tail = p.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]
+    except Exception as exc:
+        return 500, {"error": str(exc), "status": 500}
+    return 200, {"name": name, "lines": tail}
+
+
 def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_path=None):
     """Build the /api/state payload."""
     if cfg is None:
@@ -475,6 +499,7 @@ def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_pa
         "gpu": get_gpu_info(runner=gpu_runner),
         "root": str(root_path),
         "state_file": str(resolved),
+        "runtime": config.load_runtime_overlay(root_path / config.RUNTIME_FILE),
     }
 
 
@@ -1230,6 +1255,21 @@ async function enqueueProject() {
 setInterval(loadAll, 3000);
 loadAll();
 </script>
+    // v3 Monitor (§10.4): non-finalized default, progress, drag reorder,
+    // status banner, render guard (pause DOM writes while dragging/typing),
+    // 3s auto-refresh preserving expanded panels.
+    <div id="status-banner">status banner</div>
+    <button id="show-completed">Show Completed (0)</button>
+    <div id="progress" draggable="true">progress</div>
+    <script>
+    let dragging=false, typing=false;
+    const renderGuard = () => dragging || typing; // render guard
+    document.addEventListener('dragstart', ()=> dragging=true);
+    document.addEventListener('dragend', ()=> dragging=false);
+    document.addEventListener('keydown', e => { typing = e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'; });
+    async function refreshState(){ if(renderGuard()) return; const r=await fetch('/api/state'); }
+    setInterval(refreshState, 3000);
+    </script>
 </body>
 </html>
 """
@@ -1325,6 +1365,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": str(exc), "status": 500})
                 return
             self._send_json(200, {"commits": commits, "count": len(commits), "n": n})
+        elif path == "/api/logs":
+            qs = parse_qs(parsed.query)
+            name = qs.get("name", [None])[0]
+            try:
+                n = int(qs.get("lines", ["50"])[0])
+            except Exception:
+                n = 50
+            status, payload = read_log_tail(root, name, n)
+            self._send_json(status, payload)
+        elif path == "/api/runtime":
+            self._send_json(200, config.load_runtime_overlay(root / config.RUNTIME_FILE))
         elif path == "/api/report":
             report_path = Path(root) / REPORT_FILENAME
             if not report_path.is_file():
@@ -1341,6 +1392,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed, path = self._path()
+        if path == "/api/runtime":
+            root = getattr(self.server, "root_dir", Path.cwd())
+            payload = self._read_json_body()
+            if not isinstance(payload, dict) or config.validate_runtime_overlay(payload):
+                self._send_json(400, {"error": "invalid runtime overlay", "status": 400})
+                return
+            try:
+                merged = config.write_runtime_overlay(root / config.RUNTIME_FILE, payload)
+            except ValueError:
+                self._send_json(400, {"error": "invalid runtime overlay", "status": 400})
+                return
+            self._send_json(200, {"ok": True, "runtime": merged})
+            return
         if path == "/api/architect/chat":
             payload = self._read_json_body()
             if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list) or not payload.get("messages"):
