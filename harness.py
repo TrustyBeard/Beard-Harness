@@ -36,6 +36,30 @@ def atomic_write(path, content):
     os.replace(tmp, path)
 
 
+def read_runtime_overlay(root):
+    """Re-read .harness_runtime.json at every checkpoint (§10.1); never cached."""
+    return config.load_runtime_overlay(Path(root) / config.RUNTIME_FILE)
+
+
+def apply_runtime_overlay(cfg, root):
+    return config.apply_runtime_overlay(cfg, read_runtime_overlay(root))
+
+
+def runtime_stop_requested(cfg_or_root=None):
+    if isinstance(cfg_or_root, dict):
+        return bool(cfg_or_root.get("stop_requested"))
+    if cfg_or_root is not None:
+        return bool(read_runtime_overlay(cfg_or_root).get("stop_requested"))
+    return False
+
+
+def write_current(root, ticket_id, status):
+    """Write only 'current' to the overlay, preserving dashboard-owned keys."""
+    return config.write_runtime_overlay(
+        Path(root) / config.RUNTIME_FILE,
+        {"current": {"ticket_id": ticket_id, "status": status}})
+
+
 def get_gpu_temp(cfg):
     try:
         out = subprocess.check_output(
@@ -449,6 +473,8 @@ def execute_ticket(cfg, wt_dir, ticket):
     (§3.2.4), the primitives' wiring (§3.5) and cutoff halting are all here.
     """
     wt_dir = Path(wt_dir)
+    if runtime_stop_requested(cfg):
+        return False, "Halted: stop_requested in runtime overlay.", []
     clipping = cfg["clipping"]
     zero_skip = cfg["verify"]["zero_skip_patterns"]
     temps = cfg["escalation"]["temperatures"]
@@ -804,6 +830,10 @@ def main(repo_root=None, config_path=None):
                 atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
                 continue
             for ticket in pending:
+                cfg = apply_runtime_overlay(cfg, repo_root)
+                if runtime_stop_requested(repo_root):
+                    print("stop_requested in runtime overlay; halting.")
+                    break
                 if past_cutoff(cfg):
                     print(f"Reached {cfg['schedule']['cutoff']} cutoff; halting ticket execution.")
                     break

@@ -385,3 +385,78 @@ def validate_manifest(manifest, allow_subticket_suffix=False):
         stuck = sorted(tid for tid in idset if indeg[tid] > 0)
         errs.append("dependency cycle among tickets: " + ", ".join(stuck))
     return errs
+
+
+    return errs
+
+
+RUNTIME_FILE = ".harness_runtime.json"
+
+
+def validate_runtime_overlay(overlay):
+    """Return a list of error strings; empty list = valid overlay (§10.1)."""
+    if not isinstance(overlay, dict):
+        return ["runtime overlay must be a JSON object"]
+    errs = []
+    sched = overlay.get("schedule")
+    if sched is not None:
+        if not isinstance(sched, dict):
+            errs.append("schedule must be an object")
+        elif "cutoff" in sched and (not _is_str(sched["cutoff"]) or not CUTOFF_RE.match(sched["cutoff"])):
+            errs.append("schedule.cutoff must be HH:MM")
+    esc = overlay.get("escalation")
+    if esc is not None:
+        if not isinstance(esc, dict):
+            errs.append("escalation must be an object")
+        else:
+            temps = esc.get("temperatures")
+            if temps is not None and (not isinstance(temps, list) or not all(_is_num(x) for x in temps) or any(temps[i] >= temps[i + 1] for i in range(len(temps) - 1))):
+                errs.append("escalation.temperatures must be a strictly ascending list of numbers")
+            if "tries_per_temp" in esc and (not _is_int(esc["tries_per_temp"]) or esc["tries_per_temp"] < 1):
+                errs.append("escalation.tries_per_temp must be an int >= 1")
+    exp = overlay.get("expansion")
+    if exp is not None:
+        if not isinstance(exp, dict):
+            errs.append("expansion must be an object")
+        else:
+            if "enabled" in exp and not isinstance(exp["enabled"], bool):
+                errs.append("expansion.enabled must be a bool")
+            if "rounds_max" in exp and (not _is_int(exp["rounds_max"]) or exp["rounds_max"] < 0):
+                errs.append("expansion.rounds_max must be an int >= 0")
+    for key in ("polish_only", "stop_requested"):
+        if key in overlay and not isinstance(overlay[key], bool):
+            errs.append(f"{key} must be a bool")
+    if "current" in overlay and not isinstance(overlay["current"], dict):
+        errs.append("current must be an object")
+    return errs
+
+
+def load_runtime_overlay(path=None):
+    """Load the runtime overlay; missing/corrupt/non-dict -> {}."""
+    p = Path(path) if path else Path(RUNTIME_FILE)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_runtime_overlay(path, overlay):
+    """Atomically read-modify-write the overlay, preserving other keys."""
+    errs = validate_runtime_overlay(overlay)
+    if errs:
+        raise ValueError("; ".join(errs))
+    p = Path(path)
+    existing = load_runtime_overlay(p)
+    merged = _deep_merge(existing, copy.deepcopy(overlay))
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+    return merged
+
+
+def apply_runtime_overlay(cfg, overlay):
+    """Deep-merge overlay over a copy of cfg; returns a new dict."""
+    if not isinstance(cfg, dict) or not isinstance(overlay, dict):
+        return cfg
+    return _deep_merge(copy.deepcopy(cfg), copy.deepcopy(overlay))
