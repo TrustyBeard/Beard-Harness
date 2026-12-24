@@ -330,6 +330,35 @@ def default_run_cmd(cmd, cwd, timeout=180):
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
+def prepare_target(target_dir, run_cmd=None):
+    """§10.2: non-repo targets compile in place; git repos get an isolated
+    `git worktree` on branch agent/compile-<stamp>, leaving the source
+    checkout untouched. Failures return {'ok': False, 'error': ...}."""
+    run = run_cmd or default_run_cmd
+    target = str(target_dir)
+    try:
+        rc, out = run(["git", "rev-parse", "--is-inside-work-tree"], cwd=target)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if rc == 128:
+        return {"ok": True, "mode": "in_place", "target": target}
+    if rc != 0:
+        return {"ok": False, "error": out.strip() or "git rev-parse failed"}
+    if out.strip() != "true":
+        return {"ok": True, "mode": "in_place", "target": target}
+    import datetime
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    branch = f"agent/compile-{stamp}"
+    wt = f"{target}/.worktrees/{branch.replace('/', '-')}"
+    try:
+        rc, out = run(["git", "worktree", "add", "-b", branch, wt], cwd=target)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if rc != 0:
+        return {"ok": False, "error": out.strip() or "git worktree add failed"}
+    return {"ok": True, "mode": "worktree", "target": wt, "branch": branch}
+
+
 def _atomic_write_json(path, data) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
