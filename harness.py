@@ -177,8 +177,11 @@ def parse_cutoff(cutoff_str):
 
 
 def past_cutoff(cfg):
+    cutoff = cfg.get("schedule", {}).get("cutoff") if isinstance(cfg, dict) else None
+    if not cutoff:
+        return False  # §11.2: null/empty cutoff = "No Cutoff (Run Until Complete)"
     now = datetime.datetime.now()
-    return (now.hour, now.minute) >= parse_cutoff(cfg["schedule"]["cutoff"])
+    return (now.hour, now.minute) >= parse_cutoff(cutoff)
 
 
 def setup_worktree(repo_root):
@@ -508,7 +511,10 @@ def attach_scorecard(ticket, attempts):
     """Persist the §3.1 scorecard summaries + high-water mark onto the ticket dict."""
     ticket["_attempts"] = [
         {"temp": a.get("temp"), "try": a.get("try"), "passed": a.get("passed"),
-         "passed_count": a.get("passed_count", 0), "fingerprint": a.get("fingerprint", ""),
+         "passed_count": a.get("passed_count", 0),
+         "failed_count": a.get("failed_count", 0),
+         "error_count": a.get("error_count", 0),
+         "fingerprint": a.get("fingerprint", ""),
          "files": a.get("files", "")}
         for a in attempts
     ]
@@ -548,8 +554,13 @@ def execute_ticket(cfg, wt_dir, ticket):
             committed, detail = commit_scope(wt_dir, ticket, timeout=cto)
             return True, f"Already verified on branch (0 LLM tokens used) ({detail})", []
 
-    impl_url, impl_model = config.resolve_endpoint(cfg, "implementer")
-    ensure_server(cfg, "implementer")
+    role = ticket.get("role") or "implementer"
+    if role not in config.REQUIRED_ROLES:
+        print(f"[warn] ticket {ticket.get('id')}: unknown role {role!r}; "
+              "falling back to implementer")
+        role = "implementer"
+    impl_url, impl_model = config.resolve_endpoint(cfg, role)
+    ensure_server(cfg, role)
     baseline = capture_regression_baseline(cfg, wt_dir, ticket, timeout=cto)
 
     repo_blob = None
@@ -579,6 +590,8 @@ def execute_ticket(cfg, wt_dir, ticket):
         prev_fp = ""
 
         for try_no in range(1, tries + 1):
+            if runtime_stop_requested(cfg):
+                return False, "Halted: stop_requested in runtime overlay.", attempts
             if past_cutoff(cfg):
                 return False, "Halted due to cutoff time during temperature escalation.", attempts
             thermal_guard(cfg)
@@ -633,7 +646,8 @@ def execute_ticket(cfg, wt_dir, ticket):
                    "passed_count": parsed["passed_count"], "failed_count": parsed["failed_count"],
                    "skipped_count": parsed["skipped_count"], "error_count": parsed["error_count"],
                    "fingerprint": "", "files": snap,
-                   "output": boa.clip(eff_out, clipping["pytest_head"], clipping["pytest_tail"])}
+                   "output": boa.clip_pytest_output(eff_out, clipping["pytest_head"],
+                                                    clipping["pytest_tail"])}
             if not parsed["passed"]:
                 rec["fingerprint"] = boa.failure_fingerprint(eff_out)
             attempts.append(rec)
@@ -651,8 +665,9 @@ def execute_ticket(cfg, wt_dir, ticket):
                         rec["fingerprint"] = boa.failure_fingerprint(eff_out + reg_out)
                         reg_msg = ("REGRESSION: newly failing tests vs baseline: "
                                    + ", ".join(sorted(regressions)))
-                        rec["output"] = boa.clip(reg_msg + "\n" + rec["output"],
-                                                 clipping["pytest_head"], clipping["pytest_tail"])
+                        rec["output"] = boa.clip_pytest_output(
+                            reg_msg + "\n" + rec["output"],
+                            clipping["pytest_head"], clipping["pytest_tail"])
                         temp_failures.append(reg_msg)
                         last_error = reg_msg
                         print(f"  [fail] temp={temp}, try {try_no}/{tries}: {reg_msg}")
@@ -670,7 +685,8 @@ def execute_ticket(cfg, wt_dir, ticket):
                 eff_out = f"VERIFY PASSED BUT COMMIT FAILED:\n{commit_detail}"
                 rec["passed"] = False
                 rec["fingerprint"] = boa.failure_fingerprint(eff_out)
-                rec["output"] = boa.clip(eff_out, clipping["pytest_head"], clipping["pytest_tail"])
+                rec["output"] = boa.clip_pytest_output(eff_out, clipping["pytest_head"],
+                                                       clipping["pytest_tail"])
                 temp_failures.append(rec["output"])
                 last_error = rec["output"]
                 messages.append({"role": "assistant", "content": reply})
@@ -703,7 +719,7 @@ def execute_ticket(cfg, wt_dir, ticket):
             rolling_summary = (rolling_summary + f"\n### Failures at temp={temp}\n" + summary).strip()[-3500:]
             if best is not None and best["passed_count"] > 0:
                 synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts)
-            ensure_server(cfg, "implementer")
+            ensure_server(cfg, role)
 
     # Final failure: reflect + synthesize when partial progress exists (§3.2.3-4).
     if best is not None and best["passed_count"] > 0:
@@ -743,7 +759,6 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
     if not blocked:
         return False
     ensure_server(cfg, "planner_and_triage")
-    ensure_server(cfg, "planner_and_triage")
     url, model = config.resolve_endpoint(cfg, "planner_and_triage")
     role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
     clipping = cfg["clipping"]
@@ -751,15 +766,20 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
           f"planner hints/re-scoping before Pass {pass_num + 1}... ===")
 
     for t in blocked:
+        atts = t.get("_attempts", [])
         best_passed = t.get("best_passed_count", 0) or 0
         if not best_passed:
-            best_passed = max((a.get("passed_count", 0) for a in t.get("_attempts", [])), default=0)
+            best_passed = max((a.get("passed_count", 0) for a in atts), default=0)
+        worst_failed = max((a.get("failed_count", 0) for a in atts), default=0)
+        worst_total = max((a.get("passed_count", 0) + a.get("failed_count", 0)
+                           + a.get("error_count", 0) for a in atts), default=0)
+        force_split = worst_failed >= 8 or worst_total > 10  # §11.3 broad-failure threshold
         if best_passed > 0:
             # §3.3: synthesis before the requeue so the next pass starts from
             # the merged/top boilerplate already on disk.
             synthesize_best_boilerplate(cfg, wt_dir, t, t.get("_attempts", []))
         eligible = (pass_num >= 1 and not cfg.get("polish_only")
-                    and (best_passed > 0
+                    and (best_passed > 0 or force_split
                          or len(t.get("scope_files", [])) > 2
                          or len(t.get("notes", "")) > 800))
         err_tail = boa.clip(t.get("result", ""), 0, clipping["result_tail"])
@@ -804,6 +824,21 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
                 split = verdict
             elif verdict.get("action") == "hint" and _nonempty_str(verdict.get("hint")):
                 hint_text = verdict["hint"].strip()
+        if eligible and force_split and split is None:
+            # §11.3: broad failures must split - a hint-only, malformed, or
+            # failed planner verdict is replaced by a synthesized fallback.
+            split = {
+                "action": "split",
+                "reason": ("forced broad failure (%d failed / %d total tests)"
+                           % (worst_failed, worst_total)),
+                "sub_a": ("Forced split of %s (broad failure: %d failed, %d total). "
+                          "Implement the first half of the failing assertions in the "
+                          "scope files; keep everything else unchanged."
+                          % (t["id"], worst_failed, worst_total)),
+                "sub_b": ("Forced split part b of %s: implement the remaining failing "
+                          "assertions from the parent failure tail, starting from the "
+                          "Best-of-Attempts boilerplate on disk." % t["id"]),
+            }
 
         if split is not None:
             idx = tickets.index(t)

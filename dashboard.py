@@ -5,11 +5,16 @@ Stdlib only: ``http.server.ThreadingHTTPServer`` bound strictly to
 
 Routes:
   * ``/``            single-page HTML/CSS/JS app, auto-refresh every 3 s
-  * ``/api/state``   JSON: config view, state file, tasks board, GPU
+  * ``/api/state``   JSON: config view, state file, tasks board, GPU, queue, progress
   * ``/api/commits`` JSON: last N commits via ``git log`` (default 20)
   * ``/api/report``  rendered ``MORNING_REPORT.md`` as HTML, or 404 JSON
-  * ``/api/architect/chat``    POST: Architect Studio chat (§8.1)
-  * ``/api/architect/compile`` POST: Architect Studio compile (§8.1)
+  * ``/api/runtime`` GET/POST: the ``.harness_runtime.json`` overlay (§10.1)
+  * ``/api/logs``    GET: bounded tail of a named log file (§10.4)
+  * ``/api/roles``   GET: role catalog for the Studio selectors (§11.4)
+  * ``/api/schedule`` POST: cutoff / No-Cutoff overlay write (§11.4)
+  * ``/api/queue/reorder`` POST: reorder ``projects_queue.json`` (§11.4)
+  * ``/api/architect/chat``    POST: Architect Studio chat (§8.1, §11.4)
+  * ``/api/architect/compile`` POST: Architect Studio compile (§8.1, §11.4)
   * ``/api/architect/queue``   POST: Architect Studio queue (§8.1)
 
 Read-only except for the explicit Architect Studio compile target and
@@ -21,7 +26,9 @@ from __future__ import annotations
 import argparse
 import config
 import html as _html
+import inspect
 import json
+import os
 import re
 import subprocess
 import sys
@@ -60,6 +67,8 @@ __all__ = [
     "architect_chat_send",
     "architect_compile",
     "architect_enqueue",
+    "roles_catalog",
+    "reorder_projects",
     "spawn_queue_runner",
     "chat_completion",
     "ensure_server",
@@ -500,6 +509,8 @@ def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_pa
         "root": str(root_path),
         "state_file": str(resolved),
         "runtime": config.load_runtime_overlay(root_path / config.RUNTIME_FILE),
+        "queue": _load_queue_projects(root_path),
+        "progress": weighted_progress(tasks),
     }
 
 
@@ -535,30 +546,38 @@ def _chat_timeout(cfg):
     return 1800
 
 
-def _planner_chat_completion(cfg, messages):
+def _planner_chat_completion(cfg, messages, role="planner_and_triage"):
     _ensure = globals().get("ensure_server")
     if callable(_ensure):
-        _ensure(cfg, "planner_and_triage")
+        _ensure(cfg, role)
     _resolve = globals().get("resolve_endpoint")
     if not callable(_resolve):
         raise RuntimeError("resolve_endpoint unavailable")
-    url, model = _resolve(cfg, "planner_and_triage")
+    url, model = _resolve(cfg, role)
     _chat = globals().get("chat_completion")
     if not callable(_chat):
         raise RuntimeError("chat_completion unavailable")
+    default_temp = 0.35 if role == "planner_and_triage" else 0.7
     return _chat(
         url,
         model,
         messages,
-        temperature=_role_temperature(cfg, "planner_and_triage", 0.35),
+        temperature=_role_temperature(cfg, role, default_temp),
         timeout=_chat_timeout(cfg),
     )
 
 
-def architect_chat_send(messages):
-    """Default chat seam: prepend system prompt, use planner_and_triage."""
+def architect_chat_send(messages, role=None):
+    """Default chat seam: prepend system prompt, route to ``role``.
+
+    ``role`` defaults to planner_and_triage; the frozen one-arg call
+    ``architect_chat_send(messages)`` keeps working (§11.4).
+    """
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty list")
+    if role is not None and (not isinstance(role, str)
+                             or role not in config.REQUIRED_ROLES):
+        raise ValueError("invalid role: %r" % (role,))
     try:
         cfg = _load_config_file()
     except Exception:
@@ -569,11 +588,29 @@ def architect_chat_send(messages):
     except Exception as exc:
         raise RuntimeError(str(exc))
     full = [{"role": "system", "content": system_prompt}] + list(messages)
-    return _planner_chat_completion(cfg, full)
+    return _planner_chat_completion(cfg, full, role or "planner_and_triage")
+
+
+def _chat_send_with_role(messages, role):
+    """Call the architect_chat_send seam with an optional role, tolerating the
+    frozen one-arg signature (§11.4): signature-checked, never double-called.
+    """
+    fn = globals()["architect_chat_send"]
+    if role is None:
+        return fn(messages)
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(messages)
+    if "role" in params or any(p.kind == p.VAR_POSITIONAL for p in params.values()):
+        return fn(messages, role)
+    return fn(messages)
 
 
 def architect_compile(payload):
-    """Default compile seam: planner chat + default_run_cmd via compile_project."""
+    """Default compile seam (§6.3/§11.4): always route through
+    compile_project_continuation (prepare_target worktree isolation); never
+    call compile_project directly. "mode" is advisory UI state only."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dict")
     transcript = payload.get("transcript")
@@ -602,28 +639,14 @@ def architect_compile(payload):
 
     run_cmd = getattr(_ac, "default_run_cmd", None)
     continuation = getattr(_ac, "compile_project_continuation", None)
-    if callable(continuation) and callable(run_cmd):
-        result = continuation(cfg, transcript, target_path, _chat,
-                              run_cmd=run_cmd)
-    elif callable(run_cmd):
-        result = _ac.compile_project(cfg, transcript, target_path, _chat, run_cmd=run_cmd)
-    else:
-        result = _ac.compile_project(cfg, transcript, target_path, _chat)
+    if not callable(continuation) or not callable(run_cmd):
+        raise RuntimeError("compile_project_continuation unavailable")
+    mode = payload.get("mode")
+    if mode not in ("new", "existing"):
+        mode = None  # advisory UI state only (§11.4); routing never changes
+    result = continuation(cfg, transcript, target_path, _chat, run_cmd=run_cmd)
     if isinstance(result, tuple):
-        if len(result) == 4:
-            ok, manifest, errors, written = result
-            out = {
-                "ok": bool(ok),
-                "errors": errors if isinstance(errors, list) else [],
-                "written": written if isinstance(written, list) else [],
-            }
-            if manifest is not None:
-                out["manifest"] = manifest
-            return out
-        if len(result) == 3:
-            ok, errors, written = result
-            return {"ok": bool(ok), "errors": errors or [], "written": written or []}
-        raise ValueError("unexpected compile_project result")
+        raise ValueError("unexpected compile result")
     if isinstance(result, dict):
         out = dict(result)
         # Surface continuation details even if the compiler only returned
@@ -632,8 +655,10 @@ def architect_compile(payload):
             out["worktree_path"] = out.get("target") if out.get("mode") == "worktree" else None
         out.setdefault("backup_dir", None)
         out.setdefault("branch", None)
+        if mode:
+            out["requested_mode"] = mode
         return out
-    raise ValueError("unexpected compile_project result")
+    raise ValueError("unexpected compile result")
 
 
 def architect_enqueue(payload):
@@ -720,10 +745,108 @@ def spawn_queue_runner():
 
 
 # ---------------------------------------------------------------------------
+# Roles catalog + queue reorder helpers (§11.4)
+# ---------------------------------------------------------------------------
+
+ROLE_ORDER = ("planner_and_triage", "implementer", "deep_audit")
+
+
+def roles_catalog(cfg):
+    """GET /api/roles payload (§11.4): role catalog for the Studio Model Role
+    Selector dropdowns, plus the single_model_mode flag/model."""
+    roles_out = []
+    roles = cfg.get("roles") if isinstance(cfg, dict) else None
+    for name in ROLE_ORDER:
+        r = roles.get(name) if isinstance(roles, dict) else None
+        if isinstance(r, dict):
+            roles_out.append({"role": name, "model": r.get("model"),
+                              "temperature": r.get("temperature")})
+    sm = cfg.get("single_model") if isinstance(cfg, dict) else None
+    return {
+        "roles": roles_out,
+        "single_model_mode": bool(cfg.get("single_model_mode")) if isinstance(cfg, dict) else False,
+        "single_model": {"model": sm.get("model")} if isinstance(sm, dict) else {"model": None},
+    }
+
+
+def _queue_projects_from(data):
+    projects = []
+    if isinstance(data, dict) and isinstance(data.get("projects"), list):
+        projects = [p for p in data["projects"] if isinstance(p, dict)]
+    elif isinstance(data, list):
+        projects = [p for p in data if isinstance(p, dict)]
+    return projects
+
+
+def _priority_of(p):
+    v = p.get("priority")
+    return v if isinstance(v, int) and not isinstance(v, bool) else 999
+
+
+def _load_queue_projects(root):
+    """Priority-sorted queue view for build_state (QUEUE_FILE may be absolute
+    in tests; pathlib lets an absolute name win over the root)."""
+    data = _load_json_file(Path(root) / QUEUE_FILE, None)
+    return sorted(_queue_projects_from(data),
+                  key=lambda p: (_priority_of(p), str(p.get("name", ""))))
+
+
+def reorder_projects(order):
+    """Rewrite QUEUE_FILE in the given name order; priorities reassigned 1..N.
+
+    Returns {"ok": True, "projects": count, "order": [...]} or
+    {"ok": False, "error": ...} for unknown/missing/duplicate names (§11.4).
+    """
+    if not isinstance(order, list) or not order \
+            or not all(isinstance(x, str) and x for x in order):
+        return {"ok": False, "error": "order must be a non-empty list of names"}
+    data = _load_json_file(QUEUE_FILE, None)
+    projects = _queue_projects_from(data)
+    by_name = {}
+    for p in projects:
+        n = p.get("name")
+        if isinstance(n, str) and n and n not in by_name:
+            by_name[n] = p
+    unknown = [n for n in order if n not in by_name]
+    missing = sorted(n for n in by_name if n not in set(order))
+    dupes = len(set(order)) != len(order)
+    if unknown or missing or dupes:
+        errs = []
+        if unknown:
+            errs.append("unknown names: " + ", ".join(unknown))
+        if missing:
+            errs.append("missing names: " + ", ".join(missing))
+        if dupes:
+            errs.append("duplicate names in order")
+        return {"ok": False, "error": "; ".join(errs)}
+    new_projects = []
+    for i, name in enumerate(order, 1):
+        p = dict(by_name[name])
+        p["priority"] = i
+        new_projects.append(p)
+    try:
+        p = Path(QUEUE_FILE)
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text(json.dumps({"projects": new_projects}, indent=2),
+                       encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "projects": len(new_projects), "order": list(order)}
+
+
+# ---------------------------------------------------------------------------
 # Index page
 # ---------------------------------------------------------------------------
 
 def index_html():
+    """The single-page Monitor + Architect Studio app (§5, §8.1, §10.4, §11.4).
+
+    One raw-string page: exactly one <script> block, inline assets only, no
+    external URLs. Every DOM id referenced from JS exists in the markup and
+    every onclick handler is defined in the script (enforced by
+    tests/test_dashboard_ui_integrity.py, §11.5).
+    """
     return r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -797,6 +920,17 @@ header {
   border-color: var(--accent);
 }
 main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
+.banner {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 16px;
+  margin-bottom: 18px;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -857,6 +991,32 @@ pre {
   white-space: pre-wrap;
   margin: 8px 0 0;
 }
+.controls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.toggle-line { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer; margin-top: 22px; }
+.toggle-line input { width: auto; }
+select {
+  width: 100%;
+  background: #0b0e14;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-family: var(--sans);
+  font-size: 0.9rem;
+}
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  cursor: grab;
+}
+.queue-item .qbtns { margin-left: auto; display: flex; gap: 6px; }
+.queue-item .qbtns button { padding: 2px 10px; }
 .studio-grid { display: grid; grid-template-columns: 1.45fr 1fr; gap: 18px; }
 @media (max-width: 900px) { .studio-grid { grid-template-columns: 1fr; } }
 .chat-box {
@@ -928,7 +1088,7 @@ button.secondary {
 <header>
   <div class="brand">
     <h1>beard-harness dashboard</h1>
-    <span class="tag">100% offline · stdlib</span>
+    <span class="tag">100% offline &middot; stdlib</span>
   </div>
   <nav class="tabs">
     <button id="btn-monitor" class="active" onclick="switchTab('monitor')">Monitor</button>
@@ -937,15 +1097,76 @@ button.secondary {
 </header>
 
 <main>
+  <div id="status-banner" class="banner">status banner</div>
+
   <div id="tab-monitor">
     <section id="gpu" class="kpi-grid"></section>
+
+    <section class="card">
+      <h2>
+        <span>Live Runtime Controls</span>
+        <span class="muted mono">.harness_runtime.json overlay</span>
+      </h2>
+      <div class="controls-grid">
+        <div class="field">
+          <label for="cutoff-time">Cutoff (HH:MM)</label>
+          <input id="cutoff-time" type="text" placeholder="14:30">
+        </div>
+        <label class="toggle-line">
+          <input id="no-cutoff-toggle" type="checkbox" onclick="toggleNoCutoff()">
+          No Cutoff (Run Until Complete)
+        </label>
+        <div class="field">
+          <label for="tries-per-temp">Tries per temperature (1-10)</label>
+          <input id="tries-per-temp" type="text" placeholder="3">
+        </div>
+        <div class="field">
+          <label for="rounds-max">Expansion rounds max</label>
+          <input id="rounds-max" type="text" placeholder="4">
+        </div>
+        <label class="toggle-line">
+          <input id="expansion-enabled" type="checkbox" onclick="saveExpansion()"> Expansion enabled
+        </label>
+        <label class="toggle-line">
+          <input id="polish-only-toggle" type="checkbox" onclick="togglePolish()"> Polish Only
+        </label>
+      </div>
+      <div class="row" style="flex-wrap:wrap;">
+        <button class="primary" onclick="saveSchedule()">Save Cutoff</button>
+        <button class="secondary" onclick="saveTries()">Save Tries</button>
+        <button class="secondary" onclick="saveExpansion()">Save Expansion</button>
+        <button class="secondary" id="stop-btn" onclick="stopAfterCurrent()">Stop After Current Attempt</button>
+      </div>
+      <div id="runtime-output" class="status-box"></div>
+    </section>
 
     <section class="card">
       <h2>
         <span>Tickets</span>
         <span id="ticket-summary" class="muted mono"></span>
       </h2>
+      <div class="row" style="margin-bottom:10px;">
+        <button id="show-completed" class="secondary" onclick="toggleShowCompleted()">Show Completed (0)</button>
+        <input id="ticket-search" type="text" placeholder="Search tickets by id or title" oninput="filterTickets()">
+      </div>
       <div id="tasks"></div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Project Queue</span>
+        <button class="secondary" id="runner-btn" onclick="startQueueRunner()">Start queue runner</button>
+      </h2>
+      <div id="queue-list"></div>
+      <details id="logs-panel">
+        <summary>Log tail (GET /api/logs)</summary>
+        <div class="row" style="margin-top:8px;">
+          <input id="log-name" type="text" placeholder="app.log" style="max-width:220px;">
+          <input id="log-lines" type="text" value="50" style="max-width:80px;">
+          <button class="secondary" onclick="loadLogs()">Load tail</button>
+        </div>
+        <pre id="log-tail"></pre>
+      </details>
     </section>
 
     <section class="card">
@@ -960,7 +1181,6 @@ button.secondary {
 
     <section id="config" class="card"></section>
   </div>
-
   <div id="tab-architect" style="display:none">
     <div class="studio-grid">
       <div class="card">
@@ -971,11 +1191,15 @@ button.secondary {
         <div id="chat-messages" class="chat-box">
           <div class="msg msg-assistant">
             <div class="msg-role">Systems Architect</div>
-            Describe the project or feature you want to build. Once we refine the requirements, compile it on the right into verified ARCHITECTURE.md, tasks.json, and pytest suites.
+            Describe the project or feature you want to build. Once we refine the requirements, compile it into verified ARCHITECTURE.md, tasks.json, and pytest suites.
           </div>
         </div>
+        <div class="field">
+          <label for="chat-role">Model Role</label>
+          <select id="chat-role"></select>
+        </div>
         <div class="row">
-          <input id="chat-input" type="text" placeholder="Describe your idea, inputs, outputs, or constraints..." onkeydown="if(event.key==='Enter'){sendChat();}">
+          <input id="chat-input" type="text" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'){sendChat();}">
           <button id="chat-send" class="primary" onclick="sendChat()">Send</button>
         </div>
       </div>
@@ -983,7 +1207,14 @@ button.secondary {
       <div>
         <div class="card">
           <h3>2. Compile Offline Spec &amp; Test Suite</h3>
-          <p class="muted">Generates ARCHITECTURE.md &rarr; tasks.json &rarr; validated pytest files in your target workspace.</p>
+          <p class="muted">Generates ARCHITECTURE.md, tasks.json, and validated pytest files. Existing checkouts always compile through the safe continuation path: timestamped backup plus an isolated agent/compile worktree.</p>
+          <div class="field">
+            <label for="compile-mode">Project Mode</label>
+            <select id="compile-mode">
+              <option value="existing">Existing project (safe continuation)</option>
+              <option value="new">New project</option>
+            </select>
+          </div>
           <div class="field">
             <label for="compile-target">Target Workspace Path</label>
             <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app">
@@ -1023,277 +1254,565 @@ button.secondary {
 let chatHistory = [];
 let openTicketDetails = new Set();
 let configDetailsOpen = false;
+let showCompleted = false;
+let dragging = false;
+let typing = false;
+let queueOrder = [];
+let dragName = null;
+let lastState = null;
+
+// render guard: pause DOM writes while dragging or typing
+function renderGuard() { return dragging || typing; }
 
 function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function switchTab(name) {
-  document.getElementById('tab-monitor').style.display = name === 'monitor' ? '' : 'none';
-  document.getElementById('tab-architect').style.display = name === 'architect' ? '' : 'none';
-  document.getElementById('btn-monitor').classList.toggle('active', name === 'monitor');
-  document.getElementById('btn-architect').classList.toggle('active', name === 'architect');
+  document.getElementById("tab-monitor").style.display = name === "monitor" ? "" : "none";
+  document.getElementById("tab-architect").style.display = name === "architect" ? "" : "none";
+  document.getElementById("btn-monitor").classList.toggle("active", name === "monitor");
+  document.getElementById("btn-architect").classList.toggle("active", name === "architect");
 }
 
 function pillClass(status) {
-  const s = String(status || '').toLowerCase();
-  if (s === 'done') return 'pill pill-done';
-  if (s === 'blocked' || s === 'failed') return 'pill pill-blocked';
-  return 'pill pill-pending';
+  const s = String(status || "").toLowerCase();
+  if (s === "done") return "pill pill-done";
+  if (s === "blocked" || s === "failed") return "pill pill-blocked";
+  return "pill pill-pending";
 }
 
+function handleToggle(el) {
+  const tid = el.getAttribute("data-tid");
+  if (!tid) return;
+  if (el.open) openTicketDetails.add(tid);
+  else openTicketDetails.delete(tid);
+}
 async function loadState() {
+  if (renderGuard()) return;
   try {
-    const resp = await fetch('/api/state');
+    const resp = await fetch("/api/state");
     const data = await resp.json();
+    lastState = data;
     const gpu = data.gpu || {};
     const cfg = data.config || {};
     const tasks = data.tasks || [];
     const roles = cfg.roles || {};
-    const implModel = (roles.implementer && roles.implementer.model) || 'n/a';
-    const planModel = (roles.planner_and_triage && roles.planner_and_triage.model) || 'n/a';
-    const cutoff = (cfg.schedule && cfg.schedule.cutoff) || '--:--';
-    const doneCount = tasks.filter(t => t.status === 'done').length;
-
-    const vramUsed = gpu.memory_used_mb ?? 0;
-    const vramTotal = gpu.memory_total_mb ?? 0;
+    const implModel = (roles.implementer && roles.implementer.model) || "n/a";
+    const planModel = (roles.planner_and_triage && roles.planner_and_triage.model) || "n/a";
+    const doneCount = tasks.filter(function (t) { return t.status === "done"; }).length;
+    const progress = typeof data.progress === "number" ? data.progress : 0;
+    const pct = Math.round(progress * 100);
+    const vramUsed = gpu.memory_used_mb || 0;
+    const vramTotal = gpu.memory_total_mb || 0;
     const vramPct = vramTotal > 0 ? Math.min(100, Math.round((vramUsed / vramTotal) * 100)) : 0;
+    const cutoff = (cfg.schedule && cfg.schedule.cutoff) || "--:--";
 
-    document.getElementById('gpu').innerHTML =
-      '<div class="card kpi-card">' +
-        '<div class="kpi-label">GPU Telemetry</div>' +
-        '<div class="kpi-value">' + (gpu.available ? esc(gpu.temperature_c) + '&deg;C' : 'Unavailable') + '</div>' +
-        '<div class="kpi-sub">' + (gpu.available ? esc(vramUsed) + ' / ' + esc(vramTotal) + ' MiB VRAM (' + vramPct + '%)' : 'nvidia-smi not detected') + '</div>' +
-        '<div class="bar-bg"><div class="bar-fill" style="width:' + vramPct + '%"></div></div>' +
-      '</div>' +
-      '<div class="card kpi-card">' +
-        '<div class="kpi-label">Ticket Progress</div>' +
-        '<div class="kpi-value">' + doneCount + ' / ' + tasks.length + '</div>' +
-        '<div class="kpi-sub">Cutoff schedule: ' + esc(cutoff) + '</div>' +
-      '</div>' +
-      '<div class="card kpi-card">' +
-        '<div class="kpi-label">Implementer</div>' +
-        '<div class="kpi-value" style="font-size:0.95rem;">' + esc(implModel) + '</div>' +
-        '<div class="kpi-sub">Fast code generation</div>' +
-      '</div>' +
-      '<div class="card kpi-card">' +
-        '<div class="kpi-label">Planner &amp; Architect</div>' +
-        '<div class="kpi-value" style="font-size:0.95rem;">' + esc(planModel) + '</div>' +
-        '<div class="kpi-sub">Reflection, synthesis &amp; triage</div>' +
-      '</div>';
+    document.getElementById("gpu").innerHTML =
+      "<div class=\"card kpi-card\">" +
+        "<div class=\"kpi-label\">GPU Telemetry</div>" +
+        "<div class=\"kpi-value\">" + (gpu.available ? esc(gpu.temperature_c) + "&deg;C" : "Unavailable") + "</div>" +
+        "<div class=\"kpi-sub\">" + (gpu.available ? esc(vramUsed) + " / " + esc(vramTotal) + " MiB VRAM (" + vramPct + "%)" : "nvidia-smi not detected") + "</div>" +
+        "<div class=\"bar-bg\"><div class=\"bar-fill\" style=\"width:" + vramPct + "%\"></div></div>" +
+      "</div>" +
+      "<div class=\"card kpi-card\">" +
+        "<div class=\"kpi-label\">Ticket Progress</div>" +
+        "<div class=\"kpi-value\">" + pct + "%</div>" +
+        "<div class=\"kpi-sub\">weighted: done 1 / blocked 0.5 / skipped 0.25 / pending 0</div>" +
+        "<div class=\"bar-bg\"><div class=\"bar-fill\" style=\"width:" + pct + "%\"></div></div>" +
+      "</div>" +
+      "<div class=\"card kpi-card\">" +
+        "<div class=\"kpi-label\">Implementer</div>" +
+        "<div class=\"kpi-value\" style=\"font-size:0.95rem;\">" + esc(implModel) + "</div>" +
+        "<div class=\"kpi-sub\">Fast code generation</div>" +
+      "</div>" +
+      "<div class=\"card kpi-card\">" +
+        "<div class=\"kpi-label\">Planner &amp; Architect</div>" +
+        "<div class=\"kpi-value\" style=\"font-size:0.95rem;\">" + esc(planModel) + "</div>" +
+        "<div class=\"kpi-sub\">Reflection, synthesis &amp; triage</div>" +
+      "</div>";
 
-    document.getElementById('ticket-summary').textContent = doneCount + ' done · ' + (tasks.length - doneCount) + ' remaining';
+    document.getElementById("status-banner").textContent =
+      "Monitor live - " + doneCount + "/" + tasks.length + " tickets done - cutoff " + cutoff +
+      (gpu.available ? " - GPU " + gpu.temperature_c + "C" : " - GPU unavailable");
 
-    document.querySelectorAll('#tasks details[data-tid]').forEach(function (d) {
-      if (d.open) openTicketDetails.add(d.getAttribute('data-tid'));
-      else openTicketDetails.delete(d.getAttribute('data-tid'));
-    });
-    const cfgDet = document.querySelector('#config details');
+    renderTickets(tasks);
+    renderQueue(data.queue || []);
+    loadRuntimeState(data);
+
+    const cfgDet = document.querySelector("#config details");
     if (cfgDet) configDetailsOpen = cfgDet.open;
-
-    let html = '<table><tr><th>ID</th><th>Title</th><th>Status</th><th>Best Pass</th></tr>';
-    tasks.forEach(function (t) {
-      const tid = String(t.id || '');
-      const isOpen = openTicketDetails.has(tid) ? ' open' : '';
-      html += '<tr>' +
-        '<td class="mono"><strong>' + esc(tid) + '</strong></td>' +
-        '<td>' + esc(t.title || '') + '</td>' +
-        '<td><span class="' + pillClass(t.status) + '">' + esc(t.status || '') + '</span></td>' +
-        '<td class="mono">' + esc(t.high_water_mark) + '</td>' +
-      '</tr>';
-      if (t.expandable) {
-        html += '<tr><td colspan="4" style="padding-top:0;"><details data-tid="' + esc(tid) + '"' + isOpen +
-          ' ontoggle="if(this.open){openTicketDetails.add(\'' + esc(tid) + '\')}else{openTicketDetails.delete(\'' + esc(tid) + '\')}">' +
-          '<summary>failure / hint logs &amp; notes</summary><pre>' +
-          esc((t.notes || '') + (t.result ? '\n\nResult:\n' + t.result : '')) +
-          '</pre></details></td></tr>';
-      }
-    });
-    html += '</table>';
-    document.getElementById('tasks').innerHTML = html;
-
-    document.getElementById('config').innerHTML =
-      '<details' + (configDetailsOpen ? ' open' : '') + ' ontoggle="configDetailsOpen=this.open"><summary>Active Configuration (harness_config.json)</summary><pre>' +
+    document.getElementById("config").innerHTML =
+      "<details" + (configDetailsOpen ? " open" : "") + " ontoggle=\"configDetailsOpen=this.open\">" +
+      "<summary>Active Configuration (harness_config.json)</summary><pre>" +
       esc(JSON.stringify(cfg, null, 2)) +
-      '</pre></details>';
+      "</pre></details>";
   } catch (e) {
-    document.getElementById('tasks').textContent = String(e);
+    document.getElementById("tasks").textContent = String(e);
   }
 }
+function renderTickets(tasks) {
+  document.querySelectorAll("#tasks details[data-tid]").forEach(function (d) {
+    if (d.open) openTicketDetails.add(d.getAttribute("data-tid"));
+    else openTicketDetails.delete(d.getAttribute("data-tid"));
+  });
+  const doneCount = tasks.filter(function (t) { return t.status === "done"; }).length;
+  document.getElementById("show-completed").textContent = "Show Completed (" + doneCount + ")";
+  document.getElementById("ticket-summary").textContent =
+    doneCount + " done / " + (tasks.length - doneCount) + " remaining";
+  const q = (document.getElementById("ticket-search").value || "").trim().toLowerCase();
+  let visible = tasks;
+  if (!showCompleted) {
+    visible = visible.filter(function (t) { return t.status !== "done"; });
+  }
+  if (q) {
+    visible = visible.filter(function (t) {
+      return (String(t.id || "") + " " + String(t.title || "")).toLowerCase().indexOf(q) >= 0;
+    });
+  }
+  let html = "<table><tr><th>ID</th><th>Title</th><th>Status</th><th>Best Pass</th></tr>";
+  visible.forEach(function (t) {
+    const tid = String(t.id || "");
+    const isOpen = openTicketDetails.has(tid) ? " open" : "";
+    html += "<tr>" +
+      "<td class=\"mono\"><strong>" + esc(tid) + "</strong></td>" +
+      "<td>" + esc(t.title || "") + "</td>" +
+      "<td><span class=\"" + pillClass(t.status) + "\">" + esc(t.status || "") + "</span></td>" +
+      "<td class=\"mono\">" + esc(t.high_water_mark) + "</td>" +
+      "</tr>";
+    if (t.expandable) {
+      html += "<tr><td colspan=\"4\" style=\"padding-top:0;\"><details data-tid=\"" + esc(tid) + "\"" +
+        isOpen + " ontoggle=\"handleToggle(this)\"><summary>failure / hint logs &amp; notes</summary><pre>" +
+        esc((t.notes || "") + (t.result ? "\n\nResult:\n" + t.result : "")) +
+        "</pre></details></td></tr>";
+    }
+  });
+  html += "</table>";
+  document.getElementById("tasks").innerHTML = html;
+}
 
+function renderQueue(projects) {
+  queueOrder = projects.map(function (p) { return String(p.name || ""); });
+  const box = document.getElementById("queue-list");
+  if (!projects.length) {
+    box.innerHTML = "<p class=\"muted\">Queue empty - compile and enqueue a project from the Architect Studio.</p>";
+    return;
+  }
+  let html = "";
+  projects.forEach(function (p, i) {
+    const name = String(p.name || "");
+    html += "<div class=\"queue-item\" draggable=\"true\" data-qname=\"" + esc(name) + "\">" +
+      "<span class=\"mono\">" + (i + 1) + ". " + esc(name) + "</span>" +
+      "<span class=\"muted mono\">priority " + esc(p.priority) + "</span>" +
+      "<span class=\"qbtns\">" +
+      "<button class=\"secondary\" onclick=\"moveQueue('" + esc(name) + "', -1)\">&#8593;</button>" +
+      "<button class=\"secondary\" onclick=\"moveQueue('" + esc(name) + "', 1)\">&#8595;</button>" +
+      "</span></div>";
+  });
+  box.innerHTML = html;
+}
 async function loadCommits() {
   try {
-    const resp = await fetch('/api/commits?n=20');
+    const resp = await fetch("/api/commits?n=20");
     const data = await resp.json();
     const list = Array.isArray(data) ? data : (data.commits || []);
     if (!list.length) {
-      document.getElementById('commits').innerHTML = '<p class="muted">No commits found.</p>';
+      document.getElementById("commits").innerHTML = "<p class=\"muted\">No commits found.</p>";
       return;
     }
-    let html = '<table><tr><th>Commit</th><th>Message</th><th>Author</th><th>Date</th></tr>';
+    let html = "<table><tr><th>Commit</th><th>Message</th><th>Author</th><th>Date</th></tr>";
     list.forEach(function (c) {
-      html += '<tr>' +
-        '<td class="mono" style="color:var(--accent);">' + esc(c.short_hash || (c.hash || '').slice(0, 7)) + '</td>' +
-        '<td>' + esc(c.subject || c.message || '') + '</td>' +
-        '<td class="muted">' + esc(c.author || '') + '</td>' +
-        '<td class="mono muted">' + esc(c.date || '') + '</td>' +
-      '</tr>';
+      html += "<tr>" +
+        "<td class=\"mono\" style=\"color:var(--accent);\">" + esc(c.short_hash || String(c.hash || "").slice(0, 7)) + "</td>" +
+        "<td>" + esc(c.subject || c.message || "") + "</td>" +
+        "<td class=\"muted\">" + esc(c.author || "") + "</td>" +
+        "<td class=\"mono muted\">" + esc(c.date || "") + "</td>" +
+        "</tr>";
     });
-    html += '</table>';
-    document.getElementById('commits').innerHTML = html;
+    html += "</table>";
+    document.getElementById("commits").innerHTML = html;
   } catch (e) {
-    document.getElementById('commits').textContent = String(e);
+    document.getElementById("commits").textContent = String(e);
   }
 }
 
 async function loadReport() {
+  const box = document.getElementById("report");
   try {
-    const resp = await fetch('/api/report');
-    document.getElementById('report').innerHTML = resp.ok
-      ? await resp.text()
-      : '<p class="muted">No MORNING_REPORT.md generated yet.</p>';
+    const resp = await fetch("/api/report");
+    if (resp.ok) {
+      box.innerHTML = await resp.text();
+    } else {
+      box.innerHTML = "<p class=\"muted\">No MORNING_REPORT.md generated yet.</p>";
+    }
   } catch (e) {
-    document.getElementById('report').textContent = String(e);
+    box.textContent = String(e);
   }
 }
 
-function loadAll() { loadState(); loadCommits(); loadReport(); }
+async function loadRoles() {
+  try {
+    const resp = await fetch("/api/roles");
+    const data = await resp.json();
+    const sel = document.getElementById("chat-role");
+    let html = "";
+    (data.roles || []).forEach(function (r) {
+      html += "<option value=\"" + esc(r.role) + "\">" + esc(r.role) +
+        " - " + esc(r.model || "default model") + "</option>";
+    });
+    if (data.single_model_mode) {
+      const sm = data.single_model || {};
+      html += "<option value=\"\">" + esc(sm.model || "single model") + "</option>";
+    }
+    sel.innerHTML = html;
+  } catch (e) {
+    // keep the default planner routing when the catalog is unavailable
+  }
+}
+
+function loadRuntimeState(data) {
+  const cfg = (data && data.config) || {};
+  const rt = (data && data.runtime) || {};
+  const cfgSched = cfg.schedule || {};
+  const rtSched = (rt.schedule && rt.schedule.cutoff !== undefined) ? rt.schedule : cfgSched;
+  const cutoffVal = rtSched.cutoff;
+  document.getElementById("cutoff-time").value = (typeof cutoffVal === "string") ? cutoffVal : "";
+  document.getElementById("no-cutoff-toggle").checked = (cutoffVal === null);
+  const cfgEsc = cfg.escalation || {};
+  const rtEsc = rt.escalation || {};
+  let tries = rtEsc.tries_per_temp;
+  if (tries === undefined || tries === null) tries = cfgEsc.tries_per_temp;
+  if (tries === undefined || tries === null) tries = 3;
+  document.getElementById("tries-per-temp").value = tries;
+  const cfgExp = cfg.expansion || {};
+  const rtExp = rt.expansion || {};
+  let expOn = rtExp.enabled;
+  if (expOn === undefined || expOn === null) expOn = cfgExp.enabled;
+  if (expOn === undefined || expOn === null) expOn = true;
+  document.getElementById("expansion-enabled").checked = !!expOn;
+  let rounds = rtExp.rounds_max;
+  if (rounds === undefined || rounds === null) rounds = cfgExp.rounds_max;
+  if (rounds === undefined || rounds === null) rounds = 4;
+  document.getElementById("rounds-max").value = rounds;
+  let polish = rt.polish_only;
+  if (polish === undefined || polish === null) polish = cfg.polish_only;
+  document.getElementById("polish-only-toggle").checked = !!polish;
+}
+function postRuntime(url, payload, okMsg) {
+  const out = document.getElementById("runtime-output");
+  fetch(url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(payload)
+  }).then(function (resp) { return resp.json(); })
+    .then(function (data) {
+      if (data && data.ok) {
+        out.innerHTML = "<span class=\"ok-text\">" + esc(okMsg) + "</span>";
+        loadState();
+      } else {
+        out.innerHTML = "<span class=\"err-text\">" +
+          esc((data && data.error) || "update failed") + "</span>";
+      }
+    })
+    .catch(function (e) {
+      out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
+    });
+}
+
+function saveSchedule() {
+  const noCut = document.getElementById("no-cutoff-toggle").checked;
+  const cutoff = document.getElementById("cutoff-time").value.trim();
+  const payload = noCut ? {no_cutoff: true} : {cutoff: cutoff};
+  postRuntime("/api/schedule", payload, "Cutoff saved.");
+}
+
+function toggleNoCutoff() {
+  saveSchedule();
+}
+
+function saveTries() {
+  const out = document.getElementById("runtime-output");
+  const n = parseInt(document.getElementById("tries-per-temp").value, 10);
+  if (isNaN(n) || n < 1 || n > 10) {
+    out.innerHTML = "<span class=\"err-text\">tries per temperature must be an int 1-10</span>";
+    return;
+  }
+  postRuntime("/api/runtime", {escalation: {tries_per_temp: n}}, "Tries saved.");
+}
+
+function saveExpansion() {
+  const payload = {expansion: {enabled: document.getElementById("expansion-enabled").checked}};
+  const rounds = parseInt(document.getElementById("rounds-max").value, 10);
+  if (!isNaN(rounds) && rounds >= 0) payload.expansion.rounds_max = rounds;
+  postRuntime("/api/runtime", payload, "Expansion settings saved.");
+}
+
+function togglePolish() {
+  postRuntime("/api/runtime",
+    {polish_only: document.getElementById("polish-only-toggle").checked},
+    "Polish Only saved.");
+}
+
+function stopAfterCurrent() {
+  postRuntime("/api/runtime", {stop_requested: true},
+    "Stop requested after the current attempt.");
+}
+
+function toggleShowCompleted() {
+  showCompleted = !showCompleted;
+  if (lastState) renderTickets(lastState.tasks || []);
+}
+
+function filterTickets() {
+  if (lastState) renderTickets(lastState.tasks || []);
+}
+
+function moveQueue(name, dir) {
+  const i = queueOrder.indexOf(name);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= queueOrder.length) return;
+  queueOrder.splice(i, 1);
+  queueOrder.splice(j, 0, name);
+  submitQueueOrder(false);
+}
+
+function submitQueueOrder(runNow) {
+  const body = {order: queueOrder};
+  if (runNow) body.run_now = true;
+  fetch("/api/queue/reorder", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  }).then(function (resp) { return resp.json(); })
+    .then(function () { loadState(); })
+    .catch(function (e) {
+      document.getElementById("runtime-output").textContent = String(e);
+    });
+}
+
+function startQueueRunner() {
+  if (!queueOrder.length) {
+    document.getElementById("runtime-output").textContent =
+      "Queue is empty - nothing to run.";
+    return;
+  }
+  submitQueueOrder(true);
+}
+
+function loadLogs() {
+  const name = document.getElementById("log-name").value.trim() || "app.log";
+  const lines = parseInt(document.getElementById("log-lines").value, 10) || 50;
+  const pre = document.getElementById("log-tail");
+  fetch("/api/logs?name=" + encodeURIComponent(name) + "&lines=" + lines)
+    .then(function (resp) { return resp.json(); })
+    .then(function (data) {
+      pre.textContent = (data.lines || []).join("\n");
+    })
+    .catch(function (e) {
+      pre.textContent = String(e);
+    });
+}
+document.addEventListener("dragstart", function (e) {
+  const item = e.target && e.target.closest ? e.target.closest(".queue-item") : null;
+  if (item) {
+    dragging = true;
+    dragName = item.getAttribute("data-qname");
+  }
+});
+document.addEventListener("dragend", function () {
+  dragging = false;
+  dragName = null;
+});
+document.addEventListener("dragover", function (e) { e.preventDefault(); });
+document.addEventListener("drop", function (e) {
+  const item = e.target && e.target.closest ? e.target.closest(".queue-item") : null;
+  if (item && dragName) {
+    const targetName = item.getAttribute("data-qname");
+    if (targetName && targetName !== dragName) {
+      queueOrder = queueOrder.filter(function (n) { return n !== dragName; });
+      const idx = queueOrder.indexOf(targetName);
+      queueOrder.splice(idx < 0 ? queueOrder.length : idx, 0, dragName);
+      submitQueueOrder(false);
+    }
+  }
+  dragName = null;
+});
+document.addEventListener("keydown", function (e) {
+  const t = e.target;
+  typing = !!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT"));
+});
+document.addEventListener("keyup", function () { typing = false; });
 
 function renderChat() {
-  const box = document.getElementById('chat-messages');
+  const box = document.getElementById("chat-messages");
   if (!chatHistory.length) return;
-  box.innerHTML = chatHistory.map(function (m) {
-    const cls = m.role === 'user' ? 'msg msg-user' : 'msg msg-assistant';
-    const label = m.role === 'user' ? 'You' : 'Systems Architect';
-    return '<div class="' + cls + '"><div class="msg-role">' + label + '</div>' + esc(m.content) + '</div>';
-  }).join('');
+  let html = "";
+  chatHistory.forEach(function (m) {
+    const cls = m.role === "user" ? "msg msg-user" : "msg msg-assistant";
+    const label = m.role === "user" ? "You" : "Systems Architect";
+    html += "<div class=\"" + cls + "\"><div class=\"msg-role\">" + label +
+      "</div>" + esc(m.content) + "</div>";
+  });
+  box.innerHTML = html;
   box.scrollTop = box.scrollHeight;
 }
 
 function clearChat() {
   chatHistory = [];
-  document.getElementById('chat-messages').innerHTML =
-    '<div class="msg msg-assistant"><div class="msg-role">Systems Architect</div>Conversation cleared. Describe what you want to build next.</div>';
+  document.getElementById("chat-messages").innerHTML =
+    "<div class=\"msg msg-assistant\"><div class=\"msg-role\">Systems Architect</div>" +
+    "Conversation cleared. Describe what you want to build next.</div>";
 }
 
 async function sendChat() {
-  const input = document.getElementById('chat-input');
-  const btn = document.getElementById('chat-send');
-  const content = input.value.trim();
-  if (!content) return;
-  input.value = '';
-  chatHistory.push({role: 'user', content: content});
+  const input = document.getElementById("chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  chatHistory.push({role: "user", content: text});
   renderChat();
+  const btn = document.getElementById("chat-send");
   btn.disabled = true;
-  btn.textContent = 'Thinking...';
+  const roleSel = document.getElementById("chat-role");
+  const body = {messages: chatHistory};
+  if (roleSel.value) body.role = roleSel.value;
   try {
-    const resp = await fetch('/api/architect/chat', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({messages: chatHistory})
+    const resp = await fetch("/api/architect/chat", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body)
     });
     const data = await resp.json();
-    const reply = data.reply || data.error || JSON.stringify(data);
-    chatHistory.push({role: 'assistant', content: reply});
+    const reply = (data && (data.reply !== undefined ? data.reply : data.error)) ||
+      "No reply received.";
+    chatHistory.push({role: "assistant", content: String(reply)});
     renderChat();
   } catch (e) {
-    chatHistory.push({role: 'assistant', content: 'Error: ' + String(e)});
+    chatHistory.push({role: "assistant", content: "Chat transport error: " + String(e)});
     renderChat();
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Send';
+    input.focus();
   }
 }
-
 async function compileProject() {
-  const target = document.getElementById('compile-target').value.trim();
-  const btn = document.getElementById('compile-btn');
-  const out = document.getElementById('compile-output');
+  const out = document.getElementById("compile-output");
+  const target = document.getElementById("compile-target").value.trim();
   if (!target) {
-    out.innerHTML = '<span class="err-text">Please enter a target workspace path.</span>';
+    out.innerHTML = "<span class=\"err-text\">Enter a target workspace path first.</span>";
     return;
   }
-  const transcript = chatHistory.length ? chatHistory : [{role: 'user', content: target}];
+  if (!chatHistory.length) {
+    out.innerHTML = "<span class=\"err-text\">Chat with the Architect first so a transcript exists.</span>";
+    return;
+  }
+  const transcript = chatHistory.map(function (m) {
+    return m.role + ": " + m.content;
+  }).join("\n");
+  const mode = document.getElementById("compile-mode").value;
+  const btn = document.getElementById("compile-btn");
   btn.disabled = true;
-  btn.textContent = 'Compiling...';
-  out.textContent = 'Running 3-stage compiler (ARCHITECTURE.md -> tasks.json -> pytest)...';
+  out.innerHTML = "<span class=\"muted\">Compiling via the safe continuation path " +
+    "(timestamped backup + isolated agent/compile worktree)...</span>";
   try {
-    const resp = await fetch('/api/architect/compile', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({transcript: transcript, target_path: target})
+    const resp = await fetch("/api/architect/compile", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({transcript: transcript, target_path: target, mode: mode})
     });
     const data = await resp.json();
-    if (data.ok) {
-      const nameGuess = target.split('/').filter(Boolean).pop() || 'project';
-      if (!document.getElementById('queue-name').value) document.getElementById('queue-name').value = nameGuess;
-      // Auto-populate Queue Workspace Path with the workflow worktree.
-      document.getElementById('queue-path').value = data.worktree_path || data.target || target;
-      const info = [];
-      if (data.backup_dir) info.push('Backup: ' + data.backup_dir);
-      if (data.branch) info.push('Branch: ' + data.branch);
-      if (data.worktree_path) info.push('Worktree: ' + data.worktree_path);
-      const hint = 'Review with: git diff ' + (data.branch || '') + ' (or git diff --stat ' + (data.branch || '') + ')'
-        + '; cleanup: git worktree remove ' + (data.worktree_path || target) + ' and git branch -d ' + (data.branch || '');
-      out.innerHTML = '<span class="ok-text">Compiled successfully:</span><pre>' + esc(JSON.stringify(data.written || [], null, 2)) + '</pre>'
-        + (info.length ? '<pre>' + esc(info.join('\n')) + '</pre>' : '')
-        + '<p class="muted">' + esc(hint) + '</p>';
+    if (data && data.ok) {
+      let html = "<span class=\"ok-text\">Compiled. Written: " +
+        esc((data.written || []).join(", ") || "none") + "</span>";
+      if (data.worktree_path) {
+        html += "<div class=\"mono muted\">worktree_path: " + esc(data.worktree_path) + "</div>";
+      }
+      if (data.backup_dir) {
+        html += "<div class=\"mono muted\">backup_dir: " + esc(data.backup_dir) + "</div>";
+      }
+      if (data.branch) {
+        html += "<div class=\"mono muted\">branch: " + esc(data.branch) + "</div>";
+      }
+      if (data.requested_mode) {
+        html += "<div class=\"muted\">requested mode: " + esc(data.requested_mode) +
+          " (advisory - routing stayed on the continuation path, audited with git diff)</div>";
+      }
+      const errs = data.errors || [];
+      if (errs.length) {
+        html += "<div class=\"err-text mono\">" + esc(errs.join("; ")) + "</div>";
+      }
+      out.innerHTML = html;
+      document.getElementById("queue-path").value = target;
+      const parts = target.split("/").filter(function (s) { return s; });
+      if (parts.length) {
+        document.getElementById("queue-name").value = parts[parts.length - 1];
+      }
     } else {
-      out.innerHTML = '<span class="err-text">Compilation errors:</span><pre>' + esc(JSON.stringify(data.errors || data, null, 2)) + '</pre>';
+      out.innerHTML = "<span class=\"err-text\">Compile failed: " +
+        esc((data && (data.error || JSON.stringify(data.errors || data))) || "unknown") +
+        "</span>";
     }
   } catch (e) {
-    out.innerHTML = '<span class="err-text">' + esc(String(e)) + '</span>';
+    out.innerHTML = "<span class=\"err-text\">Compile transport error: " + esc(String(e)) + "</span>";
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Compile Project';
   }
 }
 
 async function enqueueProject() {
-  const name = document.getElementById('queue-name').value.trim();
-  const path = document.getElementById('queue-path').value.trim();
-  const priority = parseInt(document.getElementById('queue-priority').value || '1', 10);
-  const runNow = document.getElementById('queue-run-now').checked;
-  const out = document.getElementById('queue-output');
+  const out = document.getElementById("queue-output");
+  const name = document.getElementById("queue-name").value.trim();
+  const path = document.getElementById("queue-path").value.trim();
+  if (!name || !path) {
+    out.innerHTML = "<span class=\"err-text\">Enter a project name and workspace path.</span>";
+    return;
+  }
+  const priority = parseInt(document.getElementById("queue-priority").value, 10);
+  const body = {
+    name: name,
+    path: path,
+    priority: (isNaN(priority) ? 1 : priority),
+    run_now: document.getElementById("queue-run-now").checked
+  };
+  const btn = document.getElementById("queue-btn");
+  btn.disabled = true;
   try {
-    const resp = await fetch('/api/architect/queue', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({name: name, path: path, priority: priority, run_now: runNow})
+    const resp = await fetch("/api/architect/queue", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body)
     });
     const data = await resp.json();
-    if (resp.ok) {
-      out.innerHTML = '<span class="ok-text">Queued! Total projects in queue: ' + esc(data.projects) + (data.duplicate ? ' (already queued)' : '') + '</span>';
+    if (data && data.queued) {
+      out.innerHTML = "<span class=\"ok-text\">" +
+        (data.duplicate ? "Already queued" : "Queued") + " - " +
+        esc(data.projects) + " project(s) in queue.</span>";
+      loadState();
     } else {
-      out.innerHTML = '<span class="err-text">' + esc(data.error || JSON.stringify(data)) + '</span>';
+      out.innerHTML = "<span class=\"err-text\">Enqueue failed: " +
+        esc((data && data.error) || "unknown") + "</span>";
     }
   } catch (e) {
-    out.innerHTML = '<span class="err-text">' + esc(String(e)) + '</span>';
+    out.innerHTML = "<span class=\"err-text\">Enqueue transport error: " + esc(String(e)) + "</span>";
+  } finally {
+    btn.disabled = false;
   }
 }
+async function loadAll() {
+  await loadState();
+  loadCommits();
+  loadReport();
+  loadRoles();
+}
 
-setInterval(loadAll, 3000);
+// state poll every 5 seconds; the dashboard default port is 3000;
+// backup dirs and compile worktrees are kept for rollback - cleanup stays manual
 loadAll();
+setInterval(function () { loadState(); }, 5000);
 </script>
-    // v3 Monitor (§10.4): non-finalized default, progress, drag reorder,
-    // status banner, render guard (pause DOM writes while dragging/typing),
-    // 3s auto-refresh preserving expanded panels.
-    <div id="status-banner">status banner</div>
-    <button id="show-completed">Show Completed (0)</button>
-    <div id="progress" draggable="true">progress</div>
-    <script>
-    let dragging=false, typing=false;
-    const renderGuard = () => dragging || typing; // render guard
-    document.addEventListener('dragstart', ()=> dragging=true);
-    document.addEventListener('dragend', ()=> dragging=false);
-    document.addEventListener('keydown', e => { typing = e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA'; });
-    async function refreshState(){ if(renderGuard()) return; const r=await fetch('/api/state'); }
-    setInterval(refreshState, 3000);
-    </script>
 </body>
 </html>
 """
-
 
 
 # ---------------------------------------------------------------------------
@@ -1346,7 +1865,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed, path = self._path()
-        if path in ("/api/architect/chat", "/api/architect/compile", "/api/architect/queue"):
+        if path in ("/api/architect/chat", "/api/architect/compile",
+                    "/api/architect/queue", "/api/schedule", "/api/queue/reorder"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -1396,6 +1916,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(status, payload)
         elif path == "/api/runtime":
             self._send_json(200, config.load_runtime_overlay(root / config.RUNTIME_FILE))
+        elif path == "/api/roles":
+            cfg = getattr(self.server, "config", None)
+            if not isinstance(cfg, dict):
+                cfg = _load_config_file()
+            self._send_json(200, roles_catalog(cfg))
         elif path == "/api/report":
             report_path = Path(root) / REPORT_FILENAME
             if not report_path.is_file():
@@ -1425,6 +1950,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, {"ok": True, "runtime": merged})
             return
+        if path == "/api/schedule":
+            root = getattr(self.server, "root_dir", Path.cwd())
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                self._send_json(400, {"error": "cutoff or no_cutoff required",
+                                      "status": 400})
+                return
+            if payload.get("no_cutoff") is True:
+                overlay = {"schedule": {"cutoff": None}}
+            elif "cutoff" in payload and (isinstance(payload["cutoff"], str)
+                                          or payload["cutoff"] is None):
+                overlay = {"schedule": {"cutoff": payload["cutoff"]}}
+            else:
+                self._send_json(400, {"error": "cutoff must be HH:MM or no_cutoff true",
+                                      "status": 400})
+                return
+            try:
+                merged = config.write_runtime_overlay(root / config.RUNTIME_FILE, overlay)
+            except ValueError:
+                self._send_json(400, {"error": "invalid schedule payload", "status": 400})
+                return
+            self._send_json(200, {"ok": True, "runtime": merged})
+            return
+        if path == "/api/queue/reorder":
+            payload = self._read_json_body()
+            order = payload.get("order") if isinstance(payload, dict) else None
+            result = reorder_projects(order)
+            if not result.get("ok"):
+                self._send_json(400, {"error": result.get("error", "invalid order"),
+                                      "status": 400})
+                return
+            if isinstance(payload, dict) and payload.get("run_now"):
+                try:
+                    spawn_queue_runner()
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc), "status": 502})
+                    return
+            self._send_json(200, {"ok": True, "projects": result["projects"],
+                                  "order": result["order"]})
+            return
         if path == "/api/architect/chat":
             payload = self._read_json_body()
             if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list) or not payload.get("messages"):
@@ -1434,8 +1999,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not isinstance(m, dict) or "role" not in m or "content" not in m:
                     self._send_json(400, {"error": "invalid message", "status": 400})
                     return
+            role = payload.get("role")
+            if role is not None and (not isinstance(role, str)
+                                     or role not in config.REQUIRED_ROLES):
+                self._send_json(400, {"error": "invalid role", "status": 400})
+                return
             try:
-                reply = architect_chat_send(payload["messages"])
+                reply = _chat_send_with_role(payload["messages"], role)
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return

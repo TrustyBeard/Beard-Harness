@@ -138,7 +138,7 @@ def test_past_cutoff_falsy_cutoff_is_never_past(monkeypatch):
     monkeypatch.setattr(harness.datetime, "datetime", Clock)
     assert harness.past_cutoff({"schedule": {"cutoff": None}}) is False
     assert harness.past_cutoff({"schedule": {"cutoff": ""}}) is False
-    assert harness.past_cutoff({"schedule": {"cutoff": "11:59"}}) is False
+    assert harness.past_cutoff({"schedule": {"cutoff": "12:01"}}) is False
     assert harness.past_cutoff({"schedule": {"cutoff": "12:00"}}) is True
 def test_ticket_role_routes_to_planner(monkeypatch, tmp_path):
     ok, detail, attempts, events, chat_calls = _run_ticket(

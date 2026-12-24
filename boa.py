@@ -3,14 +3,15 @@
 
 Pure functions only: no config access, no IO, no subprocess, no network;
 stdlib ast / hashlib / re only (ARCHITECTURE.md §3.4, §3.5.2, §3.5.4).
-Frozen API (tasks.json T3): clip, parse_verify_output, syntax_gate,
-failure_fingerprint.
+Frozen API (tasks.json T3, T21): clip, clip_pytest_output,
+parse_verify_output, syntax_gate, failure_fingerprint.
 """
 import ast
 import hashlib
 import re
 
 MIDDLE_SEPARATOR = "\n... [middle truncated] ...\n"
+ALL_FAILING_MARKER = "--- All Failing Tests ---"
 
 _FAILED_LINE_RE = re.compile(r"^(FAILED|ERROR)\b")
 _IN_DURATION_RE = re.compile(r"\s+in\s+\d+(?:\.\d+)?s\b")
@@ -36,6 +37,33 @@ def clip(text, head, tail):
     if t == 0:
         return text[:h] + MIDDLE_SEPARATOR
     return text[:h] + MIDDLE_SEPARATOR + text[-t:]
+
+
+def clip_pytest_output(text, head=1300, tail=1800):
+    """§11.1 (T21): failure-preserving pytest clipping.
+
+    Wraps :func:`clip`; when the middle is truncated, every FAILED/ERROR
+    summary line from the FULL output is appended under a dedicated
+    ``--- All Failing Tests ---`` block so multi-failure runs never lose
+    failing test names to middle truncation. Outputs that fit are returned
+    unchanged; truncated outputs without failure lines get no block.
+    """
+    h = head if head > 0 else 0
+    t = tail if tail > 0 else 0
+    if len(text) <= h + t:
+        return text
+    clipped = clip(text, h, t)
+    lines = []
+    seen = set()
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not _FAILED_LINE_RE.match(ln) or ln in seen:
+            continue
+        seen.add(ln)
+        lines.append(ln)
+    if not lines:
+        return clipped
+    return clipped + "\n" + ALL_FAILING_MARKER + "\n" + "\n".join(lines) + "\n"
 
 
 def parse_verify_output(rc, out, zero_skip_patterns):

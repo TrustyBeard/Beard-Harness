@@ -58,7 +58,7 @@ DEFAULT_CONFIG = {
             "reasoning_effort": "high",
         },
     },
-    "escalation": {"temperatures": [0.7, 0.95, 1.15], "tries_per_temp": 3},
+    "escalation": {"temperatures": [0.7, 0.95], "tries_per_temp": 3},
     "schedule": {"cutoff": "14:30", "max_ticket_passes": 3},
     "expansion": {"enabled": True, "rounds_max": 4},
     "thermal": {
@@ -387,9 +387,6 @@ def validate_manifest(manifest, allow_subticket_suffix=False):
     return errs
 
 
-    return errs
-
-
 RUNTIME_FILE = ".harness_runtime.json"
 
 
@@ -402,8 +399,9 @@ def validate_runtime_overlay(overlay):
     if sched is not None:
         if not isinstance(sched, dict):
             errs.append("schedule must be an object")
-        elif "cutoff" in sched and (not _is_str(sched["cutoff"]) or not CUTOFF_RE.match(sched["cutoff"])):
-            errs.append("schedule.cutoff must be HH:MM")
+        elif "cutoff" in sched and sched["cutoff"] is not None and (
+                not _is_str(sched["cutoff"]) or not CUTOFF_RE.match(sched["cutoff"])):
+            errs.append("schedule.cutoff must be HH:MM or null (No Cutoff)")
     esc = overlay.get("escalation")
     if esc is not None:
         if not isinstance(esc, dict):
