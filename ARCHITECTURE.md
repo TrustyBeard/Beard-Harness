@@ -261,11 +261,13 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 | `/api/roles` | GET | v3.1 (§11.4): role catalog for the Studio Model Role Selector dropdowns - `{"roles": [{role, model, temperature}...], "single_model_mode", "single_model"}` |
 | `/api/schedule` | POST | v3.1 (§11.4): `{"cutoff": "HH:MM"}` or `{"no_cutoff": true}` validates + atomically merges the cutoff into `.harness_runtime.json`; 400 bad shape, 200 `{"ok", "runtime"}` |
 | `/api/queue/reorder` | POST | v3.1 (§11.4): `{"order": [names], "run_now"?: bool}` rewrites `projects_queue.json` in the given order with priorities reassigned 1..N (1 = Highest ... 10 = Lowest); 400 unknown/missing names, 200 `{"ok", "projects", "order"}`; `run_now` spawns the `spawn_queue_runner` seam |
+| `/api/merge` | POST | v3.2 (§12.4): merges a finished `agent/*` build branch into a queued project with an automatic backup; 400 bad shape, 200 seam dict, 502 seam failure |
+| `/api/merge/rollback` | POST | v3.2 (§12.4): undoes the most recent merge via `git reset --hard` to the recorded pre-merge head; 200 seam dict, 502 seam failure |
 | anything else | any | 404 JSON; unsupported methods on API routes (e.g. GET on `/api/architect/*`, POST on `/api/state`) ⇒ 405 JSON |
 
 - GPU telemetry: `nvidia-smi` temp/VRAM via `subprocess`, rendered as "unavailable" when the command is missing or fails (timeout-bounded, injectable).
 - Markdown rendering: minimal stdlib renderer (headings, bullets, code fences, bold, inline code) — no third-party markdown library, no external JS frameworks or CDNs.
-- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json` — plus the §10.1 runtime overlay.
+- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json` — plus the §10.1 runtime overlay, and the §12.4 merge endpoints' explicit queued-project targets (protected by an automatic backup + rollback).
 - Monitor v3 (§10.4): non-finalized tickets by default with a "Show Completed (N)" toggle, weighted progress bar, drag-and-drop reorder with ↑/↓ fallback, live status banner, and a render guard pausing DOM writes while dragging or typing.
 - Test seams (§8.1): `create_server(host, port, cfg=None)` returns the `ThreadingHTTPServer` (port 0 allowed) so tests serve on 127.0.0.1 without binding the default port; the Studio handler defaults `architect_chat_send` / `architect_compile` / `architect_enqueue` / `spawn_queue_runner` are module-level and monkeypatchable.
 
@@ -505,3 +507,134 @@ method (no 404/405 mismatches); and (d) no unescaped literal newline exists
 inside any single- or double-quoted JS string literal (mini-lexer over the
 script body). This gate is what keeps earlier UI features from silently
 going unwired again.
+## 12. v3.2 Dashboard UX for Non-Technical Users (tickets T26-T29)
+
+The v3.2 upgrade makes the dashboard usable by someone who has never opened
+a terminal. Every §11.4/§11.5 marker set, DOM id, API route, and JS handler
+name stays frozen; technical terms survive only inside `title`/`aria`
+attributes, collapsed Technical details blocks, or JS comments. The gate
+`tests/test_dashboard_ux.py` enforces the visible layer only; the frozen
+marker suites (`tests/test_dashboard_v3.py`, `tests/test_dashboard_v31.py`,
+`tests/test_dashboard_architect.py`, `tests/test_dashboard.py`,
+`tests/test_dashboard_ui_integrity.py`) stay untouched and green.
+
+### 12.1 Plain-language labels + purpose line (T26)
+
+- A one-line purpose statement sits under the page header: "Builds and runs
+  your coding projects for you. ..." The `stdlib` tag leaves the visible
+  chrome; the header tag becomes "private - runs on your machine".
+- Label mapping (old visible label -> new visible label; the technical
+  alias is kept wherever a frozen marker requires it):
+
+| Old visible label | New visible label | Technical alias kept |
+|---|---|---|
+| (none) | purpose line under header | - |
+| GPU Telemetry / MiB VRAM | Graphics Card / "Memory used: X of Y MB" | `title="Graphics card health"` |
+| Ticket Progress / Best Pass | Project Progress / Tests Passing | weighted-formula `title` |
+| Implementer / Planner & Architect | Coding Helper / Planning Helper | `title="implementer"` / `title="planner_and_triage"` |
+| Model Role | Helper (select) | `title="Model Role routing"` (frozen marker) |
+| No Cutoff (Run Until Complete) | Run until finished | `title` keeps "no cutoff" (frozen marker) |
+| Tries per temperature | How many times to retry | `title` |
+| Expansion rounds max / Expansion enabled | Auto-improve rounds (max) / Auto-improve enabled | `title` keeps "expansion" |
+| Polish Only | Tidy up only (no new features) | `title` keeps "polish only" (frozen marker) |
+| Live Runtime Controls | Run Settings (inside Advanced) | overlay filename noted in Advanced intro |
+| Active Configuration (harness_config.json) | Technical configuration (inside Advanced) | filename in Advanced intro |
+| GET /api/logs | Recent activity log | fetch URL unchanged |
+| Compile Offline Spec / Compile Project | Build Your Project Files / Build Project Files | `worktree_path`, `backup_dir`, "git diff", "cleanup" move into a collapsed Technical details block (frozen markers) |
+| Target Workspace Path / Workspace Path | Project Folder | `/home/user/...` placeholders unchanged |
+| Enqueue Autonomous Run / Enqueue | Put It to Work / Add to Queue | `run_now` checkbox text: "Start right away" |
+| Start queue runner | Start the Run | `title` keeps "start queue runner" (frozen marker) |
+| Stop After Current Attempt | Stop After Current Attempt (danger-styled) behind an inline confirm panel | panel text keeps the frozen marker string |
+| Recent Commits / Commit / Author / Date | Recent Changes / Ref / By / When | - |
+
+- Frozen-marker rule: every string asserted by the marker suites above must
+  remain in `index_html()`. `worktree_path`, `backup_dir`, `git diff`, and
+  `cleanup` survive inside the compile output's collapsed Technical details
+  block; "no cutoff", "polish only", "model role", and "start queue runner"
+  survive in `title` attributes; the "stop after current attempt" marker
+  survives in the confirm-panel text; the "status banner" placeholder, the
+  "render guard" + "3000" comments, and "draggable" are unchanged.
+
+### 12.2 Information architecture (T27)
+
+- Monitor order: status banner -> KPI cards -> Finished Builds merge card
+  (T29) -> Morning Report (`id="report-card"`, promoted directly under the
+  KPIs with the sub-line "What happened while you slept") -> Your Tasks ->
+  Project Queue -> Recent Changes -> one collapsed `<details id="advanced">`
+  disclosure holding Run Settings (runtime controls), the Recent activity
+  log, and Technical configuration. Advanced starts collapsed by default.
+- Studio keeps the 1-2-3 step cards; each step's action button is the
+  dominant element of its card.
+- Empty states carry a jump action: an empty queue renders "Nothing queued
+  yet" plus a button that calls `switchTab('architect')`.
+- Status banner keeps its placeholder text and gains `role="status"` +
+  `aria-live="polite"`; status pills pair color with text; icon-only
+  controls get `aria-label`s.
+
+### 12.3 Button hierarchy + confirmation guards (T28)
+
+- One primary action per context. Destructive/high-impact actions are
+  secondary or danger-styled (`.danger` modifier on the stop button) and
+  open an inline confirmation panel stating the consequence before acting:
+  `askStopConfirm()`/`doStopAfterCurrent()`/`cancelStopConfirm()` and
+  `askClearChatConfirm()`/`doClearChat()`/`cancelClearChat()`. The runtime
+  save buttons are no longer primary.
+- Feedback is human-readable: a failed compile shows "The build could not
+  be completed." with the raw error inside a collapsed Technical details
+  block; raw `JSON.stringify` error dumps are never the primary message.
+### 12.4 Merge Finished Build + Undo Last Merge (T29)
+
+- The Monitor "Finished Builds" card (`id="merge-card"`, directly after the
+  KPI grid) lists queued projects that own an `agent/*` build branch via the
+  `find_merge_ready_projects` seam (state field `merge_ready`; failures and
+  missing folders are skipped, bounded by `GIT_TIMEOUT_SEC`), each with a
+  primary "Merge Finished Build Into Project" button behind an inline
+  confirmation panel, plus a secondary "Undo Last Merge" button whenever
+  `build_state["last_merge"]` is present.
+- `merge_completed_build(payload, run_cmd=None, root=None) -> dict` is the
+  seam (module-level; the handler resolves it by global name so tests can
+  monkeypatch it):
+  - 400 before the seam: missing/non-string/blank `project_path`.
+  - Validates the target is a git work tree ("That folder is not a git
+    project yet."), refuses a dirty tracked tree (`git status --porcelain
+    --untracked-files=no`; untracked artifacts such as the backup folder
+    must not block later merges; "unsaved changes"), resolves the branch
+    (payload `branch` or the newest `agent/*` by `committerdate` via
+    `git for-each-ref`), and refuses when no build branch exists.
+  - Optional green gate: `shlex.split(test_cmd)` runs inside an isolated
+    `git worktree add --detach` checkout of the branch (removed with
+    `git worktree remove --force` afterwards); a non-zero rc blocks the
+    merge ("not passing its tests yet").
+  - Automatic backup before touching the branch: `.harness_backups/merge-<stamp>/`
+    mirrors the §10.2 compile-backup convention (`_MERGE_BACKUP_FILES =
+    ("ARCHITECTURE.md", "tasks.json")` plus `tests/**/*.py`).
+  - Records `pre_merge_head`/`merge_head` in `MERGE_STATE_FILE =
+    ".harness_merge_state.json"` (atomic tmp + `os.replace`), then
+    `git merge --no-ff`; a conflicted merge runs `git merge --abort` and
+    leaves the project untouched. Returns
+    `{"ok": True, "merged": True, "project_path", "branch", "pre_merge_head",
+    "merge_head", "backup_dir", "gate", "message"}` or
+    `{"ok": False, "error": <plain english>}`.
+- `rollback_last_merge(payload=None, run_cmd=None, root=None) -> dict`:
+  takes the most recent entry that is not `rolled_back`; refuses when there
+  is no such entry ("There is no merge to undo yet."), the tree is dirty, or
+  HEAD has moved past the recorded `merge_head` ("Other changes were made
+  after that merge..."). On success: `git reset --hard <pre_merge_head>`,
+  marks the entry `rolled_back`, returns
+  `{"ok": True, "rolled_back": True, "project_path", "restored_to", "message"}`.
+- `POST /api/merge` and `POST /api/merge/rollback` return 200 with the seam
+  dict (non-dict results are normalized), 502 `{"error", "status": 502}` on
+  seam exceptions, and reject GET with 405 JSON (both routes join the
+  do_GET method-rejection list). `build_state` embeds `merge_ready` and
+  `last_merge`.
+- §5 amendment: the merge endpoints are explicit user-directed writes
+  (like the §8.1 compile target) restricted to queued project paths; the
+  automatic backup and rollback guard them.
+
+### 12.5 Readability + accessibility floor (T27)
+
+- No visible font-size below 0.75rem; `:focus-visible` outlines on every
+  interactive element; `aria-label`s on icon-only controls; `role="status"`
+  + `aria-live="polite"` on the status banner; status pills pair color with
+  text; the confirmation panels use a `.confirm-panel` style with a yellow
+  left border and the danger action a `.danger` modifier.
