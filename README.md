@@ -25,7 +25,14 @@ verify that `.venv/bin/python -m pytest --version` succeeds inside it.
 
 ### 2. Configure the harness
 
-Edit `harness_config.json` at the repo root. It defines:
+Copy the example config (the real `harness_config.json` is gitignored)
+and edit it:
+
+```bash
+cp harness_config.example.json harness_config.json
+```
+
+It defines:
 
 - `backend` - managed-engine settings (`managed_by_harness`,
   `engine_dir`, `binary`, `serve_args`, health polling timeouts, and
@@ -48,9 +55,12 @@ user paths or model names are hardcoded in runtime code.
 
 Projects are listed in `projects_queue.json` in priority order
 (priority 1 = fixed-scope, never expands; priority 2 = personal,
-expansion-eligible). Run the queue sequentially:
+expansion-eligible). Create the live queue from the tracked example
+first (the real `projects_queue.json` is gitignored), then run the
+queue sequentially:
 
 ```bash
+cp projects_queue.example.json projects_queue.json
 .venv/bin/python queue_runner.py
 .venv/bin/python -m queue_runner
 ```

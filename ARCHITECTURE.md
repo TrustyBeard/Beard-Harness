@@ -341,7 +341,7 @@ Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tes
 ## 9. Open-Source Release Hygiene (ticket T15)
 
 - `LICENSE` — MIT, copyright trustybeard.
-- `.gitignore` — the §0 bootstrap entries plus `harness_config.json` (the real config is never committed), `.harness_state.json`, `.harness_attempts/`, `MORNING_REPORT.md`. T15 is the only ticket allowed to extend the bootstrap file.
+- `.gitignore` — the §0 bootstrap entries plus every runtime artifact the harness writes into a project root: `harness_config.json` + `projects_queue.json` (the real config/queue are never committed), `.harness_state.json`, `.harness_runtime.json`, `.harness_merge_state.json`, `.harness_analytics.json`, `.harness_expansion.json`, `.harness_visual_qa.json`, `.harness_attempts/`, `.harness_backups/`, `.worktrees/`, `MORNING_REPORT.md`, `LESSONS.md`, `VISUAL_QA_REPORT.md`, `EXPANSION_ROADMAP.md`, `*.tmp`, `*.log`. T15 established the list and T44 extended it — release/hygiene tickets (T15, T44) are the only ones allowed to modify the bootstrap file.
 - `harness_config.example.json` — the full default config mirroring §2; it must load cleanly through `config.load_config`.
 - `CONTRIBUTING.md` — venv bootstrap, config setup, the Two-Step TDD convention, the §6 invariants summary, worktree flow, Studio pointer.
 ## 10. v3 Studio & Monitor (tickets T16–T20)

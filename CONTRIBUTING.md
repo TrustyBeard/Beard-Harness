@@ -13,11 +13,13 @@ autonomous TDD coding harness.
    .venv/bin/python -m pytest --version   # must succeed
    ```
 
-2. Configuration: copy the example config and adjust it to your machine
-   (the real `harness_config.json` is gitignored):
+2. Configuration: copy the example config and the example projects queue
+   and adjust them to your machine (the real `harness_config.json` and
+   `projects_queue.json` are gitignored):
 
    ```bash
    cp harness_config.example.json harness_config.json
+   cp projects_queue.example.json projects_queue.json
    ```
 
 3. Run the suite:

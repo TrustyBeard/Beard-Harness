@@ -12,3 +12,9 @@ LESSONS.md
 .harness_analytics.json
 .harness_expansion.json
 EXPANSION_ROADMAP.md
+projects_queue.json
+.harness_runtime.json
+.harness_merge_state.json
+.harness_backups/
+.worktrees/
+*.log
