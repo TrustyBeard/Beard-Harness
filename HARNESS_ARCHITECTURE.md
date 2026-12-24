@@ -75,3 +75,18 @@ them.
   artifact: it is gitignored, written atomically, and read back only by
   the Monitor tab; token accounting stays on the pure boa estimator and
   the execute_ticket (ok, detail, attempts) contract is untouched.
+
+## 8. Repository hygiene scan (ARCHITECTURE.md §15.4)
+
+- write_guard owns the single source of truth for the raw machine-fact
+  patterns (HYGIENE_HOME_RE / HYGIENE_USERS_RE / HYGIENE_WINDOWS_RE /
+  HYGIENE_SECRET_RES), the generic placeholder-name set, the
+  prompt-keyword exclusion, and mask_secret(); every scanner reuses
+  them instead of re-deriving patterns.
+- merge_completed_build runs check_repo_hygiene() on the merge target
+  and raises WriteGuardError on any finding, so POST /api/merge answers
+  423 with masked findings; GET /api/hygiene serves the same scan to
+  the Monitor tab's hygiene button.
+- The patterns are assembled from fragments so the scanner modules
+  never contain a contiguous machine-fact literal themselves, keeping
+  the §3 invariant gates green.

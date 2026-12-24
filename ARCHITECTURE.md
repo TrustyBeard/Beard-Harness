@@ -904,6 +904,37 @@ walkthrough full screen width:
   carries **"Copy Next-Step Prompt"** and **"Send to Expand Scope"**
   handoff buttons shared with `#morning-prompt-box`.
 
+### 15.4 Repository Hygiene Scan (`write_guard.py`, T45)
+
+`write_guard.check_repo_hygiene(root=None)` is the repo-wide raw
+machine-fact scanner behind the merge gate and the Monitor hygiene
+button:
+
+- **Single source of truth.** `HYGIENE_HOME_RE`, `HYGIENE_USERS_RE`,
+  `HYGIENE_WINDOWS_RE` and `HYGIENE_SECRET_RES` (the `sk-` / `ghp_` /
+  `AIza` token shapes), plus `HYGIENE_GENERIC_NAMES` (placeholder names
+  like `user` or `x` that never identify a real machine) and
+  `HYGIENE_PROMPT_KEYWORDS` (instructional phrases whose lines are
+  documentation, not fixtures), are defined once in `write_guard.py`.
+  The path patterns are assembled from fragments so the scanner source
+  itself stays §6.2-clean.
+- **Scan semantics.** Every `.py`/`.md` file under the root (venv,
+  cache, worktree and backup directories pruned) is line-scanned; a
+  finding is `(file, line, kind, masked_text)` with kinds `home` /
+  `users` / `windows` / `secret`. `mask_secret()` keeps only the token
+  prefix plus two body characters, so a raw secret never appears in a
+  report, log, or HTTP response.
+- **Merge gate.** `dashboard.merge_completed_build` runs the scan on
+  the merge target after the §15.1 lock and raises `WriteGuardError`
+  on any finding - `POST /api/merge` therefore answers `423` with
+  `{"ok": false, "write_guard_blocked": true, "error": <masked detail>}`
+  and the page shows the dismissible warning modal.
+- **Monitor surface.** `GET /api/hygiene` returns
+  `{"ok": bool, "count": n, "findings": [...]}` (masked, capped at 50)
+  and the Finished Builds card gains a **Check repo hygiene** button
+  (`#hygiene-output`, `checkRepoHygiene()`, catalog key `check_hygiene`
+  in en/de/es).
+
 ## 16. v3.6 Autonomous Expansion Lifecycle + Context Budget (tickets T39-T40)
 
 ### 16.1 The 5-stage expansion lifecycle (`harness.py`, T39)

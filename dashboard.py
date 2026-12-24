@@ -176,6 +176,7 @@ I18N_CATALOG = {
         "guard_title": "Save blocked - your files are safe",
         "guard_text": "The built-in safety tests for overwriting files did not pass, so nothing was saved to your project. Fix the problem shown below the warning, then try saving again.",
         "guard_got_it": "Got it",
+        "check_hygiene": "Check repo hygiene",
         "load_rules": "Load Rules",
         "save_rules": "Save Rules",
         "yes_clear": "Yes, clear it",
@@ -253,6 +254,7 @@ I18N_CATALOG = {
         "guard_title": "Speichern blockiert – deine Dateien sind sicher",
         "guard_text": "Die eingebauten Sicherheitstests für das Überschreiben von Dateien sind nicht durchgelaufen, daher wurde nichts gespeichert. Behebe das angezeigte Problem und versuche es erneut.",
         "guard_got_it": "Verstanden",
+        "check_hygiene": "Repo-Hygiene prüfen",
         "load_rules": "Regeln laden",
         "save_rules": "Regeln speichern",
         "yes_clear": "Ja, löschen",
@@ -330,6 +332,7 @@ I18N_CATALOG = {
         "guard_title": "Guardado bloqueado: tus archivos están a salvo",
         "guard_text": "Las pruebas de seguridad integradas para sobrescribir archivos no pasaron, por lo que no se guardó nada. Corrige el problema mostrado y vuelve a intentarlo.",
         "guard_got_it": "Entendido",
+        "check_hygiene": "Comprobar higiene del repo",
         "load_rules": "Cargar reglas",
         "save_rules": "Guardar reglas",
         "yes_clear": "Sí, bórralo",
@@ -1354,6 +1357,18 @@ def merge_completed_build(payload, run_cmd=None, root=None):
                 "error": "That project folder path could not be read: " + str(exc)}
     if not project.is_dir():
         return {"ok": False, "error": "That project folder does not exist."}
+    # §15.4 (T45): refuse the merge while the target repo carries raw
+    # machine-fact literals (secrets / non-generic home paths), so a
+    # hygiene violation can never ride an agent branch into a project.
+    hygiene = write_guard.check_repo_hygiene(project)
+    if hygiene:
+        first = hygiene[0]
+        raise write_guard.WriteGuardError(
+            "Repository hygiene check failed: %d raw machine-fact "
+            "literal(s) found (first: %s:%s %s %s). Remove them or build "
+            "fixtures synthetically (string concatenation), then try "
+            "again." % (len(hygiene), first[0], first[1], first[2],
+                        first[3]))
     rc, out = run(["git", "rev-parse", "--is-inside-work-tree"],
                   cwd=str(project), timeout=GIT_TIMEOUT_SEC)
     if rc != 0 or out.strip() != "true":
@@ -1879,6 +1894,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
         </div>
       </div>
       <div id="merge-output" class="status-box"></div>
+      <div class="row" style="margin-top:8px;">
+        <button class="secondary" data-i18n="check_hygiene" onclick="checkRepoHygiene()">Check repo hygiene</button>
+      </div>
+      <div id="hygiene-output" class="status-box"></div>
       <details class="tech-details">
         <summary>Technical details</summary>
         <div class="field" style="margin-top:8px;">
@@ -2486,6 +2505,28 @@ function doUndoMerge() {
     .catch(function (e) {
       out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
     });
+}
+
+async function checkRepoHygiene() {
+  const out = document.getElementById("hygiene-output");
+  if (out) { out.textContent = "Checking the repository for raw secrets and home-path literals..."; out.className = "status-box"; }
+  try {
+    const resp = await fetch("/api/hygiene");
+    const data = await resp.json();
+    if (!out) return;
+    if (data.ok) {
+      out.textContent = "Repository is clean - no raw machine-fact literals found.";
+      out.className = "status-box ok";
+    } else {
+      const rows = (data.findings || []).map(function (f) {
+        return f.file + ":" + f.line + " " + f.kind + " " + f.text;
+      });
+      out.textContent = "Found " + (data.count || 0) + " hygiene issue(s): " + rows.slice(0, 3).join("; ");
+      out.className = "status-box warn";
+    }
+  } catch (e) {
+    if (out) { out.textContent = "Hygiene check failed: " + String(e); out.className = "status-box bad"; }
+  }
 }
 
 async function loadRoles() {
@@ -3321,6 +3362,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"prompt": prompt})
         elif path == "/api/analytics":
             self._send_json(200, {"analytics": read_analytics(root)})
+        elif path == "/api/hygiene":
+            findings = write_guard.check_repo_hygiene(root)
+            self._send_json(200, {
+                "ok": not findings,
+                "count": len(findings),
+                "findings": [{"file": file_, "line": line_no,
+                              "kind": kind, "text": text}
+                             for file_, line_no, kind, text
+                             in findings[:50]],
+            })
         else:
             self._send_json(404, {"error": "not found", "path": path, "status": 404})
 

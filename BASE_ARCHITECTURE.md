@@ -34,3 +34,14 @@ weaken them.
 - LESSONS.md is strictly per-project: edge cases and programming language
   quirks are not universal, so never copy lessons from another project -
   every project owns and starts with its own empty memory.
+
+## 5. Repository hygiene
+
+- No raw machine facts are ever committed: secret-like tokens and
+  non-generic home-directory paths are built synthetically in test
+  fixtures (string concatenation or multiplication), and
+  write_guard.check_repo_hygiene() line-scans every source file before
+  a merge is allowed through.
+- The dashboard exposes the scan as GET /api/hygiene and blocks the
+  merge route with HTTP 423 while violations remain; only masked
+  findings ever leave the scanner.

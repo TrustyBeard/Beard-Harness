@@ -21,6 +21,7 @@ Pure stdlib; the nested-pytest runner is an injected seam so tests never
 spawn a real subprocess.
 """
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -227,3 +228,106 @@ def guarded_disk_copy(src, dest, root=None):
     assert_write_guard_verified(root)
     shutil.copy2(str(src), str(dest))
     return str(dest)
+
+
+# ---------------------------------------------------------------------------
+# Repository hygiene scan (T45, ARCHITECTURE.md §15.4)
+#
+# Single source of truth for the raw machine-fact patterns shared by the
+# merge gate, the dashboard /api/hygiene route, and (from T46 on)
+# architect_compiler.find_hygiene_literals. The path patterns are
+# assembled from fragments so this module never contains a contiguous
+# machine-fact literal itself (§6.2 / HARNESS_ARCHITECTURE.md §3).
+# ---------------------------------------------------------------------------
+
+_NAME_CLASS = "[A-Za-z0-9_.\\-]+"
+
+HYGIENE_HOME_RE = re.compile("/" + "home" + "/(" + _NAME_CLASS + ")")
+HYGIENE_USERS_RE = re.compile("/" + "Users" + "/(" + _NAME_CLASS + ")")
+HYGIENE_WINDOWS_RE = re.compile(
+    "(?<![A-Za-z0-9_])[A-Za-z]:" + chr(92) * 2 + "{1,2}Users"
+    + chr(92) * 2 + "{1,2}(" + _NAME_CLASS + ")")
+HYGIENE_SECRET_RES = (
+    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"ghp_[A-Za-z0-9]{16,}"),
+    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
+)
+HYGIENE_GENERIC_NAMES = frozenset({
+    "user", "users", "username", "account", "name", "you", "your", "yours",
+    "me", "my", "example", "examples", "sample", "demo", "test", "tests",
+    "testing", "tmp", "temp", "placeholder", "someone", "anyone", "person",
+    "people", "admin", "x", "y", "z", "foo", "bar", "baz", "qux", "quux",
+})
+HYGIENE_PROMPT_KEYWORDS = (
+    "never hardcode", "do not hardcode", "don't hardcode", "never embed",
+    "do not embed", "never commit", "do not commit", "never include",
+    "do not include", "avoid hardcoding", "no hardcoded", "for example",
+    "e.g.", "placeholder", "template", "synthetic fixture", "build synthetic",
+)
+
+_HYGIENE_EXCLUDE_DIRS = frozenset({
+    ".venv", ".git", "__pycache__", ".pytest_cache", ".worktrees",
+    ".harness_backups", ".harness_attempts", "node_modules",
+})
+
+
+def mask_secret(token):
+    """Mask a raw secret token: keep the prefix + 2 body chars, then ***.
+
+    Unknown shapes keep their first 3 characters. The full token never
+    leaves the scanner - reports, logs, and HTTP responses only ever see
+    the masked form (§15.4).
+    """
+    text = str(token)
+    for prefix in ("sk-", "ghp_", "AIza"):
+        if text.startswith(prefix):
+            return prefix + text[len(prefix):len(prefix) + 2] + "***"
+    return text[:3] + "***"
+
+
+def _hygiene_scan_line(line):
+    """[(kind, masked_text)] hygiene findings carried by one source line."""
+    lowered = line.lower()
+    if any(keyword in lowered for keyword in HYGIENE_PROMPT_KEYWORDS):
+        return []
+    findings = []
+    for regex, kind in ((HYGIENE_HOME_RE, "home"),
+                        (HYGIENE_USERS_RE, "users"),
+                        (HYGIENE_WINDOWS_RE, "windows")):
+        for match in regex.finditer(line):
+            if match.group(1).lower() in HYGIENE_GENERIC_NAMES:
+                continue
+            findings.append((kind, match.group(0)))
+    for regex in HYGIENE_SECRET_RES:
+        for match in regex.finditer(line):
+            findings.append(("secret", mask_secret(match.group(0))))
+    return findings
+
+
+def check_repo_hygiene(root=None):
+    """[(file_rel, line_no, kind, masked_text)] raw machine-fact violations.
+
+    Line-scans every .py/.md file under root (default: the harness root),
+    pruning VCS/venv/cache/worktree/backup directories. Instructional
+    lines (HYGIENE_PROMPT_KEYWORDS) and generic placeholder names are
+    never flagged; secret tokens are masked before they leave this
+    function. Pure stdlib, no subprocess (§15.4).
+    """
+    root_path = Path(root) if root else ROOT
+    findings = []
+    for dirpath, dirnames, filenames in os.walk(str(root_path)):
+        dirnames[:] = sorted(name for name in dirnames
+                             if name not in _HYGIENE_EXCLUDE_DIRS)
+        for name in sorted(filenames):
+            if not name.endswith((".py", ".md")):
+                continue
+            path = Path(dirpath) / name
+            rel = path.relative_to(root_path)
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                for kind, masked in _hygiene_scan_line(line):
+                    findings.append((str(rel), line_no, kind, masked))
+    return findings
