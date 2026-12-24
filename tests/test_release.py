@@ -26,7 +26,11 @@ def test_license_is_mit():
 def test_gitignore_has_runtime_artifacts():
     lines = _gitignore_lines()
     for entry in ("harness_config.json", ".harness_state.json",
-                  ".harness_attempts/", "MORNING_REPORT.md"):
+                  ".harness_attempts/", "MORNING_REPORT.md",
+                  # T44: runtime artifacts written into a project root
+                  "projects_queue.json", ".harness_runtime.json",
+                  ".harness_merge_state.json", ".harness_backups/",
+                  ".worktrees/", "*.log"):
         assert entry in lines, entry
 
 
