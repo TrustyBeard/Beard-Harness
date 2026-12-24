@@ -199,3 +199,31 @@ def test_queue_run_now_spawns_runner(monkeypatch, base_url, tmp_path):
     spawned.clear()
     _request("POST", base_url + "/api/architect/queue", {"name": "p2", "path": "~/y"})
     assert spawned == []
+
+
+# --- T47: context-aware chat wiring (ARCHITECTURE.md §8.1/§14.4) -----------
+
+def test_sendchat_js_posts_target_path():
+    html = dashboard.index_html()
+    start = html.index("async function sendChat()")
+    end = html.index("async function compileProject()")
+    body = html[start:end]
+    assert 'getElementById("compile-target")' in body
+    assert "body.target_path" in body
+
+
+def test_chat_handler_forwards_target_path_to_seam(monkeypatch, base_url,
+                                                   tmp_path):
+    recorded = {}
+
+    def fake_send(messages, target_path=None):
+        recorded["messages"] = messages
+        recorded["target_path"] = target_path
+        return "fake-reply"
+
+    monkeypatch.setattr(dashboard, "architect_chat_send", fake_send)
+    status, body = _request("POST", base_url + "/api/architect/chat",
+                            {"messages": [{"role": "user", "content": "idea"}],
+                             "target_path": str(tmp_path)})
+    assert status == 200 and body == {"reply": "fake-reply"}
+    assert recorded["target_path"] == str(tmp_path)

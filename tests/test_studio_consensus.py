@@ -11,6 +11,7 @@ frozen marker suites are untouched; the system prompt keeps its frozen
 """
 import copy
 import json
+import os
 import re
 import threading
 import urllib.error
@@ -19,6 +20,7 @@ import urllib.request
 import pytest
 
 import architect_compiler as ac
+import boa
 import config
 import dashboard
 
@@ -173,3 +175,129 @@ def test_system_prompt_gates_handoff_on_ready_signal():
     # The handoff unlocks only on clear requirements or a ready signal.
     assert "ready" in low
     assert prompt.index(ac.CONSENSUS_OPENING) < prompt.index(ac.CONSENSUS_CLOSING)
+
+
+# --- T47: context-aware chat (ARCHITECTURE.md §8.1/§14.4) ------------------
+
+_T47_ARCH_MARKER = "T47 marker doc ALPHA-7Q"
+_T47_TASK_MARKER = "Seed ticket BETA-2R"
+_T47_FN_MARKER = "unique_helper_t47"
+_T47_CUSTOM_MARKER = "CUSTOM-RULE-GAMMA-9X"
+
+
+def _seed_t47_project(root):
+    """A tiny existing project for the chat-context tests (T47)."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "ARCHITECTURE.md").write_text(
+        "## 1. Overview\n" + _T47_ARCH_MARKER + ".\n", encoding="utf-8")
+    (root / "tasks.json").write_text(json.dumps({
+        "project_name": "t47-demo",
+        "tickets": [
+            {"id": "T1", "title": _T47_TASK_MARKER, "status": "done"},
+        ],
+    }), encoding="utf-8")
+    (root / "core.py").write_text(
+        "def %s():\n    return 7\n" % _T47_FN_MARKER, encoding="utf-8")
+    (root / "CUSTOM_ARCHITECTURE.md").write_text(
+        "Rule: " + _T47_CUSTOM_MARKER + ".\n", encoding="utf-8")
+    return root
+
+
+def _record_chat(monkeypatch):
+    """Patch the chat seams and return the dict recording messages."""
+    recorded = {}
+    monkeypatch.setattr(dashboard, "_load_config_file",
+                        lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
+
+    def fake_completion(cfg, messages, role=None):
+        recorded["messages"] = messages
+        return "reply"
+
+    monkeypatch.setattr(dashboard, "_planner_chat_completion", fake_completion)
+    return recorded
+
+
+def test_chat_injects_target_workspace_context(monkeypatch, base_url, tmp_path):
+    recorded = _record_chat(monkeypatch)
+    proj = _seed_t47_project(tmp_path / "proj")
+    status, body = _request("POST", base_url + "/api/architect/chat",
+                            {"messages": [{"role": "user", "content": "hi"}],
+                             "target_path": str(proj)})
+    assert status == 200 and body == {"reply": "reply"}
+    first = recorded["messages"][0]
+    assert first["role"] == "system"
+    content = first["content"]
+    assert content.startswith(ac.ARCHITECT_SYSTEM_PROMPT)
+    assert "workspace_context" in content
+    assert _T47_ARCH_MARKER in content
+    assert _T47_TASK_MARKER in content
+    assert _T47_FN_MARKER in content
+    assert _T47_CUSTOM_MARKER in content
+    assert "Layered architecture rules" in content
+    assert "<base_architecture_rules>" in content
+
+
+def test_chat_tilde_target_path_expanded(monkeypatch, base_url, tmp_path):
+    recorded = _record_chat(monkeypatch)
+    proj = _seed_t47_project(tmp_path / "expanded")
+    real_expanduser = os.path.expanduser
+
+    def fake_expanduser(path):
+        if isinstance(path, str) and path.startswith("~/t47-"):
+            return str(proj)
+        return real_expanduser(path)
+
+    monkeypatch.setattr(os.path, "expanduser", fake_expanduser)
+    status, _body = _request("POST", base_url + "/api/architect/chat",
+                             {"messages": [{"role": "user", "content": "hi"}],
+                              "target_path": "~/t47-anywhere"})
+    assert status == 200
+    content = recorded["messages"][0]["content"]
+    assert _T47_ARCH_MARKER in content
+
+
+def test_chat_self_target_includes_harness_rules(monkeypatch, base_url,
+                                                 tmp_path):
+    recorded = _record_chat(monkeypatch)
+    proj = _seed_t47_project(tmp_path / "selftarget")
+    (proj / "boa.py").write_text("", encoding="utf-8")  # harness sentinel
+    status, _body = _request("POST", base_url + "/api/architect/chat",
+                             {"messages": [{"role": "user", "content": "hi"}],
+                              "target_path": str(proj)})
+    assert status == 200
+    content = recorded["messages"][0]["content"]
+    assert "<harness_architecture_rules>" in content
+
+
+def test_chat_context_block_is_bounded(monkeypatch, base_url, tmp_path):
+    recorded = _record_chat(monkeypatch)
+    proj = _seed_t47_project(tmp_path / "huge")
+    (proj / "ARCHITECTURE.md").write_text(
+        "## 1. Overview\n" + ("X" * 50000), encoding="utf-8")
+    status, _body = _request("POST", base_url + "/api/architect/chat",
+                             {"messages": [{"role": "user", "content": "hi"}],
+                              "target_path": str(proj)})
+    assert status == 200
+    content = recorded["messages"][0]["content"]
+    assert "workspace_context" in content
+    limit = (len(ac.ARCHITECT_SYSTEM_PROMPT) + 2 + ac.STUDIO_CONTEXT_CLIP
+             + len(boa.MIDDLE_SEPARATOR))
+    assert len(content) <= limit
+
+
+def test_chat_empty_target_path_keeps_prompt_untouched(monkeypatch, base_url):
+    recorded = _record_chat(monkeypatch)
+    status, body = _request("POST", base_url + "/api/architect/chat",
+                            {"messages": [{"role": "user", "content": "hi"}],
+                             "target_path": ""})
+    assert status == 200 and body == {"reply": "reply"}
+    assert recorded["messages"][0]["content"] == ac.ARCHITECT_SYSTEM_PROMPT
+
+
+def test_chat_missing_target_path_succeeds(monkeypatch, base_url, tmp_path):
+    recorded = _record_chat(monkeypatch)
+    status, body = _request("POST", base_url + "/api/architect/chat",
+                            {"messages": [{"role": "user", "content": "hi"}],
+                             "target_path": str(tmp_path / "does-not-exist")})
+    assert status == 200 and body == {"reply": "reply"}
+    assert recorded["messages"][0]["content"] == ac.ARCHITECT_SYSTEM_PROMPT
