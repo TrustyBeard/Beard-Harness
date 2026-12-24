@@ -63,7 +63,8 @@ def test_default_clipping_and_verify(tmp_path):
 def test_default_roles_mirror_seed(tmp_path):
     cfg = _load(tmp_path, {})
     roles = cfg["roles"]
-    assert set(roles) == {"implementer", "planner_and_triage", "deep_audit"}
+    assert set(roles) == {"implementer", "planner_and_triage", "deep_audit",
+                          "visual_qa"}
     assert roles["implementer"]["managed"]["port"] == 8081
     assert roles["implementer"]["managed"]["engine_config"] == "glimmer_32k.json"
     assert roles["implementer"]["temperature"] == 0.7
@@ -71,6 +72,9 @@ def test_default_roles_mirror_seed(tmp_path):
     assert roles["planner_and_triage"]["managed"]["engine_config"] == "qwen4_128k.json"
     assert roles["planner_and_triage"]["temperature"] == 0.35
     assert roles["deep_audit"]["managed"]["engine_config"] == "glimmer_128k.json"
+    assert roles["visual_qa"]["managed"]["port"] == 8082
+    assert roles["visual_qa"]["managed"]["engine_config"] == "qwen3vl_128k.json"
+    assert roles["visual_qa"]["temperature"] == 0.2
 
 
 def test_partial_config_deep_merges_defaults(tmp_path):

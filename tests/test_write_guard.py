@@ -187,7 +187,7 @@ def test_default_runner_spawns_pytest_on_both_guard_suites(monkeypatch):
     rc, out = write_guard._run_pytest_guard_suites(
         ROOT, write_guard.GUARD_TEST_FILES)
     assert rc == 0 and "passed" in out
-    assert recorded["cmd"][1:4] == ["-m", "pytest"]
+    assert recorded["cmd"][1:3] == ["-m", "pytest"]
     assert recorded["cmd"][-3:] == [
         write_guard.GUARD_TEST_FILES[0],
         write_guard.GUARD_TEST_FILES[1], "-q"]
@@ -275,6 +275,7 @@ def _post(url, payload):
         return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
+@pytest.fixture()
 def blocked_server(tmp_path, monkeypatch):
     (tmp_path / "tasks.json").write_text(
         json.dumps({"tickets": []}), encoding="utf-8")
@@ -338,3 +339,115 @@ def test_every_disk_copy_function_references_the_guard():
     )
     for fn, needle in targets:
         assert needle in inspect.getsource(fn), fn.__name__
+
+
+# ---------------------------------------------------------------------------
+# coverage: remaining gate branches (missing files, unreadable suites,
+# missing functions, the real subprocess seam, and the public alias)
+# ---------------------------------------------------------------------------
+
+def test_tree_digest_handles_missing_files(tmp_path):
+    # an empty root: every guarded file is missing, the digest still works
+    assert len(write_guard.compute_tree_digest(tmp_path)) == 64
+
+
+def test_function_source_returns_none_when_missing():
+    assert write_guard._function_source(
+        "def other():\n    pass\n", "missing") is None
+
+
+def test_meta_test_rejects_unreadable_guard_suite(tmp_path, monkeypatch):
+    for rel in write_guard.GUARDED_SOURCE_FILES:
+        src = ROOT / rel
+        if src.is_file():
+            dest = tmp_path / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    for rel in write_guard.GUARD_TEST_FILES:
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, dest)
+    real_read = Path.read_text
+
+    def boom(self, *args, **kwargs):
+        if str(self).endswith("tests/test_write_guard.py"):
+            raise OSError("permission denied")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", boom)
+    ok, detail = write_guard.verify_overwrite_tests(tmp_path)
+    assert not ok and "unreadable" in detail
+
+
+def test_meta_test_rejects_unreadable_source_file(tmp_path, monkeypatch):
+    for rel in write_guard.GUARD_TEST_FILES:
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, dest)
+    for rel in write_guard.GUARDED_SOURCE_FILES:
+        src = ROOT / rel
+        if src.is_file():
+            dest = tmp_path / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    real_read = Path.read_text
+
+    def boom(self, *args, **kwargs):
+        if str(self).endswith("dashboard.py"):
+            raise OSError("permission denied")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", boom)
+    ok, detail = write_guard.verify_overwrite_tests(tmp_path)
+    assert not ok and "unreadable" in detail
+
+
+def test_meta_test_rejects_suite_without_real_tests(tmp_path):
+    for rel in write_guard.GUARD_TEST_FILES:
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("# not a test file at all\n", encoding="utf-8")
+    for rel in write_guard.GUARDED_SOURCE_FILES:
+        src = ROOT / rel
+        if src.is_file():
+            dest = tmp_path / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    ok, detail = write_guard.verify_overwrite_tests(tmp_path)
+    assert not ok and "defines no test_*" in detail
+
+
+def test_meta_test_rejects_missing_guarded_function(tmp_path):
+    for rel in write_guard.GUARD_TEST_FILES:
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, dest)
+    (tmp_path / "architect_compiler.py").write_text(
+        "def something_else():\n    pass\n", encoding="utf-8")
+    for rel in ("dashboard.py", "write_guard.py", "visual_qa.py"):
+        src = ROOT / rel
+        if src.is_file():
+            shutil.copy2(src, tmp_path / rel)
+    ok, detail = write_guard.verify_overwrite_tests(tmp_path)
+    assert not ok and "backup_existing_project() not found" in detail
+
+
+def test_real_subprocess_runner_returns_rc_and_output():
+    rc, out = write_guard._ORIGINAL_RUN_SUBPROCESS(
+        [sys.executable, "-c", "print('guard-runner-ok')"], cwd=".")
+    assert rc == 0 and "guard-runner-ok" in out
+
+
+def test_gate_raises_when_the_meta_check_fails(monkeypatch, tmp_path):
+    calls = []
+    _install_runner(monkeypatch, calls)
+    with pytest.raises(write_guard.WriteGuardError) as excinfo:
+        write_guard.assert_write_guard_verified(tmp_path)
+    assert "before any file was touched" in str(excinfo.value)
+    assert not calls, "the meta-test failure must short-circuit the gate"
+
+
+def test_guard_disk_write_alias(monkeypatch, fake_tree):
+    calls = []
+    _install_runner(monkeypatch, calls)
+    assert write_guard.guard_disk_write(fake_tree) is True

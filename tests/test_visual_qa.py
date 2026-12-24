@@ -12,7 +12,9 @@ import base64
 import copy
 import io
 import json
+import os
 import re
+import sys
 import socket
 import threading
 import urllib.error
@@ -50,7 +52,7 @@ def _loopback_server(handler):
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
-    return server, server.server_address[1], thread
+    return server, server.getsockname()[1], thread
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +479,7 @@ def test_run_visual_qa_falls_back_to_text_only_on_image_rejection(
                                   vision_chat=chat, max_steps=2)
     assert out["ok"] is True
     assert calls["image"] == 2 and calls["text"] == 2
-    assert all(f["notes"] == ["- text-only review complete"]
+    assert all(f["notes"] == ["text-only review complete"]
                for f in out["findings"])
 
 
@@ -690,3 +692,241 @@ def test_write_guard_modal_wired_into_blocked_fetch_responses():
                        re.DOTALL).group(1)
     assert "write_guard_blocked" in script
     assert script.count("showWriteGuardModal(") >= 3
+
+
+# ---------------------------------------------------------------------------
+# coverage: frame length branches, handshake failure, transport seams
+# ---------------------------------------------------------------------------
+
+def test_encode_ws_frame_extended_lengths():
+    import struct
+    frame = visual_qa.encode_ws_frame("x" * 300, mask=False)
+    assert frame[1] == 126
+    assert len(frame) == 4 + 300  # 1 opcode + 1 len + 2 extended
+    frame = visual_qa.encode_ws_frame("x" * 70000, mask=False)
+    assert frame[1] == 127
+    assert len(frame) == 10 + 70000
+
+
+def test_decode_ws_frame_extended_lengths_and_masking():
+    import struct
+    payload = b"y" * 300
+    stream = io.BytesIO(bytes([0x81, 126])
+                        + struct.pack(">H", len(payload)) + payload)
+    assert visual_qa.decode_ws_frame(stream) == payload
+    payload = b"z" * 70000
+    stream = io.BytesIO(bytes([0x81, 127])
+                        + struct.pack(">Q", len(payload)) + payload)
+    assert visual_qa.decode_ws_frame(stream) == payload
+    # a masked client frame round-trips through the decoder
+    assert visual_qa.decode_ws_frame(
+        io.BytesIO(visual_qa.encode_ws_frame("hi"))) == b"hi"
+
+
+def test_ws_connect_rejects_non_101_handshake():
+    def handler(client):
+        client.makefile("rb").readline()
+        client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+
+    server, port, thread = _loopback_server(handler)
+    try:
+        with pytest.raises(visual_qa.VisualQaError):
+            visual_qa.ws_connect("127.0.0.1", port)
+    finally:
+        thread.join(timeout=5)
+        server.close()
+
+
+def test_cdp_http_json_wraps_unreachable_endpoint():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    server.close()  # nothing is listening on this port anymore
+    with pytest.raises(visual_qa.VisualQaError):
+        visual_qa.cdp_http_json("127.0.0.1", port)
+
+
+def test_default_run_cmd_success_and_failure():
+    rc, out = visual_qa._default_run_cmd(
+        [sys.executable, "-c", "print('tool-ok')"])
+    assert rc == 0 and "tool-ok" in out
+    rc, out = visual_qa._default_run_cmd(["definitely-not-a-real-tool-xyz"])
+    assert rc == 1 and out
+
+
+def test_cdp_driver_connect_requires_a_page_target(monkeypatch):
+    driver = visual_qa.CdpBrowserDriver()
+    monkeypatch.setattr(visual_qa, "cdp_http_json",
+                        lambda host, port, path=None: [{"type": "other"}])
+    with pytest.raises(visual_qa.VisualQaError):
+        driver.connect("http://app")
+
+
+def test_cdp_driver_requires_connection_for_commands():
+    driver = visual_qa.CdpBrowserDriver()
+    with pytest.raises(visual_qa.VisualQaError):
+        driver._cdp("Page.enable")
+
+
+def test_cdp_driver_sends_masked_frames_and_reads_replies():
+    driver = visual_qa.CdpBrowserDriver()
+    sent = []
+
+    class FakeSock:
+        def sendall(self, data):
+            sent.append(data)
+
+    class FakeStream:
+        def __init__(self, frames):
+            self.buf = io.BytesIO(frames)
+
+        def read(self, count=-1):
+            return self.buf.read(count)
+
+    reply = json.dumps({"id": 1, "result": {"ok": True}}).encode("utf-8")
+    driver._sock = FakeSock()
+    driver._stream = FakeStream(visual_qa.encode_ws_frame(reply, mask=False))
+    assert driver._cdp("Page.enable") == {"ok": True}
+    assert sent[0][0] == 0x81 and sent[0][1] & 0x80  # masked client frame
+    driver._next_id = 5
+    err = json.dumps({"id": 5, "error": {"message": "boom"}}).encode("utf-8")
+    driver._stream = FakeStream(visual_qa.encode_ws_frame(err, mask=False))
+    with pytest.raises(visual_qa.VisualQaError):
+        driver._cdp("Page.printToPDF")
+    driver.close()
+
+
+def test_cdp_driver_visible_elements_tolerates_bad_values(monkeypatch):
+    driver = visual_qa.CdpBrowserDriver()
+    step = visual_qa.WALKTHROUGH_STEPS[0]
+    monkeypatch.setattr(driver, "_cdp", lambda method, params=None: {
+        "result": {"value": "not-json"}})
+    assert driver._visible_elements(step)[0]["label"] == step["label"]
+    monkeypatch.setattr(driver, "_cdp", lambda method, params=None: {
+        "result": {"value": '"a string"'}})
+    elements = driver._visible_elements(step)
+    assert elements[0]["x"] == step["x"] and elements[0]["y"] == step["y"]
+
+
+def test_os_tools_driver_import_variant_and_cleanup_failure(monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which",
+                        lambda tool: "/usr/bin/" + tool
+                        if tool == "import" else None)
+
+    def fake_run(cmd, cwd=None, timeout=60):
+        os.unlink(str(cmd[-1]))  # the tool removes the file itself
+        return 1, "import exploded"
+
+    driver = visual_qa.OsToolsDriver(run_cmd=fake_run)
+    with pytest.raises(visual_qa.VisualQaError) as excinfo:
+        driver.capture(visual_qa.WALKTHROUGH_STEPS[0])
+    assert "screenshot failed" in str(excinfo.value)
+
+
+def test_os_tools_driver_click_variants(monkeypatch):
+    import shutil
+    recorded = []
+
+    def fake_run(cmd, cwd=None, timeout=60):
+        recorded.append(list(cmd))
+        return 1, "click failed"
+
+    monkeypatch.setattr(shutil, "which",
+                        lambda tool: "/usr/bin/" + tool
+                        if tool == "ydotool" else None)
+    driver = visual_qa.OsToolsDriver(run_cmd=fake_run)
+    step = visual_qa.WALKTHROUGH_STEPS[0]
+    with pytest.raises(visual_qa.VisualQaError):
+        driver.click(step)
+    assert recorded[-1][:3] == ["ydotool", "mousemove", "--x"]
+    monkeypatch.setattr(shutil, "which", lambda tool: None)
+    with pytest.raises(visual_qa.VisualQaError):
+        driver.click(step)
+    driver.close()
+
+
+def test_default_browser_driver_is_cdp():
+    assert isinstance(visual_qa.default_browser_driver(),
+                      visual_qa.CdpBrowserDriver)
+
+
+def test_resolve_vision_endpoint_with_garbage_config():
+    assert visual_qa._resolve_vision_endpoint(None) == (
+        None, visual_qa.DEFAULT_MODEL)
+
+
+def test_default_vision_chat_requires_an_endpoint():
+    with pytest.raises(visual_qa.VisualQaError):
+        visual_qa.default_vision_chat({}, [])
+
+
+def test_default_vision_chat_rejects_malformed_reply(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    monkeypatch.setattr(visual_qa.urllib.request, "urlopen",
+                        lambda req, timeout=None: FakeResponse())
+    cfg = {"roles": {"visual_qa": {"url": "http://vlm/x", "model": "m"}},
+           "backend": {"host": "127.0.0.1"}}
+    with pytest.raises(visual_qa.VisualQaError):
+        visual_qa.default_vision_chat(cfg, [])
+
+
+def test_build_cline_prompt_with_no_findings():
+    prompt = visual_qa.build_cline_prompt(
+        [], visual_qa.WALKTHROUGH_STEPS)
+    assert "No findings" in prompt
+
+
+def test_evaluate_step_returns_none_when_fallback_also_fails():
+    def chat(messages):
+        raise RuntimeError("image blocks rejected")
+
+    state = {"caption": ""}
+    step = visual_qa.WALKTHROUGH_STEPS[0]
+    out = visual_qa._evaluate_step(chat, step, 1, 1, b"", [], state)
+    assert out is None
+    assert "fallback" in state["caption"]
+
+
+def test_run_visual_qa_owned_driver_connect_failure(tmp_path, monkeypatch):
+    def boom(host, port, path=None):
+        raise visual_qa.VisualQaError("CDP endpoint unreachable")
+
+    monkeypatch.setattr(visual_qa, "cdp_http_json", boom)
+    out = visual_qa.run_visual_qa(root=tmp_path)
+    assert out["ok"] is False
+    state = visual_qa.read_state(tmp_path)
+    assert state["running"] is False
+    assert "Could not start" in state["caption"]
+
+
+def test_run_visual_qa_owned_driver_default_chat_and_close_error(
+        tmp_path, monkeypatch):
+    class OwnedDriver:
+        def connect(self, url):
+            pass
+
+        def capture(self, step):
+            return {"png": b"png", "elements": []}
+
+        def click(self, step):
+            raise RuntimeError("click unavailable")
+
+        def close(self):
+            raise RuntimeError("close exploded")
+
+    monkeypatch.setattr(visual_qa, "default_browser_driver",
+                        lambda url=None: OwnedDriver())
+    out = visual_qa.run_visual_qa(root=tmp_path, max_steps=1)
+    assert out["ok"] is True
+    assert out["findings"][0]["notes"] == [
+        "vision model unavailable for this step"]

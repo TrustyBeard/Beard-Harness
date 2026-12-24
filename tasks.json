@@ -663,7 +663,7 @@
     {
       "id": "T35",
       "title": "write_guard.py: runtime overwrite-protection safety lock + 423 hard refusal + warning modal",
-      "status": "pending",
+      "status": "done",
       "depends_on": [],
       "scope_files": [
         "write_guard.py",
@@ -680,12 +680,12 @@
       ],
       "notes": "v3.5 safety lock (ARCHITECTURE.md section 15.1). write_guard.py: pure-stdlib module with WriteGuardError, GUARDED_SOURCE_FILES, GUARD_TEST_FILES (tests/test_write_guard.py + tests/test_invariants.py), GUARDED_DISK_FUNCTIONS, compute_tree_digest (SHA-256 over the guarded runtime files + both guard suites), parse_pytest_summary, verify_overwrite_tests (meta-test: suites exist/non-empty/define test_* and every guarded disk-copy function references write_guard), _ATTESTATION_CACHE keyed by the tree digest (auto-invalidates the instant any guarded file changes), _run_subprocess/_run_pytest_guard_suites seams, assert_write_guard_verified(root=None) (dual gate: live pytest 0 failed/0 skipped + meta-test), guard_disk_write, and guarded_disk_copy. Wiring: architect_compiler.backup_existing_project and dashboard.merge_completed_build/rollback_last_merge assert the lock before any disk write; the architect_custom_architecture write branch guards too (reads stay unguarded). Dashboard routes POST /api/merge, /api/merge/rollback, /api/architect/compile, /api/architect/custom-architecture catch WriteGuardError and return 423 {ok: false, write_guard_blocked: true, error}; the page gains the dismissible pop-up modal #write-guard-modal wired into every blocked fetch response. tests/conftest.py keeps the suite hermetic (autouse runner stub); tests/test_invariants.py RUNTIME_MODULES gains write_guard.py + visual_qa.py. Red gate: tests/test_write_guard.py.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_write_guard.py -q",
-      "result": ""
+      "result": "DONE (red f5c337c -> green). write_guard.py landed: WriteGuardError, compute_tree_digest, parse_pytest_summary, verify_overwrite_tests meta-test, _ATTESTATION_CACHE, assert_write_guard_verified dual gate, guarded_disk_copy. Wired into backup_existing_project, merge_completed_build, rollback_last_merge, and the custom-architecture write branch; the four dashboard write routes now answer WriteGuardError with HTTP 423 + write_guard_blocked and the page shows the dismissible #write-guard-modal pop-up warning. tests/conftest.py keeps the nested-pytest seam hermetic. 28 tests; 122/122 lines covered (stdlib trace). Full suite green."
     },
     {
       "id": "T36",
       "title": "visual_qa.py: native stdlib local-VLM browser pilot + visual_qa role",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T35"
       ],
@@ -700,12 +700,12 @@
       ],
       "notes": "v3.5 visual QA pilot (ARCHITECTURE.md section 15.2). visual_qa.py: 100% stdlib (zero third-party browser libraries). WALKTHROUGH_STEPS covers Monitor KPIs, Finished Builds, Morning Report, Your Tasks, Project Queue, Advanced settings, Architect Studio chat, Project Rules, Build controls; run_visual_qa(cfg, root, url, browser_driver, vision_chat, stop_event, max_steps) walks every step, persists live state atomically into .harness_visual_qa.json (screenshot data URI + cursor x/y + caption + findings + prompt), and writes the CLINE_PROMPT-formatted UX/UI remediation prompt to VISUAL_QA_REPORT.md. CdpBrowserDriver speaks the Chrome DevTools Protocol over urllib + a raw-socket masked/unmasked WebSocket client; OsToolsDriver falls back to scrot/grim/import + xdotool/ydotool via an injected run_cmd seam. Vision evaluation sends data:image/png;base64 OpenAI-compatible content blocks with automatic text-only DOM fallback on rejection. config.py: DEFAULT_CONFIG roles gain visual_qa (Qwen3-VL-30B-A3B, managed port 8082) and get_role accepts configured extra roles so server_ctl.ensure_server(cfg, 'visual_qa') swaps it cleanly into VRAM; endpoint resolution falls back to planner_and_triage when unconfigured and honors single_model_mode. harness_config.example.json mirrors the role. Red gate: tests/test_visual_qa.py.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_visual_qa.py -q",
-      "result": ""
+      "result": "DONE (red f5c337c -> green). visual_qa.py landed: WALKTHROUGH_STEPS x9, raw-stdlib WebSocket CDP client (masked/unmasked frames), CdpBrowserDriver + OsToolsDriver (scrot/grim/import + xdotool/ydotool, injected run_cmd seam), OpenAI vision content blocks with automatic text-only fallback, _resolve_vision_endpoint (visual_qa role -> planner fallback -> single_model_mode), live .harness_visual_qa.json state + VISUAL_QA_REPORT.md CLINE_PROMPT. config.py gained the visual_qa default role (Qwen3-VL-30B-A3B, port 8082) and get_role now accepts configured extra roles; harness_config.example.json mirrors the role. 59 tests; 473/473 lines covered (stdlib trace). Full suite green."
     },
     {
       "id": "T37",
       "title": "dashboard.py: GUI Tester tab + visual-qa endpoints + live viewport & prompt box",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T35",
         "T36"
@@ -720,12 +720,12 @@
       ],
       "notes": "v3.5 GUI Tester tab (ARCHITECTURE.md section 15.3). dashboard.py: third top-level tab 'GUI Tester' (#btn-visual-qa / #tab-visualqa) beside Monitor and Architect Studio with full-screen-width live walkthrough; #visual-qa-viewport with the #visual-qa-screenshot img, animated #visual-qa-cursor at the model's (x, y), and #visual-qa-caption step text; readonly #visual-qa-prompt-box textarea with Copy Prompt + Send to Architect Studio (switches tabs, pre-fills #chat-input). Routes: POST /api/visual-qa/run (module-level visual_qa_start seam, daemon thread + stop event, ensure_server (cfg, 'visual_qa') when configured), POST /api/visual-qa/stop, GET /api/visual-qa/state; GET on the POST routes is 405. Single-script UI integrity gates stay green. Red gate: tests/test_visual_qa.py + tests/test_dashboard_ui_integrity.py (append-only).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_visual_qa.py tests/test_dashboard_ui_integrity.py -q",
-      "result": ""
+      "result": "DONE (red f5c337c -> green). dashboard.py gained the third top-level GUI Tester tab (#btn-visual-qa/#tab-visualqa): Test GUI Live / Stop Test buttons, #visual-qa-viewport with #visual-qa-screenshot + animated #visual-qa-cursor + #visual-qa-caption, readonly #visual-qa-prompt-box with Copy Prompt / Send to Architect Studio, and the routes POST /api/visual-qa/run (daemon thread + ensure_server visual_qa when configured), POST /api/visual-qa/stop, GET /api/visual-qa/state (GET on the POST routes -> 405). Single-script UI-integrity gates stay green; 3-switchTab. Full suite green."
     },
     {
       "id": "T38",
       "title": "v3.5 full-suite gate: zero skips, 100% line coverage of the new modules",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T35",
         "T36",
@@ -742,7 +742,7 @@
       ],
       "notes": "Closing gate ticket (ARCHITECTURE.md section 15). Run the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) with the v3.5 write-guard and visual-QA suites landed; verify stdlib trace-based line coverage of write_guard.py and visual_qa.py reaches 100%; confirm the runtime invariant scans (ten stdlib-only modules, no host:port literals outside config.py) stay green with write_guard.py + visual_qa.py in RUNTIME_MODULES. Append-only invariant guards; no new runtime code.",
       "verify_cmd": ".venv/bin/python -m pytest -q",
-      "result": ""
+      "result": "DONE. Full suite: 513 passed, 0 failed, 0 skipped via .venv/bin/python -m pytest -q. Stdlib-trace line coverage: write_guard.py 122/122, visual_qa.py 473/473 (100%). RUNTIME_MODULES now lists ten stdlib-only modules; host:port and path invariant scans green with write_guard.py + visual_qa.py included."
     }
   ]
 }

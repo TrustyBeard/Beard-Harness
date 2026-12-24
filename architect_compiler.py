@@ -18,6 +18,7 @@ from pathlib import Path
 
 import config
 import boa
+import write_guard
 
 CONSENSUS_OPENING = (
     "Here's the prompt that we're going to use at this time. "
@@ -612,7 +613,13 @@ _BACKUP_FILES = ("ARCHITECTURE.md", "tasks.json")
 
 
 def backup_existing_project(target_dir, stamp=None):
-    """Snapshot existing compile artifacts under ``.harness_backups/compile-<stamp>/``."""
+    """Snapshot existing compile artifacts under ``.harness_backups/compile-<stamp>/``.
+
+    Guarded (§15.1): the runtime overwrite-protection safety lock must pass
+    before any backup byte touches disk; a failed gate raises
+    write_guard.WriteGuardError and nothing is copied.
+    """
+    write_guard.assert_write_guard_verified()
     target = Path(str(target_dir))
     sources = [rel for rel in _BACKUP_FILES if (target / rel).is_file()]
     tests_dir = target / "tests"

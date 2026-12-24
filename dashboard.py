@@ -45,6 +45,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import visual_qa
+import write_guard
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -95,6 +98,9 @@ __all__ = [
     "find_merge_ready_projects",
     "merge_completed_build",
     "rollback_last_merge",
+    "visual_qa_start",
+    "visual_qa_stop",
+    "visual_qa_stop_requested",
 ]
 
 DEFAULT_HOST = "127.0.0.1"
@@ -108,6 +114,10 @@ QUEUE_FILE = "projects_queue.json"
 GPU_TIMEOUT_SEC = 5
 GIT_TIMEOUT_SEC = 30
 MERGE_STATE_FILE = ".harness_merge_state.json"
+_VQA_LOCK = threading.Lock()
+_VQA_STOP_EVENT = None
+_VQA_THREAD = None
+_VQA_RUNNING = False
 MERGE_BACKUP_ROOT = ".harness_backups"
 _MERGE_BACKUP_FILES = ("ARCHITECTURE.md", "tasks.json")
 MERGE_GATE_TIMEOUT_SEC = 600
@@ -812,6 +822,8 @@ def architect_custom_architecture(payload):
         content = payload.get("content")
         if not isinstance(content, str):
             raise ValueError("content required for write")
+        # §15.1: overwriting CUSTOM_ARCHITECTURE.md is a guarded write.
+        write_guard.assert_write_guard_verified()
         _ac.atomic_write_text(rules_file, content)
         return {"ok": True, "written": "CUSTOM_ARCHITECTURE.md",
                 "target_path": str(root)}
@@ -824,6 +836,66 @@ def architect_custom_architecture(payload):
                 "seed": False, "target_path": str(root)}
     return {"ok": True, "exists": False, "content": _ac.load_custom_seed(),
             "seed": True, "target_path": str(root)}
+
+
+def visual_qa_start(payload=None, root=None):
+    """§15.2/§15.3: launch the native GUI walkthrough on a daemon thread.
+
+    Ensures the visual_qa VLM server when the role is harness-managed, then
+    runs visual_qa.run_visual_qa in the background with a stop event so the
+    dashboard's Stop Test control cancels mid-walkthrough.
+    """
+    global _VQA_STOP_EVENT, _VQA_THREAD, _VQA_RUNNING
+    root_path = root or str(Path.cwd())
+    cfg = _load_config_file()
+    with _VQA_LOCK:
+        if _VQA_RUNNING:
+            return {"ok": True, "started": False, "already_running": True}
+        try:
+            role = config.get_role(cfg, visual_qa.VLM_ROLE)
+        except ValueError:
+            role = None
+        _VQA_STOP_EVENT = threading.Event()
+        _VQA_RUNNING = True
+
+        def _work():
+            global _VQA_RUNNING
+            backend = cfg.get("backend") if isinstance(cfg.get("backend"), dict) else {}
+            url = str((payload or {}).get("url") or backend.get("url") or "")
+            if isinstance(role, dict) and role.get("managed_by_harness"):
+                try:
+                    ensure_server(cfg, visual_qa.VLM_ROLE)
+                except Exception:
+                    pass  # the walkthrough surfaces VLM failures per step
+            try:
+                visual_qa.run_visual_qa(cfg=cfg, root=root_path, url=url,
+                                        stop_event=_VQA_STOP_EVENT)
+            except Exception:
+                pass
+            finally:
+                with _VQA_LOCK:
+                    _VQA_RUNNING = False
+
+        _VQA_THREAD = threading.Thread(target=_work, daemon=True,
+                                       name="visual-qa-walkthrough")
+        _VQA_THREAD.start()
+    return {"ok": True, "started": True}
+
+
+def visual_qa_stop():
+    """§15.3: request the live walkthrough to stop after its current step."""
+    with _VQA_LOCK:
+        event = _VQA_STOP_EVENT
+    if event is not None:
+        event.set()
+    return {"ok": True, "stopping": True}
+
+
+def visual_qa_stop_requested():
+    """True once Stop Test has been pressed for the active walkthrough."""
+    with _VQA_LOCK:
+        event = _VQA_STOP_EVENT
+    return bool(event is not None and event.is_set())
 
 
 def spawn_queue_runner():
@@ -1027,6 +1099,9 @@ def merge_completed_build(payload, run_cmd=None, root=None):
     isolated worktree, backs the project up automatically, records the
     merge journal entry, then merges with --no-ff (aborting on conflict).
     """
+    # §15.1: the runtime overwrite-protection safety lock must pass
+    # before any merge byte touches disk (write_guard gate).
+    write_guard.assert_write_guard_verified()
     run = run_cmd or _merge_default_run_cmd
     if not isinstance(payload, dict):
         return {"ok": False, "error": "The merge request was malformed."}
@@ -1139,6 +1214,8 @@ def rollback_last_merge(payload=None, run_cmd=None, root=None):
     dirty, or HEAD has moved past the recorded merge commit (protecting
     later work). On success the entry is marked rolled_back.
     """
+    # §15.1: undoing a merge overwrites disk - guard first.
+    write_guard.assert_write_guard_verified()
     run = run_cmd or _merge_default_run_cmd
     state = read_merge_state(root)
     merges = state.get("merges", [])
@@ -1448,6 +1525,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+#visual-qa-viewport { position: relative; margin-top: 12px; }
+#visual-qa-screenshot { width: 100%; display: block; border-radius: 10px; border: 1px solid rgba(240, 246, 252, 0.1); background: rgba(1, 4, 9, 0.6); min-height: 120px; }
+#visual-qa-cursor { position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #0a84ff; border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(10, 132, 255, 0.35); transform: translate(-50%, -50%); transition: left 0.45s ease, top 0.45s ease; pointer-events: none; }
+#visual-qa-caption { margin-top: 10px; font-size: 0.95rem; }
+#visual-qa-prompt-box { width: 100%; min-height: 220px; resize: vertical; font-family: ui-monospace, monospace; font-size: 0.85rem; line-height: 1.45; }
+.write-guard-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+.write-guard-overlay[hidden] { display: none !important; }
+.write-guard-card { max-width: 560px; background: #161b22; border: 1px solid rgba(240, 246, 252, 0.1); border-radius: 14px; padding: 22px 26px; }
+.write-guard-card h3 { margin-top: 0; color: #d29922; }
 </style>
 </head>
 <body>
@@ -1459,6 +1545,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   <nav class="tabs">
     <button id="btn-monitor" class="active" onclick="switchTab('monitor')">Monitor</button>
     <button id="btn-architect" onclick="switchTab('architect')">Architect Studio</button>
+    <button id="btn-visual-qa" onclick="switchTab('visualqa')">GUI Tester</button>
   </nav>
 </header>
 
@@ -1685,7 +1772,37 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       </div>
     </div>
   </div>
+  <div id="tab-visualqa" style="display:none">
+    <div class="card">
+      <h2>GUI Tester</h2>
+      <p class="muted">Watch a native live walkthrough of every tab and button, then copy the UX prompt for the Architect Studio.</p>
+      <div class="row" style="margin-bottom:12px;">
+        <button id="visual-qa-run" class="primary" onclick="runVisualQa()">Test GUI Live</button>
+        <button id="visual-qa-stop" onclick="stopVisualQa()">Stop Test</button>
+      </div>
+      <div id="visual-qa-status" class="muted">Idle - press Test GUI Live to start the walkthrough.</div>
+      <div id="visual-qa-viewport">
+        <img id="visual-qa-screenshot" alt="Live GUI walkthrough screenshot" src="">
+        <div id="visual-qa-cursor" hidden></div>
+        <div id="visual-qa-caption">Waiting for the first live screenshot...</div>
+      </div>
+      <h3>UX Prompt Output</h3>
+      <textarea id="visual-qa-prompt-box" readonly placeholder="The CLINE_PROMPT-formatted UX/UI improvement prompt appears here after the live test."></textarea>
+      <div class="row" style="margin-top:12px;">
+        <button onclick="copyVisualQaPrompt()">Copy Prompt</button>
+        <button onclick="sendVisualQaToStudio()">Send to Architect Studio</button>
+      </div>
+    </div>
+  </div>
 </main>
+
+<div id="write-guard-modal" class="write-guard-overlay" role="alertdialog" aria-modal="true" hidden>
+  <div class="write-guard-card">
+    <h3>Save blocked - your files are safe</h3>
+    <p id="write-guard-modal-text">The built-in safety tests for overwriting files did not pass, so nothing was saved to your project. Fix the problem shown below the warning, then try saving again.</p>
+    <div class="row"><button class="primary" onclick="dismissWriteGuard()">Got it</button></div>
+  </div>
+</div>
 
 <script>
 let chatHistory = [];
@@ -1708,8 +1825,10 @@ function esc(s) {
 function switchTab(name) {
   document.getElementById("tab-monitor").style.display = name === "monitor" ? "" : "none";
   document.getElementById("tab-architect").style.display = name === "architect" ? "" : "none";
+  document.getElementById("tab-visualqa").style.display = name === "visualqa" ? "" : "none";
   document.getElementById("btn-monitor").classList.toggle("active", name === "monitor");
   document.getElementById("btn-architect").classList.toggle("active", name === "architect");
+  document.getElementById("btn-visual-qa").classList.toggle("active", name === "visualqa");
 }
 
 function pillClass(status) {
@@ -1955,6 +2074,12 @@ function doMerge() {
     body: JSON.stringify(body)
   }).then(function (resp) { return resp.json(); })
     .then(function (data) {
+      if (data && data.write_guard_blocked) {
+        showWriteGuardModal(data.error || 'The built-in safety tests did not pass, so nothing was saved.');
+        out.innerHTML = '<span class="err-text">' + esc(data.error || 'Save blocked by the safety lock.') + '</span>';
+        loadState();
+        return;
+      }
       if (data && data.ok) {
         out.innerHTML = "<span class=\"ok-text\">" + esc(data.message || "Merged.") + "</span>";
       } else {
@@ -1985,6 +2110,12 @@ function doUndoMerge() {
     body: JSON.stringify({})
   }).then(function (resp) { return resp.json(); })
     .then(function (data) {
+      if (data && data.write_guard_blocked) {
+        showWriteGuardModal(data.error || 'The built-in safety tests did not pass, so nothing was saved.');
+        out.innerHTML = '<span class="err-text">' + esc(data.error || 'Save blocked by the safety lock.') + '</span>';
+        loadState();
+        return;
+      }
       if (data && data.ok) {
         out.innerHTML = "<span class=\"ok-text\">" + esc(data.message || "Merge undone.") + "</span>";
       } else {
@@ -2378,6 +2509,11 @@ async function compileProject() {
       body: JSON.stringify({transcript: transcript, target_path: target, mode: mode, custom_rules: document.getElementById("custom-arch-apply").checked})
     });
     const data = await resp.json();
+      if (data && data.write_guard_blocked) {
+        showWriteGuardModal(data.error || 'The built-in safety tests did not pass, so nothing was saved.');
+        out.innerHTML = '<span class="err-text">' + esc(data.error || 'Save blocked by the safety lock.') + '</span>';
+        return;
+      }
     if (data && data.ok) {
       let html = "<span class=\"ok-text\">Project files created. Written: " +
         esc((data.written || []).join(", ") || "none") + "</span>";
@@ -2474,6 +2610,108 @@ async function loadAll() {
 // backup dirs and compile worktrees are kept for rollback - cleanup stays manual
 loadAll();
 setInterval(function () { loadState(); }, 5000);
+
+// ---- GUI Tester (visual QA) + write-guard warning modal (section 15) ----
+let visualQaTimer = null;
+
+function showWriteGuardModal(message) {
+  const text = document.getElementById('write-guard-modal-text');
+  if (text && message) text.textContent = message;
+  document.getElementById('write-guard-modal').hidden = false;
+}
+
+function dismissWriteGuard() {
+  document.getElementById('write-guard-modal').hidden = true;
+}
+
+function renderVisualQaState(state) {
+  if (!state) return;
+  const status = document.getElementById('visual-qa-status');
+  const caption = document.getElementById('visual-qa-caption');
+  const shot = document.getElementById('visual-qa-screenshot');
+  const cursor = document.getElementById('visual-qa-cursor');
+  const box = document.getElementById('visual-qa-prompt-box');
+  if (status) {
+    status.textContent = state.running ? 'Live walkthrough running...'
+      : (state.stopped ? 'Stopped.'
+        : (state.step ? 'Finished - ' + state.step + ' of ' + state.total + ' step(s) reviewed.'
+          : 'Idle - press Test GUI Live to start the walkthrough.'));
+  }
+  if (caption) caption.textContent = state.caption || '';
+  if (shot && state.screenshot) shot.src = state.screenshot;
+  if (cursor) {
+    if (state.running && state.cursor && shot && shot.naturalWidth && shot.naturalHeight) {
+      cursor.hidden = false;
+      cursor.style.left = (100 * state.cursor.x / shot.naturalWidth) + '%';
+      cursor.style.top = (100 * state.cursor.y / shot.naturalHeight) + '%';
+    } else {
+      cursor.hidden = true;
+    }
+  }
+  if (box && state.prompt) box.value = state.prompt;
+}
+
+async function pollVisualQaState() {
+  try {
+    const resp = await fetch('/api/visual-qa/state');
+    const state = await resp.json();
+    renderVisualQaState(state);
+    if (!state.running && visualQaTimer) {
+      clearInterval(visualQaTimer);
+      visualQaTimer = null;
+    }
+  } catch (e) { /* keep the last known state on a transient miss */ }
+}
+
+async function runVisualQa() {
+  const status = document.getElementById('visual-qa-status');
+  if (status) status.textContent = 'Starting the live walkthrough...';
+  try {
+    const resp = await fetch('/api/visual-qa/run', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({})
+    });
+    const data = await resp.json();
+    if (data && data.write_guard_blocked) {
+      showWriteGuardModal(data.error || 'The built-in safety tests did not pass, so nothing was saved.');
+    }
+  } catch (e) {
+    if (status) status.textContent = 'The live test could not start: ' + String(e);
+  }
+  if (visualQaTimer) clearInterval(visualQaTimer);
+  visualQaTimer = setInterval(pollVisualQaState, 1000);
+  pollVisualQaState();
+}
+
+async function stopVisualQa() {
+  const status = document.getElementById('visual-qa-status');
+  if (status) status.textContent = 'Stopping after the current step...';
+  try {
+    await fetch('/api/visual-qa/stop', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({})
+    });
+  } catch (e) { /* the poll loop will surface the final state */ }
+}
+
+function copyVisualQaPrompt() {
+  const box = document.getElementById('visual-qa-prompt-box');
+  const text = box ? box.value : '';
+  if (!text) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text);
+  }
+}
+
+function sendVisualQaToStudio() {
+  const box = document.getElementById('visual-qa-prompt-box');
+  const input = document.getElementById('chat-input');
+  if (box && input && box.value) input.value = box.value;
+  switchTab('architect');
+  if (input) input.focus();
+}
 </script>
 </body>
 </html>
@@ -2533,7 +2771,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path in ("/api/architect/chat", "/api/architect/compile",
                     "/api/architect/queue", "/api/architect/detect-self",
                     "/api/architect/custom-architecture", "/api/schedule",
-                    "/api/queue/reorder", "/api/merge", "/api/merge/rollback"):
+                    "/api/queue/reorder", "/api/merge", "/api/merge/rollback",
+                    "/api/visual-qa/run", "/api/visual-qa/stop"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -2599,6 +2838,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"error": str(exc), "status": 500})
                 return
             self._send_html(200, render_markdown(text))
+        elif path == "/api/visual-qa/state":
+            self._send_json(200, visual_qa.read_state(root))
         else:
             self._send_json(404, {"error": "not found", "path": path, "status": 404})
 
@@ -2688,6 +2929,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = architect_compile(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
@@ -2749,6 +2995,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc), "status": 400})
                 return
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
@@ -2766,6 +3017,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 result = merge_completed_build(
                     payload, root=getattr(self.server, "root_dir", None))
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
@@ -2778,6 +3034,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 result = rollback_last_merge(
                     root=getattr(self.server, "root_dir", None))
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
@@ -2785,6 +3046,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(502, {"error": "invalid rollback result", "status": 502})
                 return
             self._send_json(200, result)
+            return
+        if path == "/api/visual-qa/run":
+            self._send_json(200, visual_qa_start(self._read_json_body()))
+            return
+        if path == "/api/visual-qa/stop":
+            self._send_json(200, visual_qa_stop())
             return
         self._send_json(405, {
             "error": "method not allowed",

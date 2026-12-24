@@ -57,6 +57,12 @@ DEFAULT_CONFIG = {
             "temperature": 0.7,
             "reasoning_effort": "high",
         },
+        "visual_qa": {
+            "managed_by_harness": True,
+            "managed": {"port": 8082, "engine_config": "qwen3vl_128k.json"},
+            "model": "Qwen3-VL-30B-A3B",
+            "temperature": 0.2,
+        },
     },
     "escalation": {"temperatures": [0.7, 0.95], "tries_per_temp": 3},
     "schedule": {"cutoff": "14:30", "max_ticket_passes": 3},
@@ -292,9 +298,10 @@ def load_queue(path="projects_queue.json"):
 
 def get_role(cfg, role):
     roles = cfg.get("roles", {})
-    if role not in REQUIRED_ROLES or not isinstance(roles.get(role), dict):
+    role_dict = roles.get(role) if isinstance(roles, dict) else None
+    if not isinstance(role_dict, dict):
         raise ValueError(f"unknown or invalid role: {role}")
-    return roles[role]
+    return role_dict
 
 
 def resolve_endpoint(cfg, role):
