@@ -760,6 +760,70 @@ def load_existing_context(target_dir):
     return ctx or None
 
 
+STUDIO_CONTEXT_CLIP = 9000
+
+
+def _tasks_summary(tasks_json):
+    """Bounded chat-facing summary of a tasks.json manifest (T47)."""
+    if not isinstance(tasks_json, dict):
+        return ""
+    tickets = tasks_json.get("tickets")
+    if not isinstance(tickets, list):
+        return ""
+    lines = []
+    name = tasks_json.get("project_name")
+    if isinstance(name, str) and name.strip():
+        lines.append("project: " + name.strip())
+    done = [t for t in tickets
+            if isinstance(t, dict) and t.get("status") == "done"]
+    lines.append("tickets: %d total, %d done" % (len(tickets), len(done)))
+    for t in tickets[-8:]:
+        if isinstance(t, dict):
+            lines.append("- %s [%s]: %s" % (t.get("id", "?"),
+                                            t.get("status", "?"),
+                                            t.get("title", "")))
+    return "\n".join(lines)
+
+
+def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
+    """Bounded live-workspace context for Studio chat (T47, §8.1/§14.4).
+
+    Returns '' for empty/missing/non-directory targets so brand-new
+    brainstorming is unaffected. Reads strictly from the target workspace
+    (T36 target-relative isolation): load_existing_context artifacts
+    (architecture clipped 4000, a tasks-status summary, the AST repo map
+    clipped 3000, lessons clipped 2000) plus the active architecture
+    layers; the whole block is bounded via boa.clip.
+    """
+    root = Path(str(target_dir or "").strip())
+    if not root.is_dir():
+        return ""
+    ctx = load_existing_context(str(root)) or {}
+    parts = []
+    if isinstance(ctx.get("architecture_md"), str):
+        parts.append("<existing_architecture>\n"
+                     + boa.clip(ctx["architecture_md"], 4000, 0)
+                     + "\n</existing_architecture>")
+    summary = _tasks_summary(ctx.get("tasks_json"))
+    if summary:
+        parts.append("<project_status>\n" + summary + "\n</project_status>")
+    if ctx.get("repo_map"):
+        parts.append("<repo_map>\n" + boa.clip(ctx["repo_map"], 3000, 0)
+                     + "\n</repo_map>")
+    if ctx.get("lessons_md"):
+        parts.append("<lessons>\n" + boa.clip(ctx["lessons_md"], 2000, 0)
+                     + "\n</lessons>")
+    rules = _rules_block(_load_architecture_layers(str(root)))
+    if rules:
+        parts.append(rules.strip())
+    if not parts:
+        return ""
+    header = ("<workspace_context>\nThe user pointed this chat at an existing "
+              "project folder; use the live context below instead of asking "
+              "them to paste files:\n")
+    return boa.clip(header + "\n\n".join(parts) + "\n", max_chars, 0)
+
+
 def commit_workflow_branch(worktree, written, branch, run_cmd=None,
                            message=None):
     """Commit only ``written`` files on the workflow branch in ``worktree``."""

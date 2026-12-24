@@ -311,13 +311,13 @@ The single page (§5) carries two tabs: **Monitor** (the live execution view) an
 
 | Endpoint | Request body | Response |
 |---|---|---|
-| `POST /api/architect/chat` | `{"messages": [{"role", "content"}]}` | `200 {"reply": str}`; `400` malformed body; `502 {"error"}` on model/transport failure |
+| `POST /api/architect/chat` | `{"messages": [{"role", "content"}], "role"?: str, "target_path"?: str}` | `200 {"reply": str}`; `400` malformed body; `502 {"error"}` on model/transport failure (T47: an empty, missing, or non-directory `target_path` still answers 200) |
 | `POST /api/architect/compile` | `{"transcript": [...] or str, "target_path": str}` | `200 {"ok": bool, "errors": [str], "written": [str]}` (`ok=false` is a valid 200 result); `400` missing fields |
 | `POST /api/architect/queue` | `{"name": str, "path": str, "priority"?: int, "allow_expansion"?: bool, "run_now"?: bool}` | `200 {"queued": true, "projects": int, "duplicate": bool}`; `400` missing name/path |
 | `POST /api/architect/detect-self` | `{"target_path": str}` | `200 {"self_target": bool}`; `400` bad shape; `405` on GET (§13.5) |
 | `POST /api/architect/custom-architecture` | `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` | read: `200 {"ok", "exists", "content", "seed"}`; write: `200 {"ok", "written"}`; `400` bad shape; `405` on GET (§13.4) |
 
-- **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature.
+- **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature. **Context-aware chat (T47, §14.4):** an optional `target_path` is expanded (`os.path.expanduser`, mirrors §14.1) and, when it points at an existing directory, `architect_compiler.studio_context_block` appends a bounded `<workspace_context>` block (existing ARCHITECTURE.md clipped 4000, tasks-status summary, AST repo map clipped 3000, LESSONS.md clipped 2000, plus the active `_rules_block` layers) to the system prompt; `sendChat()` sends the `#compile-target` value and the seam call stays signature-checked (§11.4).
 - **Compile wiring** (default `architect_compile`): `architect_compiler.compile_project` with the planner chat as the stage seam and the default `run_cmd`.
 - **Queue wiring** (default `architect_enqueue`): `architect_compiler.append_queue_entry` against `projects_queue.json`, deduped by exact path; `run_now: true` additionally spawns `queue_runner.py` detached via the module-level `spawn_queue_runner` seam.
 - The four handler defaults are module-level functions so tests monkeypatch them; the default chat wiring imports `chat_completion`, `ensure_server`, `resolve_endpoint` into the dashboard namespace for the same reason.
@@ -808,6 +808,13 @@ jumping to a finished specification on turn 1:
 - The full multi-turn `chatHistory` (`{role, content}` turns) posts to
   `/api/architect/chat` and is mapped to `role: content` transcript lines
   for `POST /api/architect/compile`; only `clearChat()` resets it.
+
+### 14.4 Context-aware chat (T47)
+
+- `sendChat()` includes the `#compile-target` field in the `POST /api/architect/chat` body as `target_path` (omitted when empty), so the Systems Architect immediately sees the project the user points at instead of asking them to paste files.
+- The handler passes the raw value through the signature-checked seam call (§11.4); `architect_chat_send(messages, role=None, target_path=None)` expands `~` (mirroring §14.1) and appends `architect_compiler.studio_context_block(target_dir)` to the system prompt.
+- `studio_context_block` is strictly target-relative (T36 isolation): `load_existing_context` artifacts (ARCHITECTURE.md clipped to 4000, a bounded `_tasks_summary` status view, the AST repo map clipped to 3000, LESSONS.md clipped to 2000) plus the active architecture layers via `_rules_block(_load_architecture_layers(...))` — the whole block bounded with `boa.clip(..., STUDIO_CONTEXT_CLIP=9000, 0)`.
+- Empty, missing, or non-directory `target_path` values never fail: the reply is 200 and the system message is byte-identical to `ARCHITECT_SYSTEM_PROMPT` (the frozen one-arg seam shape keeps working).
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 

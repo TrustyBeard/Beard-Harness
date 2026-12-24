@@ -896,13 +896,13 @@
     {
       "id": "T47",
       "title": "architect studio chat inspects the target folder: context-aware system prompt + sendChat target_path wiring (T34 follow-up)",
-      "status": "pending",
+      "status": "done",
       "depends_on": ["T31", "T34"],
       "scope_files": ["ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", "tests/test_studio_consensus.py", "tests/test_dashboard_architect.py", "tasks.json"],
       "spec_refs": ["ARCHITECTURE.md §8.1", "ARCHITECTURE.md §14.4", "HARNESS_ARCHITECTURE.md §9"],
       "notes": "Red-first (ARCHITECTURE.md §8.1 + §14.4), T34 follow-up. Architect Studio chat becomes context-aware: POST /api/architect/chat accepts an optional target_path and sendChat() sends the #compile-target value. architect_compiler.studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP=9000) -> str builds a bounded <workspace_context> block from load_existing_context (ARCHITECTURE.md clipped 4000, _tasks_summary status lines, AST repo map clipped 3000, LESSONS.md clipped 2000) plus _rules_block(_load_architecture_layers(target_dir)); empty string for empty/missing/non-directory targets. dashboard._studio_context_block expands ~ via os.path.expanduser (mirrors architect_compile §14.1) and never raises; architect_chat_send(messages, role=None, target_path=None) appends the block to the system prompt (None/empty keeps the frozen exact-prompt shape); _chat_send_with_role(messages, role, target_path=None) forwards signature-checked (§11.4 tolerance). Empty/missing/non-existent target_path still answers 200 with the prompt unchanged. Docs: §8.1 row + chat-wiring bullet, new §14.4, HARNESS_ARCHITECTURE.md §9.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py tests/test_dashboard_architect.py -q",
-      "result": ""
+      "result": "DONE (red b74ed3e -> green). architect_compiler.studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP=9000) -> str: a bounded <workspace_context> block built from load_existing_context (ARCHITECTURE.md clipped 4000, _tasks_summary status lines, AST repo map clipped 3000, LESSONS.md clipped 2000) + _rules_block(_load_architecture_layers(target_dir)); '' for empty/missing/non-directory targets (T36 target-relative isolation preserved). dashboard._studio_context_block expands ~ via os.path.expanduser (mirrors §14.1) and never raises; architect_chat_send(messages, role=None, target_path=None) appends the block to the system prompt (None/empty keeps the frozen exact-prompt shape); _chat_send_with_role(messages, role, target_path=None) forwards signature-checked (§11.4 tolerance); the /api/architect/chat handler reads target_path with the 400/405/502 shapes untouched; sendChat() sends the #compile-target value. Tests: 6 new in test_studio_consensus (injection, tilde expansion, self-target harness rules, bounded block, empty/missing-path pins) + 2 wiring tests in test_dashboard_architect (sendChat JS, handler forwarding); all planted markers are fragment-safe. Docs: §8.1 row + chat-wiring bullet, new §14.4, HARNESS_ARCHITECTURE.md §9. Full suite: 733 passed, 0 failed, 0 skipped."
     }
   ]
 }

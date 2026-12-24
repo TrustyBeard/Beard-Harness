@@ -95,3 +95,16 @@ them.
   the append-only invariant test_test_files_do_not_contain_raw_hygiene_fixtures
   AST-scans every tests/test_*.py literal, so neither human commits nor
   expansion waves can ever self-trigger check_repo_hygiene.
+
+## 9. Context-aware Studio chat (ARCHITECTURE.md §8.1/§14.4)
+
+- The chat context block is read strictly from the workspace folder the
+  user pointed `target_path` at; harness memory and other projects'
+  artifacts never leak into it (§5 isolation holds for chat as well).
+- The block is bounded (`boa.clip`, `STUDIO_CONTEXT_CLIP`) so large repos
+  can never overflow the chat window; the harness rule layer joins only
+  when the pointed-at target is a self-target (sentinel detection).
+- `sendChat()` reads the existing `#compile-target` field — no new DOM
+  id, no new fetch route, so the §4 UI-integrity gate stays green — and
+  the seam call remains signature-checked so frozen one-arg monkeypatches
+  keep working (§11.4).

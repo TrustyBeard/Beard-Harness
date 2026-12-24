@@ -847,11 +847,31 @@ def _planner_chat_completion(cfg, messages, role="planner_and_triage"):
     )
 
 
-def architect_chat_send(messages, role=None):
+def _studio_context_block(target_path):
+    """Bounded workspace-context block for Studio chat (T47, §14.4).
+
+    '' when target_path is empty or does not point at an existing
+    directory; '~' expanded via os.path.expanduser (mirrors
+    architect_compile, §14.1). Never raises.
+    """
+    if not target_path:
+        return ""
+    expanded = os.path.expanduser(str(target_path).strip())
+    try:
+        import architect_compiler as _ac
+        return _ac.studio_context_block(expanded)
+    except Exception:
+        return ""
+
+
+def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
     ``role`` defaults to planner_and_triage; the frozen one-arg call
-    ``architect_chat_send(messages)`` keeps working (§11.4).
+    ``architect_chat_send(messages)`` keeps working (§11.4). An optional
+    ``target_path`` (T47, §14.4) points the chat at an existing project
+    folder: its bounded workspace context is appended to the system
+    prompt; empty/missing paths keep the frozen exact-prompt shape.
     """
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty list")
@@ -867,22 +887,34 @@ def architect_chat_send(messages, role=None):
         system_prompt = _ac.ARCHITECT_SYSTEM_PROMPT
     except Exception as exc:
         raise RuntimeError(str(exc))
+    block = _studio_context_block(target_path)
+    if block:
+        system_prompt = system_prompt + "\n\n" + block
     full = [{"role": "system", "content": system_prompt}] + list(messages)
     return _planner_chat_completion(cfg, full, role or "planner_and_triage")
 
 
-def _chat_send_with_role(messages, role):
-    """Call the architect_chat_send seam with an optional role, tolerating the
-    frozen one-arg signature (§11.4): signature-checked, never double-called.
+def _chat_send_with_role(messages, role, target_path=None):
+    """Call the architect_chat_send seam with an optional role and an
+    optional target_path (T47), tolerating the frozen one-arg signature
+    (§11.4): signature-checked, never double-called.
     """
     fn = globals()["architect_chat_send"]
-    if role is None:
-        return fn(messages)
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
+        params = {}
+    has_role = ("role" in params
+                or any(p.kind == p.VAR_POSITIONAL for p in params.values()))
+    has_tp = ("target_path" in params
+              or any(p.kind == p.VAR_KEYWORD for p in params.values()))
+    if target_path and has_tp:
+        if has_role:
+            return fn(messages, role, target_path=target_path)
+        return fn(messages, target_path=target_path)
+    if role is None:
         return fn(messages)
-    if "role" in params or any(p.kind == p.VAR_POSITIONAL for p in params.values()):
+    if has_role:
         return fn(messages, role)
     return fn(messages)
 
@@ -2865,6 +2897,8 @@ async function sendChat() {
   const roleSel = document.getElementById("chat-role");
   const body = {messages: chatHistory};
   if (roleSel && roleSel.value) body.role = roleSel.value;
+  const targetEl = document.getElementById("compile-target");
+  if (targetEl && targetEl.value.trim()) body.target_path = targetEl.value.trim();
   try {
     const resp = await fetch("/api/architect/chat", {
       method: "POST",
@@ -3444,8 +3478,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                      or role not in config.REQUIRED_ROLES):
                 self._send_json(400, {"error": "invalid role", "status": 400})
                 return
+            target_path = payload.get("target_path")
             try:
-                reply = _chat_send_with_role(payload["messages"], role)
+                reply = _chat_send_with_role(payload["messages"], role,
+                                             target_path)
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
