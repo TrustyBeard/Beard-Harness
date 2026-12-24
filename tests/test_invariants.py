@@ -39,6 +39,8 @@ RUNTIME_MODULES = [
     "queue_runner.py",
     "dashboard.py",
     "architect_compiler.py",
+    "write_guard.py",
+    "visual_qa.py",
 ]
 
 _HOME_RE = re.compile(r"/home/[A-Za-z0-9_\-\.]+")

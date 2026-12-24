@@ -24,10 +24,12 @@ Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracte
 | `queue_runner.py` | Priority-ordered multi-project driver over `projects_queue.json` | `harness`, `config`; stdlib `subprocess`, `json` | Project-specific logic; parallel model servers; editing project repos beyond the harness's own worktree flow |
 | `dashboard.py` | Zero-dependency local web UI on `http.server` (§5) + the Architect Studio tab (§8.1) + Monitor v3 (§10.4) | `config`, `architect_compiler`, `server_ctl`, the harness chat client; stdlib `http.server`, `json`, `subprocess` (nvidia-smi), `pathlib` | Binding anything other than `dashboard.host`; mutating repo/state beyond the explicit §8.1 compile target + `projects_queue.json` + the §10.1 runtime overlay; importing harness internals beyond the chat client |
 | `architect_compiler.py` | Offline 3-stage project compiler (§8.2): deterministic prompt templates + extraction validators turning a brainstorm transcript into verified `ARCHITECTURE.md` / `tasks.json` / `tests/test_*.py`, plus safe-branching `prepare_target` (§10.2) | `config`; stdlib `ast`, `json`, `os`, `re`, `subprocess`, `pathlib` | Its own network/LLM calls (chat + collect are injected seams); writing outside the compile target; skipping any stage validation |
+| `write_guard.py` | Runtime overwrite-protection safety lock (§15.1): dual runtime verification gate (live pytest of the overwrite suites + the guard-coverage meta-test), tamper-evident SHA-256 attestation cache, and hard refusal (`WriteGuardError`) before any disk copy/backup/merge/overwrite | stdlib `hashlib`, `re`, `shutil`, `subprocess`, `sys`, `pathlib` | Importing any runtime module; touching disk before the gate passes; caching a verified result across tree-state changes |
+| `visual_qa.py` | Native local-VLM GUI pilot (§15.2): stdlib CDP WebSocket client + native OS screenshot/input drivers, OpenAI-compatible vision evaluation with text-only fallback, live `.harness_visual_qa.json` state, and the `CLINE_PROMPT`-formatted UX/UI remediation prompt | `config`; stdlib `base64`, `json`, `socket`, `struct`, `shutil`, `tempfile`, `urllib.request`, `subprocess`, `pathlib` | Third-party browser libraries (Playwright/Selenium); any network beyond localhost model endpoints |
 
-Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_map`} → `config`; `dashboard` → {`config`, `server_ctl`, harness chat client, `architect_compiler`}; `architect_compiler` → `config`. Tests may import any module.
+Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_map`} → `config`; `dashboard` → {`config`, `server_ctl`, harness chat client, `architect_compiler`, `write_guard`, `visual_qa`}; `architect_compiler` → {`config`, `write_guard`}; `write_guard` and `visual_qa` depend only on the stdlib (`visual_qa` may read `config`). Tests may import any module.
 
-**Runtime/dev boundary:** `pytest` appears only inside `tests/`, `verify_cmd` strings, and documentation — never in the runtime import graph of the eight modules above.
+**Runtime/dev boundary:** `pytest` appears only inside `tests/`, `verify_cmd` strings, and documentation — never in the runtime import graph of the ten modules above.
 
 ## 2. Configuration Schema
 
@@ -275,7 +277,7 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 
 ## 6. Strict Invariants
 
-1. **Zero external Python dependencies at runtime.** The eight runtime modules (`config.py`, `boa.py`, `repo_map.py`, `server_ctl.py`, `harness.py`, `queue_runner.py`, `dashboard.py`, `architect_compiler.py`) import only the Python standard library; `git` and `pytest` are the only external tools, and pytest is dev/test-only. No LangChain, AutoGen, CrewAI, Flask, FastAPI, or any other third-party package may appear in a runtime import graph. Enforced by an AST scan in `tests/test_invariants.py` (T12).
+1. **Zero external Python dependencies at runtime.** The ten runtime modules (`config.py`, `boa.py`, `repo_map.py`, `server_ctl.py`, `harness.py`, `queue_runner.py`, `dashboard.py`, `architect_compiler.py`, `write_guard.py`, `visual_qa.py`) import only the Python standard library; `git` and `pytest` are the only external tools, and pytest is dev/test-only. No LangChain, AutoGen, CrewAI, Flask, FastAPI, or any other third-party package may appear in a runtime import graph. Enforced by an AST scan in `tests/test_invariants.py` (T12).
 2. **Zero hardcoded machine facts.** No user paths, home directories, hostnames, ports, URLs, model names, or absolute paths in runtime source; every machine fact comes from `harness_config.json` and is expanded via `os.path.expanduser`. Enforced by regex/AST scans in `tests/test_invariants.py` (T12).
 3. **Scoped isolation.** All ticket work happens in a dedicated `git worktree`; commits stage only the ticket's `scope_files` (path-scoped `git add --`); `apply_file_blocks` rejects any path escaping the worktree; worktrees are never shared across roles or projects. The same isolation covers Studio compiles (§10.2, §11.4): `dashboard.architect_compile` always routes through `compile_project_continuation` / `prepare_target` — never a direct `compile_project` call — so compiling against an existing directory (Git repo or plain directory) always isolates in an `agent/compile-*` worktree and never modifies files in the original checkout; new artifacts reach it only via the reviewed branch merge. Enforced by `tests/test_invariants.py`.
 4. **Zero-skip verification.** Every ticket's scoped verify runs `.venv/bin/python -m pytest <paths> -q` in the worktree venv; a non-zero skipped count (any `verify.zero_skip_patterns` match) fails the attempt. The zero-skip rule applies to the ticket's scoped run only — never to the full suite.
@@ -340,7 +342,7 @@ Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tes
 
 The v3 upgrades add live runtime control and a safer compile path without
 changing the v1/v2 contracts: `harness_config.json` stays read-only during a
-run, and the eight runtime modules stay stdlib-only (§6.1).
+run, and the ten runtime modules stay stdlib-only (§6.1).
 
 ### 10.1 Runtime control overlay (T16)
 
@@ -800,3 +802,96 @@ jumping to a finished specification on turn 1:
 - The full multi-turn `chatHistory` (`{role, content}` turns) posts to
   `/api/architect/chat` and is mapped to `role: content` transcript lines
   for `POST /api/architect/compile`; only `clearChat()` resets it.
+
+## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
+
+### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)
+
+Before **any** function copies, backs up, merges, or overwrites files onto
+disk - `architect_compiler.backup_existing_project`,
+`dashboard.merge_completed_build`, `dashboard.rollback_last_merge`, the
+`architect_custom_architecture` write branch, and
+`write_guard.guarded_disk_copy` - the runtime safety lock
+`write_guard.assert_write_guard_verified(root=None)` must pass:
+
+1. **Dual runtime verification gate.** Both (a) a live `pytest` run of the
+   overwrite-prevention suites (`tests/test_write_guard.py` +
+   `tests/test_invariants.py`) finishing with `0` failed and `0` skipped,
+   and (b) the in-process meta-test `verify_overwrite_tests(root)` - the
+   overwrite suites exist, are non-empty, define real `test_*` functions,
+   and every guarded disk-copy function's source still references the
+   guard - must pass.
+2. **Tamper-evident attestation cache.** A SHA-256 digest over the guarded
+   runtime files (`write_guard.py`, `architect_compiler.py`,
+   `dashboard.py`, `visual_qa.py`) plus both guard suites keys an
+   in-memory attestation cache, so repeated writes inside one tree state
+   stay fast. The instant any guarded runtime or test file changes, the
+   digest changes and the cached entry becomes unreachable - the next disk
+   write re-runs the full live verification automatically.
+3. **Hard refusal & pop-up warning.** A failed gate raises
+   `WriteGuardError` before a single byte touches disk. The dashboard
+   routes `POST /api/merge`, `POST /api/merge/rollback`,
+   `POST /api/architect/compile`, and
+   `POST /api/architect/custom-architecture` translate `WriteGuardError`
+   into HTTP `423` with
+   `{"ok": false, "write_guard_blocked": true, "error": <detail>}`, and
+   the page shows the prominent dismissible pop-up warning modal
+   `#write-guard-modal` (plain language per §12) blocking disk saves until
+   the problem is fixed.
+
+The live pytest runner (`_run_pytest_guard_suites` / `_run_subprocess`)
+and the attestation cache (`_ATTESTATION_CACHE`) are module-level seams;
+`tests/conftest.py` keeps the suite hermetic with an autouse stub so no
+test ever spawns a nested pytest.
+
+### 15.2 Native `visual_qa.py` Local-VLM Browser Pilot (T36)
+
+`visual_qa.py` is 100% Python stdlib - no third-party browser libraries
+(no Playwright, no Selenium). `run_visual_qa(cfg, root, url,
+browser_driver, vision_chat, stop_event, max_steps)` walks every tab and
+interactive feature of the target GUI (Monitor KPIs, Finished Builds,
+Morning Report, Your Tasks, Project Queue, Advanced settings, Architect
+Studio chat, Project Rules, Build controls), capturing a live PNG
+screenshot plus the bounding-box `(x, y)` of every clicked/inspected
+control.
+
+- **Drivers (dependency-injected).** `CdpBrowserDriver` connects natively
+  to a local Chromium/Chrome over the Chrome DevTools Protocol using
+  `urllib.request` plus a raw `socket` WebSocket client (masked client
+  frames, unmasked server frames, `ws://` handshake); `OsToolsDriver`
+  falls back to native OS screenshot/input tools (`scrot`/`grim`/`import`
+  + `xdotool`/`ydotool`). Both accept an injected `run_cmd` seam.
+- **Local-VLM evaluation.** Each step sends the screenshot as an
+  OpenAI-compatible vision content block
+  (`data:image/png;base64,...`) plus visible-element metadata to the local
+  `visual_qa` VLM (`Qwen3-VL-30B-A3B` by default; `Qwen3-VL-8B` /
+  `Qwen2.5-VL-7B` supported); when image blocks are rejected the step
+  automatically retries text-only with the DOM metadata. Endpoint
+  resolution prefers `roles.visual_qa`, falls back to
+  `planner_and_triage`, and honors `single_model_mode`. The role swaps
+  cleanly into VRAM via `server_ctl.ensure_server(cfg, "visual_qa")`.
+- **Live state + report.** Progress persists atomically into
+  `.harness_visual_qa.json` (served by `GET /api/visual-qa/state`) so the
+  dashboard streams each step in real time; findings are formatted into a
+  copy-pasteable `CLINE_PROMPT`-formatted UX/UI remediation prompt written
+  to `VISUAL_QA_REPORT.md` and the state file's `prompt` field.
+
+### 15.3 GUI Tester & UX Advisor tab (`dashboard.py`, T37)
+
+The page gains a third top-level tab **GUI Tester** beside Monitor and
+Architect Studio (§12 non-technical UX rules), giving the live screenshot
+walkthrough full screen width:
+
+- **"Test GUI Live"** button (`POST /api/visual-qa/run`, daemon-threaded)
+  and **"Stop Test"** control (`POST /api/visual-qa/stop`).
+- **Live Visual Walkthrough Window (`#visual-qa-viewport`):** the live
+  screenshot `<img>` (`#visual-qa-screenshot`, refreshed from
+  `GET /api/visual-qa/state`), the animated cursor marker
+  (`#visual-qa-cursor`) positioned at the model's current `(x, y)` click
+  coordinates, and the live step caption (`#visual-qa-caption`, e.g.
+  *"Step 4/9: Clicking 'Architect Studio'..."*).
+- **UX Prompt Output Box (`#visual-qa-prompt-box`):** a clean, scrollable
+  readonly `<textarea>` showing the generated `CLINE_PROMPT`-formatted
+  UX/UI improvement prompt, with one-click **"Copy Prompt"** and
+  **"Send to Architect Studio"** buttons (the latter switches to the
+  Studio tab and pre-fills `#chat-input`).
