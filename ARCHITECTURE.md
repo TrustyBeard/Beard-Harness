@@ -256,6 +256,8 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 | `/api/architect/chat` | POST | Studio brainstorming turn (§8.1): forwards `messages` + the embedded Systems Architect system prompt to the `planner_and_triage` endpoint; 200 `{"reply": str}`, 400 bad body, 502 model failure |
 | `/api/architect/compile` | POST | Runs the 3-stage offline compiler (§8.2) over the transcript into the target workspace; 200 `{"ok", "errors", "written"}` |
 | `/api/architect/queue` | POST | Appends the compiled workspace to `projects_queue.json` (§8.1); 200 `{"queued", "projects", "duplicate"}` |
+| `/api/architect/detect-self` | POST | v3.3 (§13.3/§13.5): `{"target_path": str}` probes whether the target folder is beard-harness itself; 200 `{"self_target": bool}`, 400 bad shape, 502 seam failure |
+| `/api/architect/custom-architecture` | POST | v3.3 (§13.4): `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` reads or atomically writes the per-project `CUSTOM_ARCHITECTURE.md` inside the user-chosen folder; 200 seam dict, 400 bad shape, 502 seam failure |
 | `/api/runtime` | GET / POST | Read/write the `.harness_runtime.json` overlay (§10.1, §10.5): POST validates and atomically merges dashboard-owned keys; 400 bad shape |
 | `/api/logs` | GET | Bounded tail of a named log file (§10.4): `?name=<file>&lines=<n>`; 400 unsafe name, 404 absent |
 | `/api/roles` | GET | v3.1 (§11.4): role catalog for the Studio Model Role Selector dropdowns - `{"roles": [{role, model, temperature}...], "single_model_mode", "single_model"}` |
@@ -267,7 +269,7 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 
 - GPU telemetry: `nvidia-smi` temp/VRAM via `subprocess`, rendered as "unavailable" when the command is missing or fails (timeout-bounded, injectable).
 - Markdown rendering: minimal stdlib renderer (headings, bullets, code fences, bold, inline code) — no third-party markdown library, no external JS frameworks or CDNs.
-- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json` — plus the §10.1 runtime overlay, and the §12.4 merge endpoints' explicit queued-project targets (protected by an automatic backup + rollback).
+- Read-only with respect to the harness: the dashboard never mutates the repo, state, or servers. The only writes are the §8.1 Studio endpoints' explicit targets — the user-chosen compile workspace and `projects_queue.json` — plus the §10.1 runtime overlay, and the §12.4 merge endpoints' explicit queued-project targets (protected by an automatic backup + rollback). The §13.4 per-project rules endpoint may write exactly one file — `CUSTOM_ARCHITECTURE.md` — inside the user-chosen compile target.
 - Monitor v3 (§10.4): non-finalized tickets by default with a "Show Completed (N)" toggle, weighted progress bar, drag-and-drop reorder with ↑/↓ fallback, live status banner, and a render guard pausing DOM writes while dragging or typing.
 - Test seams (§8.1): `create_server(host, port, cfg=None)` returns the `ThreadingHTTPServer` (port 0 allowed) so tests serve on 127.0.0.1 without binding the default port; the Studio handler defaults `architect_chat_send` / `architect_compile` / `architect_enqueue` / `spawn_queue_runner` are module-level and monkeypatchable.
 
@@ -304,6 +306,8 @@ The single page (§5) carries two tabs: **Monitor** (the live execution view) an
 | `POST /api/architect/chat` | `{"messages": [{"role", "content"}]}` | `200 {"reply": str}`; `400` malformed body; `502 {"error"}` on model/transport failure |
 | `POST /api/architect/compile` | `{"transcript": [...] or str, "target_path": str}` | `200 {"ok": bool, "errors": [str], "written": [str]}` (`ok=false` is a valid 200 result); `400` missing fields |
 | `POST /api/architect/queue` | `{"name": str, "path": str, "priority"?: int, "allow_expansion"?: bool, "run_now"?: bool}` | `200 {"queued": true, "projects": int, "duplicate": bool}`; `400` missing name/path |
+| `POST /api/architect/detect-self` | `{"target_path": str}` | `200 {"self_target": bool}`; `400` bad shape; `405` on GET (§13.5) |
+| `POST /api/architect/custom-architecture` | `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` | read: `200 {"ok", "exists", "content", "seed"}`; write: `200 {"ok", "written"}`; `400` bad shape; `405` on GET (§13.4) |
 
 - **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature.
 - **Compile wiring** (default `architect_compile`): `architect_compiler.compile_project` with the planner chat as the stage seam and the default `run_cmd`.
@@ -321,6 +325,8 @@ Pure stdlib (`ast`, `json`, `os`, `re`, `subprocess`, `pathlib`, plus `config`).
 `compile_project(cfg, transcript, target_dir, chat, run_cmd=None) -> (ok, manifest | None, errors, written)`: stages run 1→2→3 with early return on the first stage failure; errors are stage-prefixed; each artifact is written only after its own validation passes; stage-3 files are reverted on collect failure. For incremental compiles, `load_existing_context()` also loads `LESSONS.md` from the target (`ctx["lessons_md"]`), and `_existing_context_block()` renders it as a `<lessons>` block clipped with `boa.clip(..., 9000, 0)` in the Stage 1–3 prompt builders (§3.6). `append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False) -> {"projects": [...], "duplicate": bool}` atomically read-modify-writes `{"projects": [...]}`; entries carry `tasks: "tasks.json"` so `config.load_queue` accepts them.
 
 ### 8.3 End-to-end offline flow
+
+**v3.3 layered rules (§13.2).** Every Stage 1-3 prompt additionally carries the three-tier architecture rule layers: `BASE_ARCHITECTURE.md` (always), `HARNESS_ARCHITECTURE.md` (only when `detect_harness_self_target(target_dir)` — sentinel files `architect_compiler.py` / `boa.py` / `server_ctl.py`, or `project_name == "beard-harness"`), and the target's `CUSTOM_ARCHITECTURE.md` (resolved dest-then-source via `resolve_custom_architecture`, clipped with `boa.clip(..., 8000, 0)`), injected by `_rules_block(layers)` through the `layers=` keyword of all three `build_*_prompt` functions. `compile_project(..., custom_architecture=None)` auto-loads them; `custom_architecture=""` forces the custom layer off (the Studio checkbox). `compile_project_continuation(..., custom_rules=None)` maps `custom_rules=False` to the forced-off path while keeping the frozen five-positional-argument call shape intact.
 
 Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tests/` in the target workspace) → enqueue (`projects_queue.json`) → `queue_runner.py` (T10) picks the project up by priority → the harness executes its tickets TDD-first (§3) → morning triage + `MORNING_REPORT.md` (§3.3). No step ever leaves localhost.
 
@@ -638,3 +644,107 @@ marker suites (`tests/test_dashboard_v3.py`, `tests/test_dashboard_v31.py`,
   + `aria-live="polite"` on the status banner; status pills pair color with
   text; the confirmation panels use a `.confirm-panel` style with a yellow
   left border and the danger action a `.danger` modifier.
+
+## 13. v3.3 Consensus Prompt Handoff + Layered Architecture Rules (tickets T30-T32)
+
+### 13.1 Consensus prompt handoff (T30)
+
+The Architect Studio brainstorm follows a fixed consensus contract encoded
+in `architect_compiler.ARCHITECT_SYSTEM_PROMPT` (the constant stays in
+`architect_compiler.py`; `dashboard.architect_chat_send` keeps prepending it
+verbatim, and `tests/test_dashboard_architect.py` compares against the
+constant, so the rewrite is content-only):
+
+1. **Plain-language first.** The assistant opens by asking what the program
+   is supposed to do and clarifies goals/constraints in plain,
+   non-technical language before proposing anything.
+2. **Consensus output.** Once requirements reach consensus the assistant
+   emits a structured, type-safe engineering prompt in the exact
+   ARCHITECTURE specification format, wrapped verbatim in the two framing
+   lines exported as `CONSENSUS_OPENING` / `CONSENSUS_CLOSING`:
+   - Opening: `Here's the prompt that we're going to use at this time. Don't worry if it looks a bit technical, I can break it down for you if you like.`
+   - Closing: `Would you like a step by step breakdown and explanation of what this is going to do or would you like to use it as-is?`
+3. **Breakdown or as-is.** On request every part of that prompt is explained
+   in everyday language; on as-is approval (or **Build Project Files**) the
+   agreed transcript passes unchanged into Stage 1 compilation —
+   `compileProject()` keeps sending the full `chatHistory` transcript and
+   the compiler never rewrites it.
+
+Studio cue: `renderChat()` calls `updateConsensusNotice()` first; when the
+latest assistant message contains the opening line, `#consensus-notice`
+becomes visible ("Build Project Files to build it, or ask for a
+plain-language breakdown first."). The JS `CONSENSUS_OPENING` literal must
+stay character-identical to the Python constant (drift guard in
+`tests/test_studio_consensus.py`).
+
+### 13.2 Three-tier architecture layering (T31)
+
+Three rule files ship at the repo root and load automatically during Stage
+1-3 compilation (`_load_architecture_layers` + `_rules_block`, injected via
+the `layers=` keyword of all three prompt builders):
+
+| Layer | File | Applied when | Content |
+|---|---|---|---|
+| Base | `BASE_ARCHITECTURE.md` | every compiled project | Two-Step TDD (red first), DI test seams (`tmp_path`, no `time.sleep()`, loopback-only), mandatory `git worktree` isolation (never overwrite `main`), zero-skip pytest gates, project-local `LESSONS.md` memory |
+| Harness | `HARNESS_ARCHITECTURE.md` | only on self-upgrade targets | 100% stdlib zero-dependency rule, the eight-module layout, `tests/test_invariants.py` scan rules, single-`<script>` UI integrity, per-project LESSONS isolation |
+| Custom | `CUSTOM_ARCHITECTURE.md` | when present in the target workspace | project tech stack, third-party libraries/frameworks, naming conventions, domain rules — never the harness stdlib-only restriction |
+
+Custom rules are read from the target (`load_custom_architecture`, resolved
+dest-then-source by `resolve_custom_architecture` so worktree compiles still
+see the source checkout's file), clipped with `boa.clip(..., 8000, 0)`, and
+rendered inside `<custom_project_rules>`; base/harness render inside
+`<base_architecture_rules>` / `<harness_architecture_rules>`. The seed
+template at the repo root (`load_custom_seed()`) is what Studio `Load
+Rules` offers before the project has its own file; creation happens through
+`Save Rules`, never silently from the compiler.
+
+### 13.3 Self-upgrade auto-detection (T31)
+
+`detect_harness_self_target(target_dir, project_name=None) -> bool` returns
+True when the target folder contains any sentinel (`architect_compiler.py`,
+`boa.py`, `server_ctl.py`) or `project_name == "beard-harness"`. True
+activates the HARNESS layer alongside BASE; the Studio shows badge
+`#self-badge` — "Self-upgrade detected — beard-harness strict rules active"
+— via `detectSelfTarget()` on target blur/change.
+
+### 13.4 Per-project rules endpoint (T31)
+
+`POST /api/architect/custom-architecture` (seam `architect_custom_architecture`,
+module-level and monkeypatchable): `action` defaults to `read` —
+`200 {"ok": true, "exists": bool, "content": str, "seed": bool}` (content is
+the project's file or the seed template); `action: "write"` requires a
+string `content` and atomically writes (`atomic_write_text`, tmp +
+`os.replace`) exactly `<target>/CUSTOM_ARCHITECTURE.md` — the target folder
+must exist. 400 on missing/invalid `target_path`, non-existent folder, bad
+action, or write without content; 502 on seam exceptions. §5 amendment:
+this is an explicit user-directed write (like the §8.1 compile target)
+restricted to the single fixed filename inside the user-chosen folder. The
+Studio checkbox `#custom-arch-apply` ("Use my project rules when building")
+maps to `custom_rules` in the compile payload; `false` routes the compile
+through `compile_project_continuation(..., custom_rules=False)` (forced
+custom layer off), while the default call keeps the frozen five-positional-
+argument shape so existing test fakes never break.
+
+### 13.5 Detect-self endpoint (T31)
+
+`POST /api/architect/detect-self` (seam `architect_detect_self`):
+`{"target_path": str}` → `200 {"self_target": bool}`; 400 bad shape; 502
+seam exception; GET → 405 (joins the do_GET rejection list).
+
+### 13.6 Per-project LESSONS.md isolation (T32)
+
+Edge cases and programming-language quirks are not universal, so lessons
+are strict per-project memory:
+
+- beard-harness's own `LESSONS.md` never leaves this repository: it is not
+  tracked by git (the root entry is gitignored), never copied into another
+  project, and never injected into another project's compile prompts.
+- Every compiled project starts with an empty memory and accumulates only
+  its own lessons (`append_lesson` in its own worktree, §3.6); the base
+  rules require each project to own its `LESSONS.md`.
+- A genuine self-upgrade compile may read the harness's own lessons; a
+  foreign target always starts empty. `load_existing_context` stays
+  strictly target-relative. The appended guards in `tests/test_invariants.py`
+  enforce all three: the backup/merge file lists exclude `LESSONS.md`, the
+  root file is untracked (and gitignored when present), and context loading
+  never crosses project boundaries.

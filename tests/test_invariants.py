@@ -594,3 +594,52 @@ def test_compile_plain_dir_isolates_worktree(tmp_path, monkeypatch):
     statuses = [ln.split("\t")[0][0] for ln in diff.splitlines() if ln.strip()]
     assert statuses and all(s == "A" for s in statuses), diff
     assert out["merged"] is True
+# ---------------------------------------------------------------------------
+# §13.6 per-project LESSONS.md isolation invariant (T32): lessons are strict
+# per-project memory - the harness's own lessons must never be copied into
+# another project, never injected into a foreign compile, and never committed.
+# Appended per §7 (the invariant suite grows; existing tests are never
+# rewritten or deleted).
+# ---------------------------------------------------------------------------
+
+def test_lessons_md_excluded_from_backup_and_merge_lists():
+    import architect_compiler
+    import dashboard
+
+    assert "LESSONS.md" not in architect_compiler._BACKUP_FILES
+    assert "LESSONS.md" not in dashboard._MERGE_BACKUP_FILES
+
+
+def test_harness_root_lessons_md_is_never_committed():
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", "LESSONS.md"], cwd=str(ROOT),
+        capture_output=True, text=True, timeout=60)
+    assert tracked.returncode == 0
+    assert not tracked.stdout.strip(), (
+        "beard-harness/LESSONS.md must stay untracked (per-project memory)")
+    if (ROOT / "LESSONS.md").is_file():
+        ignored = subprocess.run(
+            ["git", "check-ignore", "-q", "LESSONS.md"], cwd=str(ROOT),
+            capture_output=True, text=True, timeout=60)
+        assert ignored.returncode == 0, (
+            "root LESSONS.md exists but is not gitignored")
+
+
+def test_load_existing_context_is_strictly_target_relative(tmp_path):
+    import architect_compiler as ac
+
+    harness_like = tmp_path / "harness-like"
+    harness_like.mkdir()
+    (harness_like / "ARCHITECTURE.md").write_text("# H\n", encoding="utf-8")
+    (harness_like / "LESSONS.md").write_text(
+        "- [T1] HARNESS-ROOT-CANARY lesson\n", encoding="utf-8")
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "ARCHITECTURE.md").write_text("# Foreign\n", encoding="utf-8")
+
+    foreign_ctx = ac.load_existing_context(str(foreign))
+    assert foreign_ctx is not None
+    assert "HARNESS-ROOT-CANARY" not in json.dumps(foreign_ctx)
+    own_ctx = ac.load_existing_context(str(harness_like))
+    assert own_ctx is not None
+    assert "HARNESS-ROOT-CANARY" in own_ctx.get("lessons_md", "")
