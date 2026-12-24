@@ -51,3 +51,27 @@ them.
 - The visual-QA pilot (visual_qa.py) stays 100% stdlib: no Playwright,
   no Selenium, no third-party browser libraries - only urllib.request,
   raw-socket WebSocket framing, and native OS screenshot/input tools.
+
+## 7. Expansion lifecycle, i18n and telemetry (ARCHITECTURE.md §16-§17)
+
+- Expansion rounds run the explicit 5-stage lifecycle Plan -> Review ->
+  Act -> Test -> Review-Tests. Every round records its
+  expansion_round_<N>_base checkpoint git SHA and its 5-stage trace, and
+  a stalled ticket is isolated in its own agent/expand-<round>-<id>
+  worktree whose branch is discarded on failure, so it can never dirty
+  an earlier green commit.
+- Red-first discipline binds the expansion loop: test suites pass
+  validate_test_source and the collect-only sanity gate before the
+  implementation is attempted, and every expansion ticket obeys the
+  zero-skip and verify_cmd-prefix invariants exactly like seed tickets.
+- Sub-step ids (^T\d+_s\d+$) are runtime-only decomposition units: they
+  never enter tasks.json, so the manifest invariant gates (TICKET_ID_RE
+  and test_invariants.py) stay intact and are never relaxed.
+- The dashboard localization catalog is pure stdlib data (en/de/es)
+  embedded in the single <script> block; translation never renames or
+  removes a frozen DOM id, and the UI integrity gate (§4) still covers
+  every new endpoint, handler, and data-i18n key.
+- The build-telemetry ledger (.harness_analytics.json) is a runtime
+  artifact: it is gitignored, written atomically, and read back only by
+  the Monitor tab; token accounting stays on the pure boa estimator and
+  the execute_ticket (ok, detail, attempts) contract is untouched.

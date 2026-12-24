@@ -236,6 +236,12 @@ An append-only, worktree-local memory of durable rules learned from failures, wr
 
 ## 4. 4-Stage VRAM-Batched Expansion
 
+> **Superseded by §16 (v3.6, ticket T39):** the expansion loop is now an
+> explicit **5-stage lifecycle** (Plan → Review → Act → Test →
+> Review-Tests) implemented by `harness.run_expansion_round`. The single
+> planner residency window and VRAM swap rules below still bind the new
+> Plan/Review stages; this section is retained as the historical contract.
+
 Gated by `expansion.enabled`, `expansion.rounds_max`, `schedule.cutoff`, and the per-project `allow_expansion` flag (§2 queue). All `planner_and_triage` stages run in a **single model residency window** before swapping to `implementer` (invariant §6.7):
 
 1. **Post-commit diff & security review** — inspect `git diff` of newly landed commits against `ARCHITECTURE.md`; emit targeted hardening tickets only for real defects or boundary violations (a round may emit zero).
@@ -894,4 +900,168 @@ walkthrough full screen width:
   readonly `<textarea>` showing the generated `CLINE_PROMPT`-formatted
   UX/UI improvement prompt, with one-click **"Copy Prompt"** and
   **"Send to Architect Studio"** buttons (the latter switches to the
-  Studio tab and pre-fills `#chat-input`).
+  Studio tab and pre-fills `#chat-input`). Since v3.6 (§17.2) the box also
+  carries **"Copy Next-Step Prompt"** and **"Send to Expand Scope"**
+  handoff buttons shared with `#morning-prompt-box`.
+
+## 16. v3.6 Autonomous Expansion Lifecycle + Context Budget (tickets T39-T40)
+
+### 16.1 The 5-stage expansion lifecycle (`harness.py`, T39)
+
+`maybe_expand_scope` is no longer a deferred stub: it delegates to
+`run_expansion_round(cfg, wt_dir, manifest_data, round_num)`, which walks
+the explicit lifecycle `EXPANSION_LIFECYCLE = ("plan", "review", "act",
+"test", "review_tests")` and returns the list of tickets added to the
+runtime manifest (empty on saturation, cutoff, `rounds_max`, or
+`polish_only`). The §4 residency/VRAM rules still bind stages 1-3.
+
+- **Stage 1 - Plan (`plan_expansion`):** the planner (single residency
+  window) drafts `EXPANSION_ROADMAP.md` in the worktree plus the next
+  milestone tickets continuing the `^T\d+$` id sequence; each ticket
+  carries explicit acceptance criteria and a `test_count` capped at
+  **8-12 tests**. A `{"done_expanding": true}` verdict - or an
+  unavailable planner - saturates the round (no scope is ever expanded on
+  planner error).
+- **Stage 2 - Review (`validate_expansion_plan`):** deterministic gates
+  first (unique/non-duplicate `^T\d+$` ids, non-overlapping
+  `scope_files`, `verify_cmd` = pytest prefix + `tests/` path + `-q`
+  suffix, legal acyclic `depends_on`), then a planner review-critique
+  gate (`accept`/`revise`/`split`; a malformed critique falls back to the
+  deterministic verdict alone). The **complexity cap** (test_count > 12
+  or notes > 1200 chars, or a `split` critique) splits a bloated ticket
+  into sequential **runtime-only** sub-steps (`<id>_s1..`, §16.2) attached
+  under a `sub_steps` key - the manifest-visible id always stays
+  `^T\d+$`, so `TICKET_ID_RE`/`TICKET_ID_SUFFIX_RE` are never relaxed.
+- **Stage 3 - Act, red first (`commit_expansion_red_tests`):** complete
+  `tests/test_*.py` suites are authored through the planner seam, pass
+  `architect_compiler.validate_test_source` (AST hygiene: real `test_*`
+  functions, no `time.sleep(`, no hardcoded root paths), pass the
+  `verify.sanity_collect_cmd` collect-only gate, and only then commit
+  `test(expand-<round>): ...`. A gate failure reverts the files and
+  aborts the round.
+- **Stage 4 - Test (`run_expansion_ticket`):** every ticket executes in
+  **its own isolated `git worktree`** on branch `agent/expand-<round>-<id>`
+  through the standard `execute_ticket` flow (zero skips enforced by
+  `boa.parse_verify_output` + `verify.zero_skip_patterns`; tickets with
+  `sub_steps` run through the §16.2 sub-step runner instead). Green
+  tickets merge back with `git merge --no-ff`; a stalled ticket's branch
+  and worktree are discarded, so a reset can never dirty earlier green
+  commits. The round's `expansion_round_<N>_base` checkpoint (git SHA of
+  HEAD at round start) is recorded in `.harness_expansion.json` and
+  traced into `MORNING_REPORT.md`.
+- **Stage 5 - Review-Tests (`review_expansion_tests`):** AST + pytest
+  verification that every new public function in the round's
+  `scope_files` is exercised by some test source, that no test carries a
+  trivial `assert True`, and that the scoped verifies report **0
+  skipped**. Failures trigger exactly **one targeted test-hardening
+  retry** (the planner regenerates only the flagged test files); the
+  remaining issues are recorded in the ticket result either way.
+
+The full 5-stage trace (plan/review/act/test/review_tests outcomes,
+checkpoint SHA, added tickets) is appended live to `MORNING_REPORT.md`
+during the round and rendered again by `write_morning_report` (§17.2).
+The `main()` loop passes an incrementing round number and breaks on an
+empty result (saturation or `rounds_max`).
+
+### 16.2 Glimmer context budget + surgical sub-step decomposition (T40)
+
+- `config.escalation.max_implementer_tokens` (default **16000**, validated
+  `int >= 1`) is the per-prompt context budget for the small-context
+  implementer role; `boa.estimate_token_count(text)` is the pure
+  `ceil(len/4)` estimator and `harness.estimate_prompt_tokens(prompt,
+  scope_files=None, root=None)` adds on-disk scope-file sizes.
+- **Triggers:** (a) before any implementer token is spent, when the built
+  ticket prompt estimate exceeds the budget; (b) when a ticket stalls -
+  the first temperature exhausts with zero passing progress.
+- **Decomposition (`decompose_ticket`):** the planner (Qwen4, 327K)
+  returns strict JSON `{"sub_steps": [{"id": "<T\\d+_s\\d+>",
+  "instruction": ..., "files": [...], "line_range": ...}]}`. Ids must
+  match `harness.SUBSTEP_ID_RE = ^T\d+_s\d+$` sequentially from `_s1` and
+  `files` must be a subset of the ticket `scope_files`; any malformed
+  verdict returns `None` and the normal escalation flow continues.
+- **Execution (`build_substep_prompt` + `_run_substeps`):** sub-steps run
+  **sequentially**, passing the implementer **only** the sub-step's files
+  and the exact instruction/line-range slice (never the full scope dump).
+  After the last sub-step the ticket's **full `verify_cmd` runs once** so
+  the overarching suite stays green; the result flows through the normal
+  commit path. Sub-steps are runtime-only units: they never enter
+  `tasks.json`, and stage-2 splits (§16.1) reuse the same runner.
+
+## 17. v3.6 Scope-Expansion Handoff + i18n + Telemetry (tickets T41-T43)
+
+### 17.1 Interactive scope expansion (`architect_compiler.py` + `dashboard.py`, T41)
+
+`architect_compiler.expand_architecture_scope(target_dir, feature_ideas,
+chat, run_cmd=None)` grows an existing project's scope on demand, under
+every §11.5/§12/§15.1 rule:
+
+1. `prepare_target` isolates the target in a `git worktree` (§10.2) - the
+   source checkout is never written directly;
+2. `backup_existing_project` snapshots `ARCHITECTURE.md`/`tasks.json`/
+   `tests/` behind the §15.1 write guard (a failed gate raises
+   `WriteGuardError` before any byte moves);
+3. the injected `chat` seam proposes the expanded `ARCHITECTURE.md` +
+   `tasks.json` (continuing the id sequence) from the existing context +
+   repo map + the user's feature ideas;
+4. output passes `validate_architecture_md` / `validate_project_manifest`
+   / `validate_test_source` (for any `tests/` blocks), is committed on
+   the workflow branch (`commit_workflow_branch`) and merged back
+   (`merge_workflow_branch --no-ff`), then the worktree is removed.
+
+The dashboard exposes `POST /api/architect/expand-scope` (400 on a
+missing `target_path`/`ideas`, **423** `{ok:false, write_guard_blocked:
+true}` on a guard refusal, 502 on seam failure) and the Studio tab gains
+an **Expand Project Scope** card (`#expand-scope-input`,
+`#expand-scope-target`, `#expand-scope-btn`, `#expand-scope-output`).
+
+### 17.2 Morning report + next-step prompt handoff (`harness.py` + `dashboard.py`, T41)
+
+`harness.write_morning_report(cfg, wt_dir, manifest_data, branch)` (called
+by `main()` after `run_morning_triage`) writes `MORNING_REPORT.md` with:
+
+- **Run Summary** - done/blocked/skipped counts and per-ticket results;
+- **Expansion Rounds** - the §16.1 5-stage trace and the
+  `expansion_round_<N>_base` checkpoint SHAs from `.harness_expansion.json`;
+- **Next-Step Upgrade & Polish Prompt** - a `CLINE_PROMPT`-structured
+  handoff generated by `planner_and_triage`, categorized across *Code
+  Improvements & Refactoring*, *Intuitively Missed Features*, and *Visual
+  & General UX Polish*, capped at **3-5 high-impact items**, skipping
+  already-`done` tickets and `LESSONS.md`-rejected approaches. A planner
+  outage falls back to a deterministic prompt built from the blocked
+  tickets (or one generic polish item).
+
+`GET /api/morning-prompt` serves `extract_next_step_prompt(report)`
+(200 `{"prompt": ""}` when no report exists); the Morning Report card
+gains `#morning-prompt-box` plus **"Copy Next-Step Prompt"** and **"Send
+to Expand Scope"** buttons - the same pair also lives on
+`#visual-qa-prompt-box` - and "Send to Expand Scope" switches to the
+Studio tab and pre-fills `#expand-scope-input`.
+
+### 17.3 Pure-stdlib localization (`dashboard.py`, T42)
+
+`dashboard.I18N_CATALOG` is a pure-stdlib `{en, de, es}` dictionary
+embedded as JSON in the single `<script>` block (no external assets, no
+new route). A header `#lang-select` drives `applyLanguage(lang)`, which
+swaps the text of every `data-i18n` element (and `data-i18n-ph`
+placeholders), keeps `statusLabel`/`roleLabel` catalog-aware with English
+fallbacks, and persists the choice in `localStorage`. Every frozen DOM
+id, every `onclick`/`getElementById` target, and the full §11.5 UI
+integrity gate (one script block, registered route literals, live
+loopback probes, no literal newlines in JS strings) are preserved.
+
+### 17.4 Build-telemetry ledger (`harness.py` + `dashboard.py`, T43)
+
+- `harness.record_ticket_telemetry(root, ticket_id, prompt_tokens,
+  completion_tokens, elapsed_sec, gpu_temp)` accumulates per ticket and
+  run into `.harness_analytics.json` (atomic, gitignored): cumulative
+  prompt/completion tokens (pure `boa` estimator), average
+  `tokens_per_sec`, wall-clock `elapsed_sec` (`time.monotonic`), and
+  **peak GPU temperature** per ticket. `load_analytics(root)` reads it
+  back (missing/corrupt file -> `{}`).
+- `execute_ticket(cfg, wt_dir, ticket, telemetry=None)` accepts an
+  **additive** optional `telemetry` dict - the frozen
+  `(ok, detail, attempts)` positional contract is untouched - and
+  `main()` records one ledger entry per ticket after each run.
+- `GET /api/analytics` serves the ledger to the Monitor tab's **Build
+  Telemetry** card (`#analytics-card` / `#analytics-grid`), which renders
+  per-ticket and aggregate rows (tokens, tok/s, elapsed, peak °C).

@@ -1,6 +1,6 @@
 {
   "project": "beard-harness",
-  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md. v3.1 upgrade (tickets T21-T25, ARCHITECTURE.md section 11): failure-preserving pytest clipping (boa.clip_pytest_output), per-ticket \"role\" routing with safer [0.7, 0.95] escalation defaults and a null-cutoff runtime overlay, forced sub-ticket splitting on broad failures (failed_count >= 8 or > 10 total tests), the completed Studio/Monitor UI with GET /api/roles + POST /api/schedule + POST /api/queue/reorder, and an automated HTML/JS integrity gate; every v3.1 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.2 UX upgrade (tickets T26-T29, ARCHITECTURE.md section 12): plain-language dashboard labels with a purpose line, Monitor information-architecture reorder with a collapsed Advanced disclosure, confirmation guards for destructive actions, and a merge loop (POST /api/merge + POST /api/merge/rollback with automatic backup and rollback); every v3.2 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.3 upgrade (tickets T30-T32, ARCHITECTURE.md section 13): Architect Studio consensus prompt handoff (verbatim framing lines CONSENSUS_OPENING/CONSENSUS_CLOSING inside ARCHITECT_SYSTEM_PROMPT), three-tier architecture rule layering (BASE_ARCHITECTURE.md / HARNESS_ARCHITECTURE.md / CUSTOM_ARCHITECTURE.md loaded during Stage 1-3 compilation) with beard-harness self-upgrade auto-detection (detect_harness_self_target), POST /api/architect/detect-self + POST /api/architect/custom-architecture endpoints, and strict per-project LESSONS.md isolation guards; every v3.3 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.4 Studio UX upgrade (tickets T33-T34, ARCHITECTURE.md section 14): prepare_target auto-creates missing target directories with ~ expansion (rejecting empty/whitespace, filesystem-root, and regular-file paths) plus tilde expansion in the compile/detect-self/custom-architecture seams; a genuine multi-turn discovery prompt (2-3 plain-English clarifying questions per turn before the verbatim consensus handoff); and a repaired Studio chat UI (controls outside the wiped #chat-messages container, textarea with Enter-send/Shift+Enter newline, Thinking... indicator); every v3.4 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.5 upgrade (tickets T35-T38, ARCHITECTURE.md section 15): the runtime overwrite-protection safety lock (write_guard.py dual runtime verification gate + tamper-evident attestation cache + HTTP 423 hard refusal with a dismissible pop-up warning modal) and the native visual_qa.py local-VLM browser pilot (stdlib CDP WebSocket + OS screenshot drivers, live .harness_visual_qa.json walkthrough state, CLINE_PROMPT-formatted UX/UI remediation prompt, and a top-level GUI Tester tab); every v3.5 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips.",
+  "description": "Atomized TDD upgrade plan for beard-harness: a zero-third-party-dependency Python autonomous coding harness. 15 tickets (T1-T15), each sized to ~20k tokens worst case. Conventions: every verify_cmd is a shell string '.venv/bin/python -m pytest <paths> -q' run inside the ticket worktree with zero skips; runtime code stays 100% stdlib (pytest is dev/test-only); root conftest.py, pytest.ini (testpaths = tests) and .gitignore are pre-existing bootstrap files - do not recreate or modify them (T15 may extend .gitignore with the release-hygiene entries, ARCHITECTURE.md section 9); tests/test_harness.py is created in T5 and append-only in T6-T9; execute_ticket(cfg, wt_dir, ticket) -> (ok, detail, attempts) is frozen in T5. Serial chain T5 -> T6 -> T7 -> T8; T3/T4 and T10/T11 are parallel-safe leaves; T13 (offline compiler) and T15 (release polish) are parallel-safe off T1; T14 (Architect Studio endpoints) follows T11+T13; T12 is the final full-suite gate after all fifteen tickets. See ARCHITECTURE.md. v3.1 upgrade (tickets T21-T25, ARCHITECTURE.md section 11): failure-preserving pytest clipping (boa.clip_pytest_output), per-ticket \"role\" routing with safer [0.7, 0.95] escalation defaults and a null-cutoff runtime overlay, forced sub-ticket splitting on broad failures (failed_count >= 8 or > 10 total tests), the completed Studio/Monitor UI with GET /api/roles + POST /api/schedule + POST /api/queue/reorder, and an automated HTML/JS integrity gate; every v3.1 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.2 UX upgrade (tickets T26-T29, ARCHITECTURE.md section 12): plain-language dashboard labels with a purpose line, Monitor information-architecture reorder with a collapsed Advanced disclosure, confirmation guards for destructive actions, and a merge loop (POST /api/merge + POST /api/merge/rollback with automatic backup and rollback); every v3.2 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.3 upgrade (tickets T30-T32, ARCHITECTURE.md section 13): Architect Studio consensus prompt handoff (verbatim framing lines CONSENSUS_OPENING/CONSENSUS_CLOSING inside ARCHITECT_SYSTEM_PROMPT), three-tier architecture rule layering (BASE_ARCHITECTURE.md / HARNESS_ARCHITECTURE.md / CUSTOM_ARCHITECTURE.md loaded during Stage 1-3 compilation) with beard-harness self-upgrade auto-detection (detect_harness_self_target), POST /api/architect/detect-self + POST /api/architect/custom-architecture endpoints, and strict per-project LESSONS.md isolation guards; every v3.3 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.4 Studio UX upgrade (tickets T33-T34, ARCHITECTURE.md section 14): prepare_target auto-creates missing target directories with ~ expansion (rejecting empty/whitespace, filesystem-root, and regular-file paths) plus tilde expansion in the compile/detect-self/custom-architecture seams; a genuine multi-turn discovery prompt (2-3 plain-English clarifying questions per turn before the verbatim consensus handoff); and a repaired Studio chat UI (controls outside the wiped #chat-messages container, textarea with Enter-send/Shift+Enter newline, Thinking... indicator); every v3.4 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.5 upgrade (tickets T35-T38, ARCHITECTURE.md section 15): the runtime overwrite-protection safety lock (write_guard.py dual runtime verification gate + tamper-evident attestation cache + HTTP 423 hard refusal with a dismissible pop-up warning modal) and the native visual_qa.py local-VLM browser pilot (stdlib CDP WebSocket + OS screenshot drivers, live .harness_visual_qa.json walkthrough state, CLINE_PROMPT-formatted UX/UI remediation prompt, and a top-level GUI Tester tab); every v3.5 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips. v3.6 upgrade (tickets T39-T43, ARCHITECTURE.md sections 16-17): the 5-stage autonomous expansion lifecycle (Plan, Review, Act, Test, Review-Tests with per-ticket agent/expand-<round>-<id> worktree isolation, expansion_round_<N>_base checkpoints, EXPANSION_ROADMAP.md and a 5-stage trace in MORNING_REPORT.md), the Glimmer context-budget gate (escalation.max_implementer_tokens = 16000, pure boa token estimator, surgical _sN sub-step decomposition with minimal-slice prompts and a final full verify_cmd), the interactive scope-expansion handoff (architect_compiler.expand_architecture_scope with write-guard isolation, POST /api/architect/expand-scope, the Studio Expand Project Scope card, write_morning_report's Next-Step Upgrade & Polish Prompt and GET /api/morning-prompt with Copy/Send buttons on both prompt boxes), pure-stdlib en/de/es localization (#lang-select + data-i18n catalog preserving every frozen DOM id), and the .harness_analytics.json build-telemetry ledger (tokens, tokens/sec, elapsed wall clock, peak GPU temperature per ticket, GET /api/analytics, Monitor telemetry card); every v3.6 suite is committed red first (Two-Step TDD) and the full suite must finish green with zero skips.",
   "tickets": [
     {
       "id": "T1",
@@ -743,6 +743,112 @@
       "notes": "Closing gate ticket (ARCHITECTURE.md section 15). Run the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) with the v3.5 write-guard and visual-QA suites landed; verify stdlib trace-based line coverage of write_guard.py and visual_qa.py reaches 100%; confirm the runtime invariant scans (ten stdlib-only modules, no host:port literals outside config.py) stay green with write_guard.py + visual_qa.py in RUNTIME_MODULES. Append-only invariant guards; no new runtime code.",
       "verify_cmd": ".venv/bin/python -m pytest -q",
       "result": "DONE. Full suite: 513 passed, 0 failed, 0 skipped via .venv/bin/python -m pytest -q. Stdlib-trace line coverage: write_guard.py 122/122, visual_qa.py 473/473 (100%). RUNTIME_MODULES now lists ten stdlib-only modules; host:port and path invariant scans green with write_guard.py + visual_qa.py included."
+    },
+    {
+      "id": "T39",
+      "title": "v3.6 five-stage expansion lifecycle: plan/review/act/test/review-tests in harness.py",
+      "status": "pending",
+      "depends_on": [],
+      "scope_files": [
+        "harness.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tests/test_expansion_lifecycle.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md \u00a716.1",
+        "HARNESS_ARCHITECTURE.md \u00a77"
+      ],
+      "notes": "Red-first (ARCHITECTURE.md section 16.1). Replace the maybe_expand_scope stub with the explicit EXPANSION_LIFECYCLE 5-stage loop: plan_expansion (EXPANSION_ROADMAP.md + done_expanding saturation), validate_expansion_plan (deterministic gates + critique + complexity-cap runtime-only _sN splits), commit_expansion_red_tests (validate_test_source + collect-only + test(expand-<round>) commit), run_expansion_ticket (per-ticket agent/expand-<round>-<id> worktree isolation, --no-ff merge or discard), review_expansion_tests (AST exercise + assert-True + zero-skip + one hardening retry), expansion_round_<N>_base checkpoint, and the 5-stage trace into MORNING_REPORT.md.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_expansion_lifecycle.py -q",
+      "result": ""
+    },
+    {
+      "id": "T40",
+      "title": "v3.6 Glimmer context budget + surgical sub-step decomposition",
+      "status": "pending",
+      "depends_on": [
+        "T39"
+      ],
+      "scope_files": [
+        "harness.py",
+        "boa.py",
+        "config.py",
+        "harness_config.example.json",
+        "tests/test_context_decomposition.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md \u00a716.2"
+      ],
+      "notes": "Red-first (ARCHITECTURE.md section 16.2). escalation.max_implementer_tokens = 16000 (default + validation + example), pure boa.estimate_token_count, harness.estimate_prompt_tokens, over-budget/stall triggers, decompose_ticket strict-JSON planner verdict, build_substep_prompt minimal slice, sequential _run_substeps with a final full verify_cmd; malformed verdicts fall back to normal escalation.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_context_decomposition.py -q",
+      "result": ""
+    },
+    {
+      "id": "T41",
+      "title": "v3.6 scope-expansion handoff: expand_architecture_scope + morning-report prompt",
+      "status": "pending",
+      "depends_on": [
+        "T39",
+        "T40"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "harness.py",
+        "dashboard.py",
+        "tasks.json",
+        "tests/test_scope_and_report.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md \u00a717.1",
+        "ARCHITECTURE.md \u00a717.2"
+      ],
+      "notes": "Red-first (ARCHITECTURE.md sections 17.1-17.2). architect_compiler.expand_architecture_scope (prepare_target isolation + guarded backup + validators + workflow-branch commit/merge), POST /api/architect/expand-scope (400/423/502), Studio Expand Project Scope card, harness.write_morning_report (summary + 5-stage trace + capped 3-5-item Next-Step Upgrade & Polish Prompt with deterministic fallback), GET /api/morning-prompt, and the Copy/Send handoff buttons on both prompt boxes.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_scope_and_report.py -q",
+      "result": ""
+    },
+    {
+      "id": "T42",
+      "title": "v3.6 pure-stdlib i18n catalog (en/de/es) + #lang-select",
+      "status": "pending",
+      "depends_on": [
+        "T41"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "tests/test_i18n_and_analytics.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md \u00a717.3"
+      ],
+      "notes": "Red-first (ARCHITECTURE.md section 17.3). dashboard.I18N_CATALOG pure stdlib en/de/es embedded in the single script block; #lang-select + applyLanguage/initLanguage + localStorage persistence; data-i18n / data-i18n-ph attributes on every non-technical label; catalog-aware statusLabel/roleLabel; all frozen DOM ids and UI-integrity invariants preserved.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_i18n_and_analytics.py -q",
+      "result": ""
+    },
+    {
+      "id": "T43",
+      "title": "v3.6 build-telemetry ledger + full-suite gate (zero skips, 100% line coverage)",
+      "status": "pending",
+      "depends_on": [
+        "T39",
+        "T40",
+        "T41",
+        "T42"
+      ],
+      "scope_files": [
+        "harness.py",
+        "dashboard.py",
+        "tasks.json",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md \u00a717.4",
+        "HARNESS_ARCHITECTURE.md \u00a77"
+      ],
+      "notes": "Closing gate ticket (ARCHITECTURE.md section 17.4). harness.record_ticket_telemetry/load_analytics (.harness_analytics.json: tokens, tokens/sec, elapsed wall clock, peak GPU temp), additive execute_ticket telemetry= kwarg, main() per-ticket recording, GET /api/analytics + Monitor Build Telemetry card. Run the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) and keep 100% line coverage of every new/changed module line.",
+      "verify_cmd": ".venv/bin/python -m pytest -q",
+      "result": ""
     }
   ]
 }

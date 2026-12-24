@@ -64,7 +64,8 @@ DEFAULT_CONFIG = {
             "temperature": 0.2,
         },
     },
-    "escalation": {"temperatures": [0.7, 0.95], "tries_per_temp": 3},
+    "escalation": {"temperatures": [0.7, 0.95], "tries_per_temp": 3,
+                   "max_implementer_tokens": 16000},
     "schedule": {"cutoff": "14:30", "max_ticket_passes": 3},
     "expansion": {"enabled": True, "rounds_max": 4},
     "thermal": {
@@ -185,6 +186,8 @@ def _validate_config(cfg):
         errs.append("escalation.temperatures must be strictly ascending")
     if not _is_int(esc.get("tries_per_temp")) or esc.get("tries_per_temp", 0) < 1:
         errs.append("escalation.tries_per_temp must be an int >= 1")
+    if not _is_int(esc.get("max_implementer_tokens")) or esc.get("max_implementer_tokens", 0) < 1:
+        errs.append("escalation.max_implementer_tokens must be an int >= 1")
     sch = cfg.get("schedule", {})
     cutoff = sch.get("cutoff")
     if not _is_str(cutoff) or not CUTOFF_RE.fullmatch(cutoff):

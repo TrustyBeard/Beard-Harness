@@ -67,7 +67,8 @@
       0.7,
       0.95
     ],
-    "tries_per_temp": 3
+    "tries_per_temp": 3,
+    "max_implementer_tokens": 16000
   },
   "schedule": {
     "cutoff": "14:30",
