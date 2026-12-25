@@ -821,6 +821,48 @@ def load_existing_context(target_dir):
 
 
 STUDIO_CONTEXT_CLIP = 9000
+# T54 (§14.9): model-context-scaled studio budgets. The planner role's
+# optional context_window config maps onto a smoothly growing block
+# budget so small local models stay fast while large-context models see
+# richer live workspace previews. Anchors: <= 32768 -> baseline,
+# 65536 -> 24000, >= 131072 -> 48000, piecewise linear in between.
+_CONTEXT_WINDOW_SMALL = 32768
+_CONTEXT_WINDOW_MID = 65536
+_CONTEXT_WINDOW_LARGE = 131072
+_CONTEXT_BUDGET_MID = 24000
+_CONTEXT_BUDGET_LARGE = 48000
+# T54 (§14.9): the proportional section clips inside studio_context_block;
+# above the baseline budget every clip scales by max_chars /
+# STUDIO_CONTEXT_CLIP so the sections actually fill the larger budget.
+_STUDIO_VISION_CLIP = 3000
+_STUDIO_ARCH_CLIP = 3950
+_STUDIO_REPO_MAP_CLIP = 3000
+_STUDIO_LESSONS_CLIP = 2000
+
+
+def compute_studio_context_budget(context_window):
+    """Studio context budget for a model context window (T54, §14.9).
+
+    ``None``, non-int, or ``<= 32768`` keeps the frozen STUDIO_CONTEXT_CLIP
+    baseline (small local models stay fast); between the anchors the
+    budget scales piecewise linearly through 24000 @ 65536 and caps at
+    48000 for >= 131072. Always returns an int.
+    """
+    if not isinstance(context_window, int):
+        return STUDIO_CONTEXT_CLIP
+    if context_window <= _CONTEXT_WINDOW_SMALL:
+        return STUDIO_CONTEXT_CLIP
+    if context_window >= _CONTEXT_WINDOW_LARGE:
+        return _CONTEXT_BUDGET_LARGE
+    if context_window <= _CONTEXT_WINDOW_MID:
+        span = _CONTEXT_WINDOW_MID - _CONTEXT_WINDOW_SMALL
+        grow = _CONTEXT_BUDGET_MID - STUDIO_CONTEXT_CLIP
+        return STUDIO_CONTEXT_CLIP + int(round(
+            (context_window - _CONTEXT_WINDOW_SMALL) * grow / span))
+    span = _CONTEXT_WINDOW_LARGE - _CONTEXT_WINDOW_MID
+    grow = _CONTEXT_BUDGET_LARGE - _CONTEXT_BUDGET_MID
+    return _CONTEXT_BUDGET_MID + int(round(
+        (context_window - _CONTEXT_WINDOW_MID) * grow / span))
 
 
 def _tasks_summary(tasks_json):
@@ -1199,11 +1241,28 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     load_existing_context artifacts (architecture clipped 3950, a
     tasks-status summary, the AST repo map clipped 3000, lessons clipped
     2000, vision clipped 3000) plus the active architecture layers; the
-    whole block is bounded via boa.clip.
+    whole block is bounded via boa.clip. T54 (§14.9): when max_chars
+    exceeds STUDIO_CONTEXT_CLIP every inner section clip scales by
+    max_chars / STUDIO_CONTEXT_CLIP so large-context models fill the
+    budget; the baseline default stays byte-identical.
     """
     root = Path(str(target_dir or "").strip())
     if not root.is_dir():
         return ""
+    # T54 (§14.9): proportional section scaling - above the baseline
+    # budget every inner clip grows with max_chars so ARCHITECTURE.md,
+    # the tasks-status summary, VISION.md and the rule layers really
+    # fill the larger context; at/below the baseline every clip keeps
+    # its frozen value (byte-identical default behavior).
+    try:
+        _scale = (max_chars / float(STUDIO_CONTEXT_CLIP)
+                  if max_chars > STUDIO_CONTEXT_CLIP else 1.0)
+    except TypeError:
+        _scale = 1.0
+
+    def _section_clip(base, text):
+        return boa.clip(text, int(base * _scale), 0)
+
     ctx = load_existing_context(str(root)) or {}
     parts = []
     # T53 (§14.8): the north-star leads - inject the living vision when it
@@ -1211,22 +1270,25 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     vision = load_vision_md(str(root))
     if vision.strip():
         parts.append("<project_vision>\n"
-                     + boa.clip(vision.strip(), 3000, 0)
+                     + _section_clip(_STUDIO_VISION_CLIP, vision.strip())
                      + "\n" + VISION_UPDATE_PROTOCOL + "\n</project_vision>")
     else:
         parts.append(MISSING_VISION_BLOCK)
     if isinstance(ctx.get("architecture_md"), str):
         parts.append("<existing_architecture>\n"
-                     + boa.clip(ctx["architecture_md"], 3950, 0)
+                     + _section_clip(_STUDIO_ARCH_CLIP,
+                                     ctx["architecture_md"])
                      + "\n</existing_architecture>")
     summary = _tasks_summary(ctx.get("tasks_json"))
     if summary:
         parts.append("<project_status>\n" + summary + "\n</project_status>")
     if ctx.get("repo_map"):
-        parts.append("<repo_map>\n" + boa.clip(ctx["repo_map"], 3000, 0)
+        parts.append("<repo_map>\n"
+                     + _section_clip(_STUDIO_REPO_MAP_CLIP, ctx["repo_map"])
                      + "\n</repo_map>")
     if ctx.get("lessons_md"):
-        parts.append("<lessons>\n" + boa.clip(ctx["lessons_md"], 2000, 0)
+        parts.append("<lessons>\n"
+                     + _section_clip(_STUDIO_LESSONS_CLIP, ctx["lessons_md"])
                      + "\n</lessons>")
     # T53 (§14.8): clip the chat rule layers (base/harness) so the Studio
     # context stays bounded as the rule docs grow; the wrapper tags ride
@@ -1237,7 +1299,7 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
         _layer_val = _layers.get(_layer_key)
         if isinstance(_layer_val, str) and _layer_val.strip():
             _layers[_layer_key] = boa.clip(_layer_val.strip(),
-                                           _CHAT_RULES_CLIP, 0)
+                                           int(_CHAT_RULES_CLIP * _scale), 0)
     rules = _rules_block(_layers)
     if rules:
         parts.append(rules.strip())

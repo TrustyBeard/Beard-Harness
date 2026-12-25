@@ -900,19 +900,44 @@ def _planner_chat_completion(cfg, messages, role="planner_and_triage"):
     )
 
 
-def _studio_context_block(target_path):
+def _planner_context_window(cfg):
+    """The planner role's optional ``context_window`` config (T54, §14.9):
+    missing, non-dict, or garbage values yield None (baseline budget).
+    Never raises."""
+    try:
+        roles = cfg.get("roles") if isinstance(cfg, dict) else None
+        role = (roles.get("planner_and_triage")
+                if isinstance(roles, dict) else None)
+        return role.get("context_window") if isinstance(role, dict) else None
+    except Exception:
+        return None
+
+
+def _studio_context_block(target_path, cfg=None):
     """Bounded workspace-context block for Studio chat (T47, §14.4).
 
     '' when target_path is empty or does not point at an existing
     directory; '~' expanded via os.path.expanduser (mirrors
-    architect_compile, §14.1). Never raises.
+    architect_compile, §14.1). T54 (§14.9): the block budget scales with
+    the planner role's optional ``context_window`` config via
+    ``compute_studio_context_budget``; without the key (or on any config
+    problem) the frozen 9000 baseline applies and the block stays
+    byte-identical. Never raises.
     """
     if not target_path:
         return ""
     expanded = os.path.expanduser(str(target_path).strip())
     try:
         import architect_compiler as _ac
-        return _ac.studio_context_block(expanded)
+        if cfg is None:
+            try:
+                cfg = _load_config_file()
+            except Exception:
+                cfg = None
+        budget_fn = getattr(_ac, "compute_studio_context_budget", None)
+        max_chars = (budget_fn(_planner_context_window(cfg))
+                     if callable(budget_fn) else _ac.STUDIO_CONTEXT_CLIP)
+        return _ac.studio_context_block(expanded, max_chars=max_chars)
     except Exception:
         return ""
 
@@ -986,7 +1011,7 @@ def architect_chat_send(messages, role=None, target_path=None):
         system_prompt = _ac.ARCHITECT_SYSTEM_PROMPT
     except Exception as exc:
         raise RuntimeError(str(exc))
-    block = _studio_context_block(target_path)
+    block = _studio_context_block(target_path, cfg)
     if block:
         system_prompt = system_prompt + "\n\n" + block
     tools_block = _file_tools_block(target_path)

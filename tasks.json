@@ -973,7 +973,7 @@
     {
       "id": "T54",
       "title": "Model-context-scaled studio_context_block budgets (compute_studio_context_budget + proportional section clips)",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T47",
         "T53"
@@ -992,7 +992,8 @@
         "HARNESS_ARCHITECTURE.md §14"
       ],
       "notes": "Red-first (ARCHITECTURE.md §14.9 + §8.1). Model-context-scaled studio_context_block budgets. (1) architect_compiler.py: compute_studio_context_budget(context_window) maps the planner role's optional context_window config onto the block budget - None/non-int/<=32768 -> STUDIO_CONTEXT_CLIP (9000), piecewise linear through 24000 @ 65536, capped 48000 @ >=131072, always int; studio_context_block scales every inner section clip (vision 3000 / architecture 3950 / repo map 3000 / lessons 2000 / _CHAT_RULES_CLIP 3000) by max_chars / STUDIO_CONTEXT_CLIP when max_chars > STUDIO_CONTEXT_CLIP so ARCHITECTURE.md, the tasks-status summary, VISION.md and the rule layers actually expand for large-context models, while the max_chars=9000 default stays byte-identical (frozen test_chat_context_block_is_bounded untouched) and sub-baseline values never scale sections. (2) dashboard.py: _studio_context_block(target_path, cfg=None) reads roles.planner_and_triage.context_window defensively via _planner_context_window (missing/garbage -> None -> baseline); architect_chat_send passes its loaded cfg through. config.py untouched by design: _validate_config tolerates the unknown key and load_config deep-merges user overrides, so a non-int value silently falls back to the 9000 baseline. (3) Docs: ARCHITECTURE.md §14.9 + §8.1 bullet + §14.4 pointer; HARNESS_ARCHITECTURE.md §14. (4) tests/test_studio_context_scaling.py red suite.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_context_scaling.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_context_scaling.py -q",
+      "result": "DONE (red 77dd93a -> green flip in this commit). Implemented model-context-scaled Studio context budgets. (1) architect_compiler.py: compute_studio_context_budget(context_window) - None/non-int/<=32768 -> STUDIO_CONTEXT_CLIP (9000), piecewise linear through 24000 @ 65536, capped 48000 @ >=131072, always int; studio_context_block scales every inner section clip (vision/arch/repo-map/lessons via the new _STUDIO_*_CLIP constants, rules via _CHAT_RULES_CLIP) by max_chars / STUDIO_CONTEXT_CLIP when max_chars exceeds the baseline, so ARCHITECTURE.md, the tasks-status summary, VISION.md and the rule layers actually expand for large-context models; the max_chars=9000 default stays byte-identical (int(x*1.0)==x) and the frozen test_chat_context_block_is_bounded is untouched; sub-baseline values never scale sections. (2) dashboard.py: _planner_context_window(cfg) reads roles.planner_and_triage.context_window defensively (missing/garbage -> None -> baseline); _studio_context_block(target_path, cfg=None) computes max_chars via compute_studio_context_budget (cfg=None best-effort-loads the config; getattr fallback when the budget fn is missing); architect_chat_send passes its loaded cfg through. config.py untouched by design: _validate_config tolerates the unknown key and load_config deep-merges user overrides, so a non-int value silently falls back to the 9000 baseline. (3) Docs: ARCHITECTURE.md §14.9 + §8.1 chat-wiring bullet + §14.4 pointer; HARNESS_ARCHITECTURE.md §14. tests/test_studio_context_scaling.py: 21 tests green. Full suite: 882 passed, zero skips."
     }
   ]
 }

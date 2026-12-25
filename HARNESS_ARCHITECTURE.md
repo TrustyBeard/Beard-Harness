@@ -199,3 +199,21 @@ them.
   `project_vision`/`vision_load`/`vision_save` i18n keys in en/de/es
   (catalog symmetry intact); no new DOM ids beyond the drawer controls,
   and the frozen UI-integrity/i18n/ux gates stay green without edits.
+
+## 14. Model-context-scaled Studio budgets (ARCHITECTURE.md §14.9)
+
+- The chat context budget scales with the planner role's optional
+  `context_window` config (`compute_studio_context_budget`: 9000 baseline
+  at <= 32768, 24000 @ 65536, 48000 @ >= 131072, piecewise linear in
+  between) so small local models stay fast while large-context models see
+  richer live workspace previews.
+- Above the baseline every inner section clip (vision, architecture, repo
+  map, lessons, chat rule layers) scales proportionally with the budget;
+  at/below it every clip keeps its frozen value, so the default block
+  stays byte-identical and the frozen bound test in
+  `tests/test_studio_consensus.py` stays green without edits.
+- `config.py` stays untouched: the key is read defensively
+  (`_planner_context_window`), missing/garbage values fall back to the
+  baseline, and the one-arg `_studio_context_block` call shape survives -
+  no frozen seam pin (§11.4) is touched. Compile prompts keep their
+  current clips; only the Studio chat context scales.
