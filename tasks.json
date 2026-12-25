@@ -1331,7 +1331,7 @@
     {
       "id": "T63",
       "title": "Stage-3 --collect-only stub guard for brand-new modules + lazy-import prompt rule in build_tests_prompt",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T13",
         "T61"
@@ -1349,7 +1349,8 @@
         "HARNESS_ARCHITECTURE.md §23"
       ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_stage3_new_module_collect.py (8 tests: A lazy-import prompt-rule pins brand-new / <repo_map> / inside the test_*() / --collect-only, B determinism guard, C fake-run stub lifecycle during collect + no disk residue, D real-collect integration via sys.executable -m pytest --collect-only, E unknown-module import still fails Stage 3 with revert + no stub debris, F existing scope file never stubbed or clobbered, G skip branches tests/ + non-.py + target-escaping, H syntax-error path leaves no stub debris). Green: build_tests_prompt gains a 4th rules bullet (import brand-new modules inside the test_*() function, never at module top level, so --collect-only collects cleanly in the Red phase); _brand_new_scope_stubs(manifest, target) creates temporary empty stub files for brand-new non-tests .py scope_files that do not exist on disk and do not escape the target; compile_project Stage 3 wraps the run_cmd collect call in try/finally and unlinks every stub (missing_ok=True) before returning regardless of pass/fail; the existing revert-on-rc!=0 logic stays untouched. Docs: ARCHITECTURE.md §8.2 item 3 amendment + new §14.16; HARNESS_ARCHITECTURE.md §23.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_stage3_new_module_collect.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_stage3_new_module_collect.py -q",
+      "result": "T63 green. architect_compiler.py: build_tests_prompt gains the 4th rules bullet - a module that is brand-new (not yet listed in <repo_map>) must be imported inside the test_*() function rather than at module top level, so pytest --collect-only collects cleanly during the Red phase before the implementation exists; additive only, frozen prompt pins and determinism intact. New private helper _brand_new_scope_stubs(manifest, target) creates temporary empty stub files for exactly the brand-new scope paths (.py, not under tests/, not already on disk, not escaping the compile target via resolve()+is_relative_to); compile_project Stage 3 wraps the run_cmd collect call in try/finally and unlinks every stub (missing_ok=True) before returning regardless of pass/fail - the revert-on-rc!=0 logic stays untouched and unknown-module imports plus syntax errors still fail Stage 3 exactly as before, with no stub debris. compile_project_continuation delegates to compile_project, so one change covers both compile paths. Accepted limitation: a nested brand-new stub may leave an empty parent dir in the target (git does not track empty dirs). Docs: ARCHITECTURE.md §8.2 item 3 amended + §14.16 added; HARNESS_ARCHITECTURE.md §23. Gates: scoped 8 passed; frozen sweep 277 passed; full suite 1133 passed / 0 failed / 0 skipped; trace coverage PASS 100% (27 added executable lines in architect_compiler.py, 0 missing, via the native _line_coverage_gate with the real runner); check_repo_hygiene []; validate_manifest []"
     }
   ]
 }

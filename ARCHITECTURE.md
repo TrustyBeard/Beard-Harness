@@ -339,7 +339,7 @@ Pure stdlib (`ast`, `json`, `os`, `re`, `subprocess`, `pathlib`, plus `config`).
 
 1. **Stage 1 — `ARCHITECTURE.md`.** `build_architecture_prompt(transcript)`; the model must return the entire document inside a single fenced `markdown` block. Extraction is nested-fence aware (T48): `extract_markdown_document(raw) -> (document, truncated)` scans line-based from the first ` ```markdown `/` ```md ` opener line to the LAST bare ` ``` ` line, because real architecture documents routinely contain INNER code fences (file trees, JSON examples) that a non-greedy regex would cut at — silently dropping every section after the first inner fence. An opener with no bare closer means the reply was cut off (`truncated=True`): Stage 1 then fails with plain-English guidance (smaller spec, or raise `stage1_max_tokens` / the server's `-n/--predict`) instead of passing truncated text to the validator. `validate_architecture_md` requires all six sections as level-2 headings (numeric prefixes like `## 1. Overview` or `## 2) ...` allowed) with non-empty bodies: **Overview; Directory Layout; Data & Schema Contracts; Module Boundaries & Exact Function Signatures; Error Handling & Invariants; Testability Rules**. In extend mode (existing `architecture_md` in context) the prompt mandates "at least these six" sections so legacy structures may remain alongside; continuation safety comes from the worktree + backup + merge flow (§11.4), and `dashboard._planner_chat_completion` forwards the top-level `stage1_max_tokens` (§2) through `harness.chat_completion`'s optional `max_tokens` parameter (T49): the key goes on the wire only when a value is set - omitted otherwise, keeping every other caller's payload byte-identical - and the signature check still tolerates chat seams that do not accept the keyword (§11.4).
 2. **Stage 2 — `tasks.json`.** `build_tasks_prompt(architecture_md, transcript)`; the model must return a single fenced `json` block. `extract_fenced_json` + `validate_project_manifest` enforce: top-level `project_name` (non-empty str); every ticket carries `id` (`^T\d+$`, unique), non-empty `title`, `depends_on` referencing only earlier tickets (strict ordering ⇒ acyclic), non-empty `scope_files` that never overlap between two tickets, `spec_refs` list[str], non-empty `notes` (symbol contracts), and a zero-skip `verify_cmd`: starts with `.venv/bin/python -m pytest`, ends with `-q`, references at least one `tests/` path, and contains no selection filters (`-k`, `-m`, `--deselect`). Base rules delegate to `config.validate_manifest`.
-3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean), no raw secret-token literals (the error masks the token; synthetic construction like `"sk-" + "a" * 20` is required), and synthetic-fixture guidance in both path and secret errors (T46). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail.
+3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean), no raw secret-token literals (the error masks the token; synthetic construction like `"sk-" + "a" * 20` is required), and synthetic-fixture guidance in both path and secret errors (T46). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail. T63 (§14.16) adds two complementary red-phase collection layers: `build_tests_prompt` pins the lazy-import rule (a module that is brand-new - not yet listed in `<repo_map>` - must be imported inside the `test_*()` functions rather than at module top level, so `--collect-only` collects cleanly before the implementation exists), and before the collect check runs `_brand_new_scope_stubs` creates temporary empty stub files for the brand-new non-`tests/` `.py` paths from the manifest's `scope_files` that are not on disk yet and do not escape the target, with a `try`/`finally` around the `run_cmd` call removing every stub (`missing_ok=True`) before the compile returns regardless of pass/fail. Real failures still fail: an import of a module NOT in `scope_files`, or a syntax error in a generated test, breaks collection / Stage-3 validation exactly as before.
 
 `compile_project(cfg, transcript, target_dir, chat, run_cmd=None) -> (ok, manifest | None, errors, written)`: stages run 1→2→3 with early return on the first stage failure; errors are stage-prefixed; each artifact is written only after its own validation passes; stage-3 files are reverted on collect failure. For incremental compiles, `load_existing_context()` also loads `LESSONS.md` from the target (`ctx["lessons_md"]`), and `_existing_context_block()` renders it as a `<lessons>` block clipped with `boa.clip(..., 9000, 0)` in the Stage 1–3 prompt builders (§3.6). `append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False) -> {"projects": [...], "duplicate": bool}` atomically read-modify-writes `{"projects": [...]}`; entries carry `tasks: "tasks.json"` so `config.load_queue` accepts them.
 
@@ -1243,6 +1243,52 @@ bounded-storage resilience defaults even when the user never mentions them.
   .css -> coherence + perf; .js/.ts/.cs/.cpp/.h/.gd/.py -> perf; anything
   else -> none). Pure regex, never raises; public APIs with no runtime call
   site this ticket (dashboard.py intentionally untouched).
+
+### 14.16 Stage-3 red-phase collection for brand-new modules (Ticket T63)
+
+A compiled project's Red phase must collect cleanly before any
+implementation exists: Stage 3 of `compile_project` pre-checks the
+generated `tests/test_*.py` modules with `cfg.verify.sanity_collect_cmd`
+(via the `run_cmd` seam), and every compiled ticket's `verify_cmd`
+re-runs pytest against them. When a red test imports a module the
+manifest declares in `scope_files` but that is not on disk yet (the
+normal brand-new-module case), collection dies with
+`ModuleNotFoundError` and the whole suite is reverted - even though the
+red tests are perfectly valid. T63 adds two complementary layers:
+
+- **Lazy-import prompt rule (`build_tests_prompt`).** A fourth rules
+  bullet tells the model: when a module is brand-new (not yet listed in
+  `<repo_map>`), import it inside the `test_*()` functions rather than
+  at module top level, so `pytest --collect-only` collects cleanly in
+  the Red phase before the implementation exists. Additive only - every
+  frozen prompt pin stays intact and the builder remains deterministic.
+- **Stub guard (`_brand_new_scope_stubs` + try/finally).** Before the
+  Stage-3 collect call, a private helper creates temporary empty stub
+  files for exactly the brand-new scope paths: `.py` files, not under
+  `tests/`, not already on disk, and not escaping the compile target
+  (`Path.resolve()` + `is_relative_to`). The `run_cmd` call is wrapped
+  in `try`/`finally`: every stub is unlinked (`missing_ok=True`) before
+  the compile returns, win or lose. The existing revert-on-`rc != 0`
+  logic is untouched, and real failures still fail - an import of a
+  module NOT in `scope_files` (or a syntax error in a generated test)
+  still breaks collection / Stage-3 validation exactly as before, with
+  no stub debris left behind. `compile_project_continuation` delegates
+  to `compile_project`, so one change covers both compile paths.
+- **Accepted limitation.** A nested brand-new module (e.g. `pkg/mod.py`
+  whose `pkg/` does not exist yet) gets its parent directory created;
+  the stub file is removed afterwards but an empty parent directory may
+  transiently remain in the compile target (git does not track empty
+  directories, and removing them would add trace-uncovered lines to the
+  §7 coverage gate for negligible benefit).
+- **Suite.** `tests/test_stage3_new_module_collect.py` (8 tests): A
+  prompt-rule pins (`brand-new` / `<repo_map>` / `inside the test_*()` /
+  `--collect-only`), B determinism guard, C fake-run stub lifecycle
+  (stub present and empty during collect, gone after), D real-collect
+  integration (`sys.executable -m pytest --collect-only -q`), E
+  unknown-module import still fails Stage 3 with revert + no stub
+  debris, F existing scope file never stubbed or clobbered, G skip
+  branches (`tests/`, non-`.py`, target-escaping), H syntax-error path
+  leaves no stub debris.
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 

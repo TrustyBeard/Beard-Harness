@@ -415,3 +415,34 @@ them.
   and calls `window.location.reload()` once the restarted server answers.
 - **Docs.** ARCHITECTURE.md §5 gains the route-table row, the read-only
   exception bullet, and the header-action note.
+
+## 23. T63 - Stage-3 red-phase collection for brand-new modules
+
+A compiled project's Red phase must pass `pytest --collect-only` before
+any implementation exists, but Stage 3 of `architect_compiler.compile_project`
+generates tests that import modules the manifest only declares - those
+modules are not on disk yet. T63 (ARCHITECTURE.md §8.2 item 3 + §14.16)
+fixes this with two layers in `architect_compiler.py`:
+
+- **Prompt rule.** `build_tests_prompt` gains a fourth rules bullet: a
+  brand-new module (not yet listed in `<repo_map>`) must be imported
+  inside the `test_*()` functions rather than at module top level, so
+  `--collect-only` collects cleanly in the Red phase. Additive - frozen
+  prompt pins and determinism intact.
+- **Stub guard.** `_brand_new_scope_stubs(manifest, target)` creates
+  temporary empty stub files for exactly the brand-new scope paths:
+  `.py` files, not under `tests/`, not already on disk, not escaping
+  the compile target. `compile_project` Stage 3 wraps the `run_cmd`
+  collect call in `try`/`finally` and unlinks every stub
+  (`missing_ok=True`) before returning, regardless of pass/fail. The
+  revert-on-failure logic is untouched; unknown-module imports and
+  syntax errors still fail Stage 3 as before, with no stub debris.
+- **Coverage-gate shape (T61 §7).** The guard avoids constructs that
+  would leave trace-uncovered lines: no `except OSError` around the
+  unlink (`missing_ok=True` instead), and the `finally:` keyword line
+  rides the gate's statement-fragment attribution. Native
+  `_line_coverage_gate` re-run with the real runner: 100% of the 27
+  added executable lines covered, 0 missing.
+- **Docs.** ARCHITECTURE.md §8.2 item 3 amended + §14.16 added;
+  HARNESS_ARCHITECTURE.md §23 (this section); tasks.json T63 flipped
+  pending -> done with the result note.

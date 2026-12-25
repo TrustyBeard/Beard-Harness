@@ -1041,6 +1041,10 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
         "the pytest tmp_path fixture.\n"
         "- Each module imports its target module cleanly and is fully "
         "deterministic.\n"
+        "- When a module is brand-new (not yet listed in <repo_map>), import "
+        "it inside the test_*() function rather than at module top level, so "
+        "pytest --collect-only collects cleanly during the Red phase before "
+        "the implementation exists.\n"
         + needs_block + needs_rule + ui_block + ui_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
@@ -3186,6 +3190,35 @@ def _collect_command(cfg) -> str:
     return DEFAULT_COLLECT_CMD
 
 
+def _brand_new_scope_stubs(manifest, target):
+    """T63 (§14.16): temporary empty stubs for brand-new scope modules.
+
+    Stage 3's --collect-only check imports the generated red tests; a
+    top-level ``import new_module`` for a module that does not exist on
+    disk yet fails collection and reverts the whole suite. This helper
+    creates empty stub files for exactly those brand-new paths - .py
+    files that are not under tests/, not already on disk, and do not
+    escape the compile target - and returns the created paths. The
+    caller MUST remove every stub in a finally block before returning.
+    """
+    stubs = []
+    root = Path(str(target)).resolve()
+    tickets = manifest.get("tickets") if isinstance(manifest, dict) else []
+    for ticket in tickets or []:
+        scope = ticket.get("scope_files") if isinstance(ticket, dict) else []
+        for rel in scope or []:
+            rel = str(rel)
+            if not rel.endswith(".py") or rel.startswith("tests/"):
+                continue
+            path = (root / rel).resolve()
+            if path.exists() or not path.is_relative_to(root):
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+            stubs.append(path)
+    return stubs
+
+
 def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                     existing_context=None, custom_architecture=None,
                     layers=None):
@@ -3330,7 +3363,15 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     if stage3_written:
         cmd = _collect_command(cfg) + " " + " ".join(sorted(stage3_written))
         cmd = normalize_verify_cmd(cmd, str(target))
-        rc, out = run_cmd(cmd, str(target), timeout)
+        # T63 (§14.16): brand-new non-tests scope modules get temporary
+        # empty stubs so top-level imports in the red tests collect
+        # cleanly; every stub is removed in finally before returning.
+        stubs = _brand_new_scope_stubs(manifest, target)
+        try:
+            rc, out = run_cmd(cmd, str(target), timeout)
+        finally:
+            for stub in stubs:
+                stub.unlink(missing_ok=True)
         if rc != 0:
             for rel in stage3_written:
                 try:
