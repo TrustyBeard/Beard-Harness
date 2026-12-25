@@ -3419,7 +3419,18 @@ async function compileProject() {
   const mode = document.getElementById("compile-mode").value;
   const btn = document.getElementById("compile-btn");
   btn.disabled = true;
-  out.innerHTML = "<span class=\"muted\">Building your project files (backup + isolated work area)...</span>";
+  var stageList = [
+    "Stage 1 - Architecture (ARCHITECTURE.md)",
+    "Stage 2 - Task Plan (tasks.json)",
+    "Stage 3 - Red Tests (tests/)"
+  ];
+  var progressHtml =
+    "<span class=\"muted\">Building project files in an isolated worktree...</span><br>";
+  for (var s = 0; s < stageList.length; s++) {
+    progressHtml += "<span class=\"muted\">[ ... ] " + stageList[s] +
+      " - running</span><br>";
+  }
+  out.innerHTML = progressHtml;
   try {
     const resp = await fetch("/api/architect/compile", {
       method: "POST",
@@ -3435,6 +3446,9 @@ async function compileProject() {
     if (data && data.ok) {
       let html = "<span class=\"ok-text\">Project files created. Written: " +
         esc((data.written || []).join(", ") || "none") + "</span>";
+      html += "<br><span class=\"muted\">[ OK ] Stage 1 - Architecture " +
+        "(ARCHITECTURE.md) | [ OK ] Stage 2 - Task Plan (tasks.json) | " +
+        "[ OK ] Stage 3 - Red Tests (tests/)</span>";
       let tech = "";
       if (data.worktree_path) {
         tech += "<div class=\"mono muted\">worktree_path: " + esc(data.worktree_path) + "</div>";
@@ -3466,10 +3480,24 @@ async function compileProject() {
     } else {
       const errMsg = (data && data.error) || "";
       const errList = (data && Array.isArray(data.errors)) ? data.errors.join("; ") : "";
-      out.innerHTML = "<span class=\"err-text\">The build could not be completed.</span>" +
-        "<details class=\"tech-details\"><summary>Technical details</summary>" +
+      const stageHints = {
+        "stage 1": "Recovery: build again, simplify the idea in chat, or name the six sections explicitly.",
+        "stage 2": "Recovery: make the scope concrete in chat (files, tickets, verify commands), then build again.",
+        "stage 3": "Recovery: review the planned test paths and signatures in chat, then build again."
+      };
+      const stageHit = (errMsg + " " + errList).match(/stage [123]/);
+      let failHtml = "<span class=\"err-text\">The build could not be completed.";
+      if (stageHit) {
+        failHtml += " " + stageHit[0] + " failed.";
+      }
+      failHtml += "</span>";
+      if (stageHit && stageHints[stageHit[0]]) {
+        failHtml += "<br><span class=\"muted\">" + stageHints[stageHit[0]] + "</span>";
+      }
+      failHtml += "<details class=\"tech-details\"><summary>Technical details</summary>" +
         "<div class=\"err-text mono\">" + esc(errMsg || errList || "unknown error") + "</div>" +
         "</details>";
+      out.innerHTML = failHtml;
     }
   } catch (e) {
     out.innerHTML = "<span class=\"err-text\">The build could not be completed (connection problem): " + esc(String(e)) + "</span>";

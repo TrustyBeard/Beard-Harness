@@ -298,6 +298,19 @@ def test_compile_content_errors_never_trigger_merge(tmp_path):
     assert not (target / "ARCHITECTURE.md").exists()
 
 
+def test_compile_prose_reply_fails_with_guidance(tmp_path):
+    target = tmp_path / "w"
+    chat = FakeChat(["just prose, no fence", _stage2_reply(),
+                     _stage3_reply()])
+    ok, manifest, errors, written = ac.compile_project(
+        {}, "idea", str(target), chat, fake_run(),
+        existing_context={"architecture_md": _CORE})
+    assert ok is False and manifest is None and written == []
+    assert errors[0].startswith("stage 1")
+    assert "section headings" in " ".join(errors)
+    assert not (target / "ARCHITECTURE.md").exists()
+
+
 def test_compile_t56_heading_retry_regression(tmp_path):
     target = tmp_path / "w"
     partial = ("```markdown\n" + _six_bare().replace(
@@ -459,9 +472,10 @@ def test_compile_endpoint_distills_chatter_compactly(monkeypatch, base_url,
                         _ok_continuation(captured))
     monkeypatch.setattr(dashboard, "_load_config_file",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
-    noisy = ("user: Thanks!\nassistant: " + ac.CONSENSUS_OPENING + "\n"
-             + "def greet(name: str) -> str\n" + ac.CONSENSUS_CLOSING
-             + "\nuser: tests/test_greet.py holds the red suite")
+    noisy = ("user: I want a CLI greeting tool\n"
+             "user: Thanks!\n"
+             "assistant: " + ac.CONSENSUS_OPENING + "\n"
+             "def greet(name: str) -> str\n" + ac.CONSENSUS_CLOSING)
     for i in range(60):
         noisy += ("\nassistant: - chatter requirement line %d about core.py"
                   " with integration value %d and a descriptive tail of"

@@ -257,3 +257,25 @@ them.
   VISION.md §2 (Target Users & Scale Tier), ARCHITECTURE.md §1
   (Overview), and ARCHITECTURE.md §2 (Directory Layout)
   (ARCHITECTURE.md §14.11).
+
+## 17. Studio continuation reliability (T57)
+
+(ARCHITECTURE.md §14.12)
+
+- **Continuation without rewrites.** When continuing an existing project,
+  the Architect may emit only the `## ` sections it changed; the compiler
+  merges those amendments into the existing ARCHITECTURE.md (matched
+  headings are replaced in place, new headings are appended, everything
+  else is preserved verbatim). Full-document replacement remains the
+  fallback, and the merge fires only on missing-section failures, so a
+  healthy compile stays byte-identical.
+- **Tolerant Stage-1 reading.** Stage-1 replies are accepted fenced or
+  unfenced (as long as they carry `## ` headings); prose-only replies
+  still fail gracefully with plain-English guidance.
+- **Compact handoff.** The approved-plan digest drops over-long chatter
+  lines, caps the Requirements list, and strips file-inspection protocol
+  artifacts, so Stage 1 sees a compact spec instead of a transcript dump.
+- **Visible progress.** The Build panel shows a stage checklist
+  (Architecture, Task Plan, Red Tests) while building in an isolated
+  worktree, and a failed stage reports exactly which stage failed plus
+  concrete recovery advice.

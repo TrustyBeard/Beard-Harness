@@ -325,6 +325,18 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         "project-specific sections - never rename, merge, or drop a "
         "canonical heading when preserving existing content.\n"
         if extending else "")
+    # T57 (§14.12): extending compiles may emit targeted amendments - only
+    # the sections the model adds or updates - which compile_project merges
+    # into the existing document; the mandate still describes the FINAL
+    # document, so the pinned wording above stays intact.
+    amendment_rule = (
+        "- Targeted amendments are allowed: instead of the ENTIRE document "
+        "you may emit ONLY the '## ' sections you add or update (an "
+        "existing heading verbatim for an update, a new heading for an "
+        "addition). The compiler merges them into the existing document, "
+        "so the final document still keeps all six canonical sections plus "
+        "every section you did not mention.\n"
+        if extending else "")
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
         "below, produce the project's ARCHITECTURE.md.\n\n"
@@ -339,7 +351,7 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         "function its exact signature (arguments, annotations, return type).\n"
         "- 'Testability Rules' states the deterministic-testing rules (tmp_path "
         "only, no sleeps, no network).\n"
-        + verbatim_rule +
+        + verbatim_rule + amendment_rule +
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
         + "<scale_tier_rubric>\n" + SCALE_TIER_RUBRIC
@@ -455,6 +467,26 @@ def extract_markdown_document(raw):
     if close is None:
         return "\n".join(lines[start:]), True
     return "\n".join(lines[start:close]), False
+
+
+def extract_architecture_md(raw):
+    """(document, truncated) for the Stage-1 reply - fenced or unfenced
+    (T57, §14.12).
+
+    Wraps the nested-fence-aware ``extract_markdown_document`` (T48) and
+    adds the unfenced fallback: when the model emits raw markdown WITHOUT
+    an outer ```markdown fence but the text carries at least one top-level
+    '## ' heading, the raw text is the document (the validator and
+    merge_architecture_amendments decide validity). Prose with no headings
+    still degrades to (None, False), so the frozen extractor contract is
+    intact.
+    """
+    doc, truncated = extract_markdown_document(raw)
+    if doc is not None:
+        return doc, truncated
+    if isinstance(raw, str) and re.search(r"^##[ \t]", raw, re.MULTILINE):
+        return raw, False
+    return None, False
 
 
 def extract_fenced_json(text):
@@ -1752,6 +1784,11 @@ _DISTILL_NOISE_RES = (
                r"ok|okay|sure|perfect|all right|alright)\W*$", re.IGNORECASE),
     re.compile(r"\b(would you like|do you want|shall we|let me know|"
                r"feel free|happy to)\b", re.IGNORECASE),
+    # T57 (§14.12): file-inspection protocol chatter is scaffolding, not
+    # content - even when the line quotes a path or a count.
+    re.compile(r"<read_request>|</read_request>|read_workspace_slice|"
+               r"search_workspace_text|<file_inspection_tools>|"
+               r"</file_inspection_tools>", re.IGNORECASE),
 )
 
 _DISTILL_KEEP_RES = (
@@ -1763,6 +1800,11 @@ _DISTILL_KEEP_RES = (
     re.compile(r"\b\d+(\.\d+)*\b"),
     re.compile(r"`[^`]+`"),
 )
+
+# T57 (§14.12): Requirements compaction caps - a long Studio session's
+# reconnaissance chatter must never bloat the Stage-1 handoff.
+_DISTILL_MAX_REQ_LINES = 40
+_DISTILL_MAX_REQ_LINE_CHARS = 400
 
 
 def _distill_noise(line):
@@ -1811,8 +1853,10 @@ def distill_approved_plan(messages):
     meta questions, and the CONSENSUS framing lines are stripped; bullets,
     file paths, signatures, constraints, and versions survive; a consensus
     block between CONSENSUS_OPENING and CONSENSUS_CLOSING is kept verbatim
-    under ``## Agreed Specification``. Returns ``''`` when nothing concrete
-    remains so callers can fall back to the raw transcript.
+    under ``## Agreed Specification``. Requirements are compacted (over-long
+    lines dropped, the section capped at _DISTILL_MAX_REQ_LINES) so a long
+    session's chatter never bloats the handoff. Returns ``''`` when nothing
+    concrete remains so callers can fall back to the raw transcript.
     """
     turns = _distill_turns(messages)
     if not turns:
@@ -1850,6 +1894,8 @@ def distill_approved_plan(messages):
             continue
         seen.add(stripped)
         reqs.append(stripped)
+    reqs = [r for r in reqs if len(r) <= _DISTILL_MAX_REQ_LINE_CHARS]
+    reqs = reqs[:_DISTILL_MAX_REQ_LINES]
     sections = []
     if goal:
         sections.append("## Goal\n" + goal)
@@ -2306,6 +2352,87 @@ def _missing_section_only(errors):
         for e in errors)
 
 
+_SECTION_HEADING_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*$")
+_NUM_PREFIX_RE = re.compile(r"^\d+[.)]\s+")
+
+
+def _section_key(heading_text):
+    """Normalized match key for a '## ' heading line (T57, §14.12).
+
+    The '## ' marker is dropped, then numeric list prefixes ('1. ', '2) ')
+    are stripped so '## Overview' and '## 1. Overview' match; decimal-style
+    numbers ('14.12 ') survive because the strip requires whitespace after
+    the delimiter.
+    """
+    match = _SECTION_HEADING_RE.match(heading_text)
+    text = match.group(1) if match else heading_text.strip()
+    key = _NUM_PREFIX_RE.sub("", text.strip())
+    return " ".join(key.lower().split())
+
+
+def _split_sections(md):
+    """Split a document into (preamble_lines, [(heading_line, body), ...]).
+
+    The preamble is everything before the first top-level '## ' heading;
+    each section body runs until the next '## ' heading or end of file.
+    """
+    preamble, sections = [], []
+    current = None
+    for line in md.split("\n"):
+        match = _SECTION_HEADING_RE.match(line)
+        if match:
+            current = (line.strip(), [])
+            sections.append(current)
+        elif current is None:
+            preamble.append(line)
+        else:
+            current[1].append(line)
+    return preamble, sections
+
+
+def _join_sections(preamble, sections):
+    parts = []
+    if any(line.strip() for line in preamble):
+        parts.append("\n".join(preamble).strip("\n"))
+    for heading, body in sections:
+        parts.append(heading + "\n" + "\n".join(body).strip("\n"))
+    return "\n\n".join(parts) + "\n"
+
+
+def merge_architecture_amendments(existing_arch_md, stage1_output):
+    """Merge targeted '## ' section amendments into an existing document
+    (T57, §14.12).
+
+    Returns ``stage1_output`` unchanged (full replacement) when
+    ``existing_arch_md`` is empty or lacks the six canonical sections;
+    otherwise every amendment section whose normalized heading matches an
+    existing section REPLACES it in place, unmatched sections are appended
+    after the existing ones, and the preamble plus untouched sections are
+    preserved verbatim. Pure string surgery - never raises.
+    """
+    if not isinstance(existing_arch_md, str) or not existing_arch_md.strip():
+        return stage1_output if isinstance(stage1_output, str) else ""
+    if not isinstance(stage1_output, str) or not stage1_output.strip():
+        return existing_arch_md
+    missing = [e for e in validate_architecture_md(existing_arch_md)
+               if e.startswith(_MISSING_SECTION_PREFIX)]
+    if missing:
+        return stage1_output
+    preamble, sections = _split_sections(existing_arch_md)
+    keys = {}
+    for index, (heading, _body) in enumerate(sections):
+        keys[_section_key(heading)] = index
+    _preamble, new_sections = _split_sections(stage1_output)
+    for heading, body in new_sections:
+        key = _section_key(heading)
+        if key in keys:
+            sections[keys[key]] = (heading, body)
+        else:
+            sections.append((heading, body))
+            keys[key] = len(sections) - 1
+    return _join_sections(preamble, sections)
+
+
 def _collect_command(cfg) -> str:
     try:
         cmd = cfg["verify"]["sanity_collect_cmd"]
@@ -2346,13 +2473,16 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # instead of a raw section dump).
     raw = chat(build_architecture_prompt(
         transcript, existing_context=existing_context, layers=layers))
-    arch, truncated = extract_markdown_document(raw)
+    arch, truncated = extract_architecture_md(raw)
+    existing_md = ""
+    if isinstance(existing_context, dict):
+        existing_md = str(existing_context.get("architecture_md") or "")
     if arch is None:
         return (False, None,
                 ["stage 1: the model's reply did not contain the required "
-                 "```markdown block. Try building again, or simplify the "
-                 "spec so the model can return the whole document in one "
-                 "fenced block."], written)
+                 "```markdown block or '## ' section headings. Try "
+                 "building again, or simplify the spec so the model can "
+                 "return the document in one fenced block."], written)
     if truncated:
         return (False, None,
                 ["stage 1: the model's response was cut off before it could "
@@ -2360,6 +2490,15 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                  "(stage1_max_tokens in harness_config.json, or the model "
                  "server's -n/--predict setting)."], written)
     arch_errors = validate_architecture_md(arch)
+    if existing_md.strip() and _missing_section_only(arch_errors):
+        # T57 (§14.12): targeted section amendments - the model emitted only
+        # the sections it added or updated; merge them into the existing
+        # document instead of failing. The merged result is adopted only
+        # when it validates cleanly; the T56 heading-repair retry below
+        # remains the final fallback.
+        merged = merge_architecture_amendments(existing_md, arch)
+        if not validate_architecture_md(merged):
+            arch, arch_errors = merged, []
     if _missing_section_only(arch_errors):
         # T56 (§14.10): one automatic heading-repair retry - name the
         # exact missing sections and re-ask; the retry replaces the
@@ -2382,7 +2521,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
             raw2 = None  # best-effort: a seam failure degrades to the
             # original stage-1 errors instead of crashing the compile.
         if raw2 is not None:
-            arch2, truncated2 = extract_markdown_document(raw2)
+            arch2, truncated2 = extract_architecture_md(raw2)
             if arch2 is not None and not truncated2:
                 retry_errors = validate_architecture_md(arch2)
                 if not retry_errors:

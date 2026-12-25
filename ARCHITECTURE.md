@@ -1077,6 +1077,42 @@ headings, and the two-click approve-then-build friction.
   test_architecture_layers, test_vision_scope_guard, test_lessons) stay
   green.
 
+### 14.12 Studio continuation reliability (T57)
+
+- **Section-amendment merge.** `merge_architecture_amendments(existing_arch_md,
+  stage1_output)` lets the Stage-1 model emit only the `## ` sections it added
+  or updated during a continuation compile. Heading keys are normalized (the
+  `## ` marker and `1. `/`2) ` list prefixes are stripped; decimal-style
+  numbers such as `14.12 ` survive because the prefix strip requires
+  whitespace after the delimiter); matched sections are replaced in place,
+  unmatched sections are appended, and the preamble plus untouched sections
+  stay verbatim. An empty or six-section-less existing document falls back to
+  full replacement. `compile_project` Stage 1 fires the merge **only** on
+  missing-sections-only validator failures (content errors and the T56
+  heading-repair retry are unchanged); the merged document is adopted only
+  when it validates cleanly.
+- **Unfenced-tolerant Stage-1 extraction.** `extract_architecture_md` wraps
+  the frozen nested-fence-aware `extract_markdown_document` (T48) and adds
+  the unfenced fallback: raw markdown carrying at least one top-level `## `
+  heading is accepted as the document. Prose without headings still degrades
+  to `(None, False)`, so the frozen extractor contract is untouched.
+- **Compact approved-plan handoff.** `distill_approved_plan` now caps
+  Requirements: lines longer than 400 chars are dropped and the section is
+  limited to 40 lines (`_DISTILL_MAX_REQ_LINE_CHARS` /
+  `_DISTILL_MAX_REQ_LINES`), and file-inspection protocol artifacts
+  (`<read_request>`, `read_workspace_slice`, `<file_inspection_tools>`)
+  count as noise. Long reconnaissance conversations no longer bloat the
+  Stage-1 prompt with 15k+ chars of chatter; the T50 shape pins are
+  unchanged.
+- **Honest stage progress.** `compileProject()` renders a live checklist
+  (Stage 1 Architecture / Stage 2 Task Plan / Stage 3 Red Tests, built in
+  an isolated worktree), marks all stages `[ OK ]` on success, and maps
+  `stage N` error prefixes to per-stage recovery guidance. No new routes,
+  no streaming - the server still runs the stages synchronously in one
+  POST. The frozen JS pins (`chatHistory.map`, `m.role + ": " + m.content`,
+  `.join("\n")`, `studioMode === "plan"`, `approvedPlanMessages.map`, and
+  the exactly-two `chatHistory = []` occurrences) are preserved.
+
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
 ### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)
