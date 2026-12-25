@@ -997,6 +997,18 @@
     }
 ,
     {
+      "id": "T55",
+      "title": "Adaptive scale tier & backend/database decision clause",
+      "status": "pending",
+      "depends_on": ["T53"],
+      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "tasks.json", "tests/test_studio_consensus.py"],
+      "spec_refs": ["BASE_ARCHITECTURE.md §9", "ARCHITECTURE.md §14.11", "HARNESS_ARCHITECTURE.md §16"],
+      "notes": "TWO-STEP TDD ticket; the RED group appends 10 tests to tests/test_studio_consensus.py (BASE §9 doc 2, SCALE_TIER_RUBRIC constant + fresh/extending injection 4, ARCHITECT_SYSTEM_PROMPT scale discovery + tier recording 3, manifest entry 1) and stays red until the green commit lands. Adaptive scale tier & backend/database decision clause: (1) BASE_ARCHITECTURE.md §9 'Scale tiers & backend selection' defines the three tiers - Tier 1 Local/single-user (<= 100 users): SQLite/atomic JSON, single-process server, minimal dependencies, reject unnecessary distributed infrastructure; Tier 2 Team/early SaaS (100 - 50,000 users): PostgreSQL with migrations and indexes, stateless HTTP workers, background job queues, structured auth/rate-limiting; Tier 3 High-scale/multi-tenant (50,000+ users or high write throughput): stateless horizontal scaling, connection pooling, Redis/worker decoupling, idempotent APIs, read/write separation readiness, explicit schema/partitioning notes - deferring the human-facing scale statement to VISION.md §2. (2) architect_compiler.py: SCALE_TIER_RUBRIC constant injected as a <scale_tier_rubric> block into build_architecture_prompt (fresh and extending alike; echo-not-override rule; unstated scale defaults to Tier 1 with the assumption noted); ARCHITECT_SYSTEM_PROMPT asks a plain-English scale/concurrency question early in discovery (rough user counts confirmed before the plan is locked) and records the tier + backend/database rationale in VISION.md §2, ARCHITECTURE.md §1 (Overview) and §2 (Directory Layout) - all frozen T30/T34 pins preserved (framing verbatim, 'clarifying questions', clarifying < CONSENSUS_OPENING ordering). (3) Docs: HARNESS_ARCHITECTURE.md §16 + ARCHITECTURE.md §14.11. Verify: .venv/bin/python -m pytest tests/test_studio_consensus.py -q; frozen marker suites stay green.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py -q",
+      "result": ""
+    }
+,
+    {
       "id": "T56",
       "title": "Worktree .venv symlink + broken-symlink-safe verify normalization + Stage-1 heading-repair retry + one-click approve->build",
       "status": "done",

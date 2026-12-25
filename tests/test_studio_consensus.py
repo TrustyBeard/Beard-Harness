@@ -301,3 +301,150 @@ def test_chat_missing_target_path_succeeds(monkeypatch, base_url, tmp_path):
                              "target_path": str(tmp_path / "does-not-exist")})
     assert status == 200 and body == {"reply": "reply"}
     assert recorded["messages"][0]["content"] == ac.ARCHITECT_SYSTEM_PROMPT
+
+
+# --- T55: adaptive scale tier & backend/database decision clause (BASE §9) ---
+
+_T55_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _t55_read(name):
+    with open(os.path.join(_T55_ROOT, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _t55_flat(text):
+    return " ".join(text.lower().split())
+
+
+def test_base_scale_tier_section_defines_three_tiers():
+    base = _t55_read("BASE_ARCHITECTURE.md")
+    assert "## 9. Scale tiers & backend selection" in base
+    flat = _t55_flat(base)
+    # Tier boundaries straight from the ticket spec.
+    assert "<= 100 users" in flat
+    assert "100 - 50,000 users" in flat
+    assert "50,000+ users" in flat
+    # Tier 1: embedded storage, single process, minimal dependencies.
+    assert "sqlite or atomic json" in flat
+    assert "single-process" in flat
+    # Tier 2: relational storage, stateless workers, queues, auth.
+    assert "postgresql" in flat and "migrations" in flat
+    assert "stateless http workers" in flat
+    assert "job queues" in flat
+    assert "rate-limiting" in flat
+    # Tier 3: horizontal scaling, pooling, caching, idempotency.
+    assert "redis" in flat and "connection pooling" in flat
+    assert "horizontal" in flat and "idempotent" in flat
+    assert "partitioning" in flat
+    # The human-facing scale statement defers to VISION.md.
+    assert "vision.md" in flat
+
+
+def test_base_scale_tier_keeps_scaffold_rule_and_rejects_overbuild():
+    base = _t55_read("BASE_ARCHITECTURE.md")
+    # Drift guard: T56's six-section scaffold rule stays intact (§8).
+    assert "## 8. Six-Section Scaffold Rule" in base
+    flat = _t55_flat(base)
+    # Tier 1 explicitly rejects unnecessary distributed infrastructure.
+    assert "reject unnecessary distributed infrastructure" in flat
+    # Tier 3 readiness keywords for high write throughput.
+    assert "high write throughput" in flat
+    assert "read/write separation" in flat
+
+
+def test_scale_tier_rubric_constant_defines_three_tiers():
+    rubric = ac.SCALE_TIER_RUBRIC
+    assert isinstance(rubric, str) and rubric.strip()
+    for needle in ("Tier 1", "Tier 2", "Tier 3", "100", "50,000",
+                   "SQLite", "PostgreSQL", "Redis", "idempotent",
+                   "horizontal", "single-process", "job queues"):
+        assert needle in rubric, needle
+    low = _t55_flat(rubric)
+    # Echo rule: an explicitly stated tier is never overridden.
+    assert "explicitly" in low
+    assert "never override" in low
+
+
+def test_fresh_prompt_injects_scale_tier_rubric():
+    prompt = ac.build_architecture_prompt(
+        [{"role": "user", "content": "a tiny todo CLI"}])
+    assert "<scale_tier_rubric>" in prompt
+    assert "</scale_tier_rubric>" in prompt
+    assert ac.SCALE_TIER_RUBRIC in prompt
+    # Frozen T48/T56 pins survive the injection.
+    assert "exactly these six level-2 sections" in prompt
+    for name in ac.STAGE1_SECTIONS:
+        assert name in prompt
+
+
+def test_extending_prompt_injects_scale_tier_rubric():
+    ctx = {"architecture_md": "## Old\n\nold body\n"}
+    prompt = ac.build_architecture_prompt("idea", existing_context=ctx)
+    assert "<scale_tier_rubric>" in prompt
+    assert ac.SCALE_TIER_RUBRIC in prompt
+    # Frozen T48/T56 pins survive on the extending branch too.
+    assert "at least these six level-2 sections" in prompt
+    assert "exactly these six level-2 sections" not in prompt
+    assert "VERBATIM" in prompt  # T56 heading reminder intact
+
+
+def test_scale_rubric_injection_is_deterministic_and_layer_safe():
+    layers = {"base": "BASE-CANARY-T55", "harness": None, "custom": None}
+    prompt = ac.build_architecture_prompt("idea", layers=layers)
+    assert prompt == ac.build_architecture_prompt("idea", layers=layers)
+    assert "<base_architecture_rules>" in prompt
+    assert "BASE-CANARY-T55" in prompt
+    assert "<scale_tier_rubric>" in prompt
+
+
+def test_system_prompt_asks_scale_question_early_in_discovery():
+    prompt = ac.ARCHITECT_SYSTEM_PROMPT
+    low = prompt.lower()
+    assert "scale" in low
+    assert "concurrency" in low
+    assert "how many" in low
+    # Early in discovery: the scale clause precedes the consensus
+    # framing lines and the T34 "clarifying" ordering pin holds.
+    assert prompt.index("scale") < prompt.index(ac.CONSENSUS_OPENING)
+    assert prompt.index("concurrency") < prompt.index(ac.CONSENSUS_OPENING)
+    assert prompt.index("clarifying") < prompt.index(ac.CONSENSUS_OPENING)
+    assert "2-3" in prompt  # T34 discovery shape untouched
+
+
+def test_system_prompt_records_tier_and_backend_rationale():
+    prompt = ac.ARCHITECT_SYSTEM_PROMPT
+    low = prompt.lower()
+    assert "vision.md" in low
+    assert "target users & scale tier" in low
+    assert "overview" in low
+    assert "directory layout" in low
+    assert "backend" in low and "database" in low
+
+
+def test_system_prompt_confirms_scale_before_locking_the_plan():
+    prompt = ac.ARCHITECT_SYSTEM_PROMPT
+    low = prompt.lower()
+    assert "scale" in low and "concurrency" in low
+    # The scale clause sits inside discovery - before the handoff gate.
+    assert low.index("scale") < low.index("ready to lock the plan")
+    # T30 framing verbatim + T34 discovery pins untouched.
+    assert ac.CONSENSUS_OPENING in prompt and ac.CONSENSUS_CLOSING in prompt
+    assert "clarifying questions" in low
+    assert "never jump to a finished specification" in low
+
+
+def test_t55_manifest_entry_present_and_well_formed():
+    manifest = json.loads(_t55_read("tasks.json"))
+    tickets = manifest["tickets"]
+    matches = [t for t in tickets if t.get("id") == "T55"]
+    assert len(matches) == 1
+    entry = matches[0]
+    assert entry["status"] in ("pending", "done")
+    assert "T53" in entry["depends_on"]
+    assert isinstance(entry["scope_files"], list) and entry["scope_files"]
+    assert all(isinstance(p, str) and p for p in entry["scope_files"])
+    verify = entry["verify_cmd"]
+    assert verify.startswith(".venv/bin/python")
+    assert verify.endswith("-q")
+    assert "tests/" in verify
