@@ -160,6 +160,7 @@ I18N_CATALOG = {
         "start_now": "Start right away",
         "expand_scope_btn": "Expand Scope",
         "build_project_files": "Build Project Files",
+        "publish_blueprints": "Publish Blueprints",
         "add_to_queue": "Add to Queue",
         "send": "Send",
         "test_gui_live": "Test GUI Live",
@@ -248,6 +249,7 @@ I18N_CATALOG = {
         "start_now": "Sofort starten",
         "expand_scope_btn": "Umfang erweitern",
         "build_project_files": "Projektdateien erstellen",
+        "publish_blueprints": "Blueprints veröffentlichen",
         "add_to_queue": "Zur Warteschlange hinzufügen",
         "send": "Senden",
         "test_gui_live": "GUI live testen",
@@ -336,6 +338,7 @@ I18N_CATALOG = {
         "start_now": "Empezar ahora",
         "expand_scope_btn": "Ampliar alcance",
         "build_project_files": "Crear archivos del proyecto",
+        "publish_blueprints": "Publicar blueprints",
         "add_to_queue": "Añadir a la cola",
         "send": "Enviar",
         "test_gui_live": "Probar GUI en vivo",
@@ -1096,6 +1099,27 @@ def architect_compile(payload):
             out["requested_mode"] = mode
         return out
     raise ValueError("unexpected compile result")
+
+
+def architect_publish_blueprints(payload):
+    """Default publish seam (T52, §14.7): validates the payload shape
+    and delegates to architect_compiler.publish_blueprints_to_branch.
+    Local commits only - this seam never pushes (§14.7 no-push
+    invariant). Out of __all__ per the architect_expand_scope
+    precedent."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target_path = os.path.expanduser(
+        str(payload.get("target_path") or "").strip())
+    if not target_path:
+        raise ValueError("target_path required")
+    if not os.path.isdir(target_path):
+        raise ValueError("target_path is not an existing directory")
+    import architect_compiler as _ac
+    publish = getattr(_ac, "publish_blueprints_to_branch", None)
+    if not callable(publish):
+        raise RuntimeError("publish_blueprints_to_branch unavailable")
+    return publish(target_path)
 
 
 def architect_enqueue(payload):
@@ -2232,6 +2256,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           </div>
           <div id="self-badge" class="status-box" style="display:none">Self-upgrade detected — beard-harness strict rules active</div>
           <button id="compile-btn" class="primary" data-i18n="build_project_files" onclick="compileProject()">Build Project Files</button>
+          <button id="publish-blueprints-btn" class="secondary" data-i18n="publish_blueprints" onclick="publishBlueprints()">Publish Blueprints</button>
           <div id="compile-output" class="status-box"></div>
           <details id="custom-arch-block">
             <summary data-i18n="project_rules">Project Rules (optional)</summary>
@@ -3167,6 +3192,43 @@ async function sendChat() {
     input.focus();
   }
 }
+async function publishBlueprints() {
+  const out = document.getElementById("compile-output");
+  const target = document.getElementById("compile-target").value.trim();
+  if (!target) {
+    out.innerHTML = '<span class="err-text">Choose a project folder first.</span>';
+    return;
+  }
+  const btn = document.getElementById("publish-blueprints-btn");
+  btn.disabled = true;
+  out.innerHTML = '<span class="muted">Publishing blueprints to a local commit (nothing is pushed)...</span>';
+  try {
+    const resp = await fetch("/api/architect/publish-blueprints", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target})
+    });
+    const data = await resp.json();
+    if (data && data.write_guard_blocked) {
+      showWriteGuardModal(data.error || "The safety checks did not pass, so nothing was committed.");
+      out.innerHTML = '<span class="err-text">' + esc(data.error || "Commit blocked by the safety checks.") + '</span>';
+      return;
+    }
+    if (data && data.ok) {
+      if (data.committed) {
+        out.innerHTML = '<span class="ok-text">Blueprints committed locally on your current branch. Nothing was pushed - merging into main stays your decision.</span>';
+      } else {
+        out.innerHTML = '<span class="muted">' + esc(data.reason || "No blueprint changes to commit.") + '</span>';
+      }
+    } else {
+      out.innerHTML = '<span class="err-text">' + esc((data && data.error) || "The publish could not be completed.") + '</span>';
+    }
+  } catch (e) {
+    out.innerHTML = '<span class="err-text">Publish transport error: ' + esc(String(e)) + '</span>';
+  } finally {
+    btn.disabled = false;
+  }
+}
 async function compileProject() {
   const out = document.getElementById("compile-output");
   const target = document.getElementById("compile-target").value.trim();
@@ -3783,6 +3845,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             else:
                 self._send_json(502, {"error": "invalid compile result", "status": 502})
+            return
+        if path == "/api/architect/publish-blueprints":
+            payload = self._read_json_body()
+            if (not isinstance(payload, dict)
+                    or not str(payload.get("target_path") or "").strip()):
+                self._send_json(400, {"error": "target_path required",
+                                      "status": 400})
+                return
+            try:
+                result = architect_publish_blueprints(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            if isinstance(result, dict):
+                self._send_json(200, result)
+            else:
+                self._send_json(502, {"error": "invalid publish result",
+                                      "status": 502})
             return
         if path == "/api/architect/expand-scope":
             payload = self._read_json_body()

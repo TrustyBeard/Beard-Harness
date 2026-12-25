@@ -50,3 +50,22 @@ weaken them.
   synthetically (string concatenation or multiplication, e.g.
   `"/ho" + "me/alice"` or `"sk-" + "a" * 20`), so the hygiene scanner
   and the invariant suite agree on every `tests/test_*.py` file.
+
+## 6. Fork & blueprint etiquette
+
+- On external (forked) repositories the harness keeps its scaffolding
+  local-only: ARCHITECTURE.md, tasks.json, and LESSONS.md are hidden from
+  git status/diffs via `.git/info/exclude` - never by editing the fork's
+  committed `.gitignore`. The agentic coders still read and update the
+  blueprints on disk; only the git view stays clean.
+- Upstream pull-request diffs contain clean source code and regression
+  tests only: harness scaffolding is never committed into a fork's
+  history unless the user explicitly publishes it - the opt-in
+  "Publish Blueprints" action force-stages the existing blueprints and
+  commits them locally (ARCHITECTURE.md §14.7).
+- Publishing is local-only by invariant: it commits on the active branch
+  and never pushes, never touches remotes, and preserves the
+  human-approved worktree-to-main merge gate (§3). A hygiene scan runs
+  before staging; any finding refuses the commit.
+- beard-harness itself is exempt: the self-target sentinel gate means the
+  harness's own tracked blueprints are never excluded or hidden.

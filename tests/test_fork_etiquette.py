@@ -101,6 +101,17 @@ def test_exclude_idempotent_and_preserves_existing(tmp_path):
     assert lines[0] == "# my local notes"  # pre-existing content preserved
     assert "*.tmp" in lines
     assert all(name in lines for name in BLUEPRINTS)
+    # an exclude file without a trailing newline still joins cleanly
+    root2 = _fake_repo(tmp_path / "fork2", upstream=True)
+    info2 = root2 / ".git" / "info"
+    info2.mkdir()
+    (info2 / "exclude").write_text("# no trailing newline", encoding="utf-8")
+    out2 = ac.configure_local_blueprint_exclude(str(root2))
+    assert out2["configured"] is True
+    lines2 = (root2 / ".git" / "info" / "exclude").read_text(
+        encoding="utf-8").splitlines()
+    assert lines2[0] == "# no trailing newline"  # joined with a newline
+    assert all(name in lines2 for name in BLUEPRINTS)
 
 
 def test_exclude_disabled_is_noop(tmp_path):
@@ -405,6 +416,23 @@ def test_publish_route_400_invalid_dir(base_url, tmp_path):
         "POST", base_url + "/api/architect/publish-blueprints",
         {"target_path": str(tmp_path / "missing")})
     assert status == 400 and "target_path" in body["error"]
+
+
+def test_publish_route_502_general_and_invalid_result(base_url, tmp_path,
+                                                       monkeypatch):
+    def boom(payload):
+        raise RuntimeError("transport blew up")
+    monkeypatch.setattr(dashboard, "architect_publish_blueprints", boom)
+    status, body = _request(
+        "POST", base_url + "/api/architect/publish-blueprints",
+        {"target_path": str(tmp_path)})
+    assert status == 502 and body["status"] == 502
+    monkeypatch.setattr(dashboard, "architect_publish_blueprints",
+                        lambda payload: "not-a-dict")
+    status, body = _request(
+        "POST", base_url + "/api/architect/publish-blueprints",
+        {"target_path": str(tmp_path)})
+    assert status == 502 and "invalid publish result" in body["error"]
 
 
 # --- T52: Studio button + i18n wiring -----------------------------------------

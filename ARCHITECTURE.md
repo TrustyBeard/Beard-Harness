@@ -317,11 +317,13 @@ The single page (§5) carries two tabs: **Monitor** (the live execution view) an
 | `POST /api/architect/queue` | `{"name": str, "path": str, "priority"?: int, "allow_expansion"?: bool, "run_now"?: bool}` | `200 {"queued": true, "projects": int, "duplicate": bool}`; `400` missing name/path |
 | `POST /api/architect/detect-self` | `{"target_path": str}` | `200 {"self_target": bool}`; `400` bad shape; `405` on GET (§13.5) |
 | `POST /api/architect/custom-architecture` | `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` | read: `200 {"ok", "exists", "content", "seed"}`; write: `200 {"ok", "written"}`; `400` bad shape; `405` on GET (§13.4) |
+| `POST /api/architect/publish-blueprints` | `{"target_path": str}` | `200 {ok, committed, files, message?, reason?}` - the local-commit result (an `ok=false` no-op reason is a valid 200, as above); `400` missing/invalid `target_path`; `423 {ok: false, write_guard_blocked: true}` when the pre-stage hygiene scan finds violations; `502` on general failure (T52, §14.7) |
 
 - **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature. **Context-aware chat (T47, §14.4):** an optional `target_path` is expanded (`os.path.expanduser`, mirrors §14.1) and, when it points at an existing directory, `architect_compiler.studio_context_block` appends a bounded `<workspace_context>` block (existing ARCHITECTURE.md clipped 4000, tasks-status summary, AST repo map clipped 3000, LESSONS.md clipped 2000, plus the active `_rules_block` layers) to the system prompt; `sendChat()` sends the `#compile-target` value and the seam call stays signature-checked (§11.4). **File-inspection loop (T51, §14.6):** when `target_path` resolves to an existing directory, `architect_compiler.file_tools_prompt_block` additionally joins a bounded `<file_inspection_tools>` protocol block and `architect_chat_send` runs up to `MAX_CHAT_READ_ROUNDS = 3` grounded inspection rounds - each `<read_request>` is executed read-only by `read_workspace_slice` / `search_workspace_text` (sandboxed by `write_guard.safe_workspace_read_path`, clipped via `boa.clip`) and fed back as a `<workspace_read_result>` user turn; `<read_request>` blocks are always stripped from the returned reply, and `target_path=None` keeps the byte-identical frozen system message and the single seam call.
 - **Compile wiring** (default `architect_compile`): `architect_compiler.compile_project` with the planner chat as the stage seam and the default `run_cmd`.
 - **Plan/Act handoff (T50, §14.5):** the Studio carries a `#studio-mode-toggle` (default **Plan Mode**): brainstorming stays read-only and Build Project Files is gated behind explicit plan approval; consensus (or `#generate-plan-btn`) renders the `#studio-plan-card` (goal, planned files, planned red-first test suites, pre-flight badges, Revise/Approve buttons); **Approve** snapshots the turns, switches to Act Mode, clears the buffer via `chatHistory.length = 0`, and the next compile posts the snapshot with `approved_plan: true` - the handler distills via `distill_approved_plan` and best-effort writes the git-ignored `.harness_approved_plan.md` handoff artifact before the unchanged continuation routing.
 - **Queue wiring** (default `architect_enqueue`): `architect_compiler.append_queue_entry` against `projects_queue.json`, deduped by exact path; `run_now: true` additionally spawns `queue_runner.py` detached via the module-level `spawn_queue_runner` seam.
+- **Publish wiring** (T52, §14.7, default `architect_publish_blueprints`): the Studio's Publish Blueprints button force-stages the target's existing blueprints (`git add -f`) and commits them locally on the active branch - never pushes; the pre-stage `write_guard.check_repo_hygiene` scan maps any finding to `423 write_guard_blocked` before a single git call runs.
 - The four handler defaults are module-level functions so tests monkeypatch them; the default chat wiring imports `chat_completion`, `ensure_server`, `resolve_endpoint` into the dashboard namespace for the same reason.
 
 ### 8.2 `architect_compiler.py` — the 3-stage offline compiler (ticket T13)
@@ -346,6 +348,7 @@ Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tes
 - `.gitignore` — the §0 bootstrap entries plus every runtime artifact the harness writes into a project root: `harness_config.json` + `projects_queue.json` (the real config/queue are never committed), `.harness_state.json`, `.harness_runtime.json`, `.harness_merge_state.json`, `.harness_analytics.json`, `.harness_expansion.json`, `.harness_visual_qa.json`, `.harness_approved_plan.md`, `.harness_attempts/`, `.harness_backups/`, `.worktrees/`, `MORNING_REPORT.md`, `LESSONS.md`, `VISUAL_QA_REPORT.md`, `EXPANSION_ROADMAP.md`, `*.tmp`, `*.log`. T15 established the list, T44 extended it, and T50 added `.harness_approved_plan.md` under explicit ticket scope - release/hygiene tickets (T15, T44, plus the T50 artifact entry) are the only ones allowed to modify the bootstrap file.
 - `harness_config.example.json` — the full default config mirroring §2; it must load cleanly through `config.load_config`.
 - `CONTRIBUTING.md` — venv bootstrap, config setup, the Two-Step TDD convention, the §6 invariants summary, worktree flow, Studio pointer.
+- Fork etiquette (T52, §14.7) — on external/forked targets the harness blueprints stay local-only via `.git/info/exclude` (never the fork's committed `.gitignore`), and the opt-in publish action commits locally with `git add -f` and never pushes, so upstream diffs stay clean source; beard-harness's own tracked blueprints and the `.gitignore` list above are unchanged.
 ## 10. v3 Studio & Monitor (tickets T16–T20)
 
 The v3 upgrades add live runtime control and a safer compile path without
@@ -852,6 +855,55 @@ zero-mutation.
 - **Protocol + loop.** `file_tools_prompt_block()` documents the `<read_request>{"files": ["path:start-end"], "grep": "symbol"}</read_request>` protocol and joins the system prompt only when the target is an existing directory (the `target_path=None` system message stays byte-identical to `ARCHITECT_SYSTEM_PROMPT`, §11.4). `extract_read_request` parses the first block (malformed/empty → `None`, never raises; garbage entries survive so the formatter can note them back); `format_read_result_block` executes the request read-only (per-item failures become inline notes for model self-correction), wraps the excerpts in `<workspace_read_result>` with a continue-instruction, and clips the whole block via `boa.clip(..., READ_RESULT_CLIP=9000, 0)`. Inside `architect_chat_send`, up to `MAX_CHAT_READ_ROUNDS = 3` rounds run (≤ 4 seam calls): each round appends the assistant turn plus the result block as a user turn and re-calls `_planner_chat_completion`; `<read_request>` blocks are always stripped from the returned reply (`strip_read_request` is a no-op on untagged text, so the frozen `out == "reply"` pins hold).
 - **Direct-structured-prompt fast path.** `ARCHITECT_SYSTEM_PROMPT` gains one additive clause: a user-pasted complete structured specification (explicit requirements, scope files, or milestones) satisfies discovery - verify signatures via the read tools when a folder is active, then immediately emit the consensus-framed specification block so the Approved Plan Card (§14.5) appears at once. Every frozen prompt pin survives verbatim (substring pins incl. `never jump to a finished specification`, and the `clarifying` < CONSENSUS_OPENING < CONSENSUS_CLOSING ordering).
 - **Bounds.** No new routes, ids, HTML, or i18n keys (the loop is pure backend); the route response stays `{"reply": str}`; the frozen one-arg seam shape (§11.4) is untouched; grep prunes dot-directories and skips symlinked files, binaries, and oversized files so the chat window stays fast.
+
+### 14.7 Fork blueprint isolation + opt-in local publishing (T52)
+
+Upstream-friendly fork etiquette: harness blueprints stay local-only in
+external repos by default, and publishing them is an explicit, local-only,
+human opt-in.
+
+- **Local-only isolation (`configure_local_blueprint_exclude`).** For
+  external targets the harness appends `BLUEPRINT_FILES`
+  (`ARCHITECTURE.md`, `tasks.json`, `LESSONS.md`) to `.git/info/exclude`
+  - never the fork's committed `.gitignore`, so upstream PR diffs stay
+  clean source while the agentic coders keep reading and updating the
+  blueprints on disk. Activation is fork-only: an `[remote "upstream"]`
+  in `.git/config` (auto-detected) or `keep_blueprints_local=True`.
+  The write is idempotent (pre-existing lines preserved, atomic via
+  `atomic_write_text`), creates `.git/info/` when missing, and resolves
+  `.git`-as-file `gitdir:` pointers (absolute or relative) for linked
+  worktrees. beard-harness itself is never altered - the
+  `detect_harness_self_target` sentinel gate short-circuits with a
+  `self-target` no-op - and every non-activating case (disabled,
+  not-a-fork, no-git, broken layouts) is a status-dict no-op that never
+  raises.
+- **Opt-in publishing (`publish_blueprints_to_branch`).** The explicit
+  counterpart: `write_guard.check_repo_hygiene` scans the target first -
+  any finding raises `WriteGuardError` (route: `423
+  write_guard_blocked`) before a single git call runs - then `git add -f`
+  stages only the existing blueprints, a `git status --porcelain` check
+  skips empty commits, and `git commit -m "docs: publish validated
+  beard-harness blueprints"` lands on the ACTIVE branch. The no-push
+  invariant is absolute: only `add`/`status`/`commit` ever run, no remote
+  is touched, and the human worktree-to-main merge gate (§3/§15.1)
+  stays intact. Git failures return `commit_workflow_branch`-style
+  `{"ok": false, "error"}` dicts; the function never raises for them.
+- **Route + Studio surface.** `POST /api/architect/publish-blueprints`
+  (seam `architect_publish_blueprints`, out of `__all__` per the
+  `architect_expand_scope` precedent): `400` missing/invalid
+  `target_path`, `423` hygiene-blocked, `502` general, `200` dict
+  passthrough (an `ok=false` no-op reason is a valid 200, §8.1). The
+  build card gains `#publish-blueprints-btn` (`.secondary`,
+  `data-i18n="publish_blueprints"`) beside `#compile-btn`;
+  `publishBlueprints()` reuses `#compile-output`, shows
+  `showWriteGuardModal` on 423, and performs no `chatHistory` resets.
+  The `publish_blueprints` key lands in all three catalogs (en/de/es),
+  keeping the frozen symmetry pin exact.
+- **Bounds.** No new DOM ids beyond the button; `write_guard.py` and the
+  `GUARDED_*` tuples are untouched; beard-harness's own `.gitignore`
+  list (§9) is unchanged; the exclude file is git-local by definition,
+  so nothing about the fork's committed tree changes until the user
+  publishes.
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 

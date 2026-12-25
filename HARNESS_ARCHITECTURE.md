@@ -147,3 +147,24 @@ them.
 - The user-pasted-complete-spec fast path is an additive
   `ARCHITECT_SYSTEM_PROMPT` clause that preserves every frozen substring
   and ordering pin; T51 ships no new routes, ids, or HTML.
+
+## 12. Fork & publish etiquette (ARCHITECTURE.md §14.7)
+
+- These rules govern the harness's behavior toward EXTERNAL (forked)
+  compile targets; the self-upgrade preamble above still applies to
+  beard-harness itself, which the self-target sentinel gate exempts.
+- `configure_local_blueprint_exclude` never modifies a fork's
+  `.gitignore` (committed, PR-visible) and never touches beard-harness:
+  blueprints are hidden locally via `.git/info/exclude` (idempotent,
+  pre-existing lines preserved, linked-worktree `gitdir:` files
+  resolved), so upstream diffs stay clean source and tests.
+- `publish_blueprints_to_branch` is the explicit human opt-in: the
+  hygiene scan runs first (findings raise `WriteGuardError`, route 423),
+  then `git add -f` stages the existing blueprints and a local commit
+  ("docs: publish validated beard-harness blueprints") lands on the
+  active branch. The no-push invariant is absolute: zero push/remote
+  commands, and the worktree-to-main merge gate stays human.
+- The Studio surface is additive: `#publish-blueprints-btn` +
+  `publishBlueprints()` + the `publish_blueprints` i18n key in en/de/es
+  (catalog symmetry intact); no new DOM ids beyond the button, and the
+  frozen UI-integrity/i18n/ux gates stay green without edits.

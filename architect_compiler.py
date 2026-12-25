@@ -1077,6 +1077,138 @@ def strip_read_request(text):
     return _READ_REQUEST_RE.sub("", text).strip()
 
 
+# T52 (§14.7): upstream-friendly fork etiquette - local-only blueprint
+# isolation plus opt-in local publishing. beard-harness itself is never
+# altered (self-target sentinel gate) and a fork's .gitignore is never
+# touched: .git/info/exclude is local-only, and publishing is an
+# explicit human opt-in that commits locally - it never pushes.
+BLUEPRINT_FILES = ("ARCHITECTURE.md", "tasks.json", "LESSONS.md")
+PUBLISH_COMMIT_MESSAGE = "docs: publish validated beard-harness blueprints"
+_UPSTREAM_REMOTE_RE = re.compile(r'\[remote\s+"upstream"\]')
+
+
+def _has_upstream_remote(target_dir):
+    """True when the target's .git/config declares an upstream remote."""
+    try:
+        text = (Path(str(target_dir)) / ".git" / "config").read_text(
+            encoding="utf-8", errors="replace")
+    except (OSError, TypeError, ValueError):
+        return False
+    return bool(_UPSTREAM_REMOTE_RE.search(text))
+
+
+def _resolve_gitdir(target_dir):
+    """The repo's git directory: ``.git`` as a directory, or the target
+    of a ``.git`` gitdir: file (linked worktrees). None when the target
+    has no repo layout at all."""
+    root = Path(str(target_dir or "").strip())
+    dot_git = root / ".git"
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        text = ""
+        try:
+            text = dot_git.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+        for line in text.splitlines():
+            if line.startswith("gitdir:"):
+                gitdir = Path(line[len("gitdir:"):].strip())
+                if not gitdir.is_absolute():
+                    gitdir = root / gitdir
+                return gitdir
+    return None
+
+
+def configure_local_blueprint_exclude(target_dir, enabled=True,
+                                      keep_blueprints_local=False):
+    """Idempotently hide harness blueprints from git status/diffs in
+    EXTERNAL (forked) targets via .git/info/exclude (T52, §14.7).
+
+    beard-harness itself is never altered (self-target sentinel gate)
+    and .gitignore is never modified - the exclude file is local-only,
+    so upstream PR diffs stay clean source while the agentic coders
+    keep reading and updating the blueprints on disk. Activation: an
+    [remote "upstream"] in .git/config, or keep_blueprints_local=True.
+    Status-dict no-ops (never raises) for self-targets, disabled
+    calls, non-fork repos, and non-repo targets.
+    """
+    root = Path(str(target_dir or "").strip())
+    if detect_harness_self_target(root):
+        return {"ok": True, "configured": False, "reason": "self-target"}
+    if not enabled:
+        return {"ok": True, "configured": False, "reason": "disabled"}
+    if not (keep_blueprints_local or _has_upstream_remote(root)):
+        return {"ok": True, "configured": False, "reason": "not-a-fork"}
+    gitdir = _resolve_gitdir(root)
+    if gitdir is None:
+        return {"ok": True, "configured": False, "reason": "no-git"}
+    exclude = gitdir / "info" / "exclude"
+    try:
+        existing = exclude.read_text(encoding="utf-8", errors="replace") \
+            if exclude.is_file() else ""
+        (gitdir / "info").mkdir(parents=True, exist_ok=True)
+        present = {ln.strip() for ln in existing.splitlines()}
+        added = [name for name in BLUEPRINT_FILES if name not in present]
+        if added:
+            chunk = existing
+            if chunk and not chunk.endswith("\n"):
+                chunk += "\n"
+            atomic_write_text(exclude, chunk + "\n".join(added) + "\n")
+        return {"ok": True, "configured": True, "added": added,
+                "exclude": str(exclude)}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def publish_blueprints_to_branch(target_dir, run_cmd=None):
+    """Force-stage the existing blueprints and commit them LOCALLY on
+    the active branch (T52, §14.7) - the explicit opt-in counterpart
+    to configure_local_blueprint_exclude. write_guard.check_repo_hygiene
+    runs before staging; any finding raises WriteGuardError (route:
+    423). NO-PUSH INVARIANT: only git add/status/commit ever run here -
+    never push, never remotes; the human worktree-to-main merge gate
+    stays intact. Returns commit_workflow_branch-style dicts; never
+    raises for git failures.
+    """
+    run = run_cmd or default_run_cmd
+    target = os.path.expanduser(str(target_dir).strip())
+    if not target or not os.path.isdir(target):
+        return {"ok": False,
+                "error": "target_dir is not an existing directory"}
+    findings = write_guard.check_repo_hygiene(target)
+    if findings:
+        raise write_guard.WriteGuardError(
+            "repo hygiene scan found %d violation(s); publish refused - "
+            "first finding: %s" % (len(findings), findings[0]))
+    existing = [name for name in BLUEPRINT_FILES
+                if (Path(target) / name).is_file()]
+    if not existing:
+        return {"ok": True, "committed": False,
+                "reason": "no blueprint files present"}
+    try:
+        rc, out = run(["git", "add", "-f", "--"] + existing,
+                      cwd=target, timeout=180)
+        if rc != 0:
+            return {"ok": False, "error": out.strip() or "git add -f failed"}
+        rc, out = run(["git", "status", "--porcelain", "--"] + existing,
+                      cwd=target, timeout=180)
+        if rc != 0:
+            return {"ok": False, "error": out.strip() or "git status failed"}
+        if not out.strip():
+            return {"ok": True, "committed": False,
+                    "reason": "blueprints already committed",
+                    "files": existing}
+        rc, out = run(["git", "commit", "-m", PUBLISH_COMMIT_MESSAGE],
+                      cwd=target, timeout=180)
+        if rc != 0:
+            return {"ok": False, "error": out.strip() or "git commit failed"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "committed": True, "files": existing,
+            "message": PUBLISH_COMMIT_MESSAGE}
+
+
 APPROVED_PLAN_FILE = ".harness_approved_plan.md"
 
 _DISTILL_NOISE_RES = (
