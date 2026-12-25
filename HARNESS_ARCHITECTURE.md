@@ -279,3 +279,23 @@ them.
   (Architecture, Task Plan, Red Tests) while building in an isolated
   worktree, and a failed stage reports exactly which stage failed plus
   concrete recovery advice.
+
+## 18. Vision baseline & drift-proof vision documents (T58)
+
+(ARCHITECTURE.md §14.13)
+
+- **A committed baseline, a private document.** BASE_VISION.md is the
+  readable guide + worked example every project's VISION.md is created
+  from; your project's VISION.md stays git-ignored and personal.
+- **Deterministic format.** The four sections, the '# Project Vision'
+  title, the '- [ ]' ship-criteria checkboxes (3-5) and the '- '
+  non-goal bullets (2-4) are a single format contract shared by the
+  guide, the prompts, and the parser - so small local models produce
+  valid documents every time.
+- **Drift repair.** Minor formatting drift in a conversational vision
+  update (numbered headings, star bullets) is repaired automatically
+  before saving; anything unrepairable is saved as-is rather than
+  refused.
+- **Onboarding.** A brand-new project is walked through all four
+  sections in plain language; an imported project's README-seeded
+  draft is confirmed or refined with you before building.

@@ -923,6 +923,11 @@ _STUDIO_VISION_CLIP = 3000
 _STUDIO_ARCH_CLIP = 3950
 _STUDIO_REPO_MAP_CLIP = 3000
 _STUDIO_LESSONS_CLIP = 2000
+# T58 (§14.13): the dashboard appends the frozen T51 tools block (724
+# chars) plus two join separators after studio_context_block, and the
+# frozen bounded-test formula budgets the whole system message - so the
+# vision guidance tails only ride within this reserve-aware headroom.
+_CHAT_TOOLS_RESERVE = 728
 
 
 def compute_studio_context_budget(context_window):
@@ -1001,6 +1006,50 @@ VISION_UPDATE_PROTOCOL = (
     "automatically and stripped from your visible reply - never show the "
     "tags to the user."
 )
+# T58 (§14.13): the vision baseline - the committed human guide
+# (BASE_VISION.md) mirrors this machine contract verbatim (test-enforced
+# sync), and every generation/onboarding/update path carries it so any
+# model's output is parser-valid.
+VISION_FORMAT_GUIDE = (
+    "VISION.md format contract:\n"
+    "- Start with the title line '# Project Vision'.\n"
+    "- Exactly these four level-2 headings, verbatim, in order:\n"
+    "  1. ## Core Purpose\n"
+    "  2. ## Target Users & Scale Tier\n"
+    "  3. ## In-Scope MVP / v1.0 Ship Criteria\n"
+    "  4. ## Explicit Non-Goals (Scope Boundaries)\n"
+    "- Ship criteria: 3-5 concrete '- [ ] ...' checkbox lines.\n"
+    "- Non-goals: 2-4 '- ...' bullet lines.\n"
+    "- Everything else is plain prose; never emit prompt tags."
+)
+VISION_ONBOARDING_GUIDE = (
+    "Vision onboarding: ask the user about all four VISION.md sections "
+    "in plain language before drafting -\n"
+    "- Core Purpose: what is this for, in one or two sentences?\n"
+    "- Target Users & Scale Tier: who uses it, how many at once, and "
+    "what comfort or accessibility needs should it honor?\n"
+    "- In-Scope MVP / v1.0 Ship Criteria: 3-5 checkable '- [ ]' "
+    "outcomes.\n"
+    "- Explicit Non-Goals (Scope Boundaries): 2-4 promises it will "
+    "NOT do.\n"
+    "Then synthesize the document via <vision_update>."
+)
+SEEDED_VISION_CONFIRM_CUE = (
+    "<seeded_vision>This VISION.md was auto-seeded from the workspace "
+    "(README/repo map) and still contains placeholder text. Ask the "
+    "user to confirm or refine each section - purpose, target users "
+    "and scale, ship criteria, non-goals - and save the refined "
+    "document via <vision_update> before building.</seeded_vision>"
+)
+# Synced with the _fallback_vision_sections / _render_vision_md
+# placeholders so a seeded draft always draws the confirm-or-refine cue.
+_VISION_SEED_MARKERS = (
+    "(no description yet",
+    "(who uses this project",
+    "(refine with the Systems Architect)",
+    "(list what this project will explicitly NOT do)",
+    "(describe this with the Systems Architect)",
+)
 _VISION_UPDATE_RE = re.compile(r"<vision_update>(.*?)</vision_update>",
                                re.DOTALL)
 _VISION_VERDICT_RE = re.compile(
@@ -1073,6 +1122,56 @@ def _parse_vision_md(text):
     return sections
 
 
+_VISION_ANY_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+_VISION_CHECKBOX_RE = re.compile(r"^\s*[*\-]\s*\[\s*([ xX])\s*\]")
+
+
+def normalize_vision_md(raw_md):
+    """Canonical VISION.md text for ``raw_md``, or None when unrepairable
+    (T58, §14.13).
+
+    Pure formatting repair for small-model drift: numbered or deep
+    canonical headings ('## 1. Core Purpose', '### Target Users & Scale
+    Tier') are normalized to the canonical '## <section>' shape and
+    checkbox markers ('* [ ]', '-[x]') to '- [ ]' / '- [x]'; body prose
+    is never rewritten. Returns the rendered canonical document only
+    when all four sections validate with at least one ship criterion,
+    else None so callers fall back cleanly. Never raises.
+    """
+    if not isinstance(raw_md, str) or not raw_md.strip():
+        return None
+    canon = {_section_key(name): name for name in VISION_SECTIONS}
+    out_lines = []
+    title_seen = False
+    for line in raw_md.split("\n"):
+        heading = _VISION_ANY_HEADING_RE.match(line)
+        if heading:
+            text = heading.group(2).strip()
+            if text.lower() == "project vision":
+                title_seen = True
+                out_lines.append("# Project Vision")
+                continue
+            key = _section_key(text)
+            if key in canon:
+                out_lines.append("## " + canon[key])
+                continue
+            out_lines.append(line)
+            continue
+        checkbox = _VISION_CHECKBOX_RE.match(line)
+        if checkbox:
+            mark = "x" if checkbox.group(1).lower() == "x" else " "
+            out_lines.append("- [%s]%s" % (mark, line[checkbox.end():]))
+            continue
+        out_lines.append(line)
+    if not title_seen:
+        out_lines.insert(0, "# Project Vision")
+        out_lines.insert(1, "")
+    sections = _parse_vision_md("\n".join(out_lines))
+    if not sections:
+        return None
+    return _render_vision_md(sections)
+
+
 def _vision_seed_description(target_dir):
     """README/repo-map hints for the deterministic bootstrap (T53)."""
     root = Path(str(target_dir or "").strip())
@@ -1135,10 +1234,15 @@ def generate_vision_md(project_description, target_dir=None, chat_fn=None):
                 + "; ".join(VISION_SECTIONS)
                 + ".\nThe In-Scope MVP section must list 3-5 checkable "
                 "criteria as '- [ ] ...' lines. Plain language, no filler."
-                "\nProject description: "
+                "\n" + VISION_FORMAT_GUIDE
+                + "\nProject description: "
                 + (description or "(none - infer from the workspace)")
                 + "\n")
-            sections = _parse_vision_md(str(chat_fn(prompt) or ""))
+            # T58 (§14.13): repair small-model drift before parsing; an
+            # unrepairable reply still falls back to the template.
+            reply_text = str(chat_fn(prompt) or "")
+            sections = _parse_vision_md(normalize_vision_md(reply_text)
+                                        or reply_text)
         except Exception:
             sections = None
         if sections:
@@ -1349,16 +1453,10 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
         return boa.clip(text, int(base * _scale), 0)
 
     ctx = load_existing_context(str(root)) or {}
+    header = ("<workspace_context>\nThe user pointed this chat at an existing "
+              "project folder; use the live context below, not pasted "
+              "files:\n")
     parts = []
-    # T53 (§14.8): the north-star leads - inject the living vision when it
-    # exists, otherwise the first-turn missing-vision onboarding cue.
-    vision = load_vision_md(str(root))
-    if vision.strip():
-        parts.append("<project_vision>\n"
-                     + _section_clip(_STUDIO_VISION_CLIP, vision.strip())
-                     + "\n" + VISION_UPDATE_PROTOCOL + "\n</project_vision>")
-    else:
-        parts.append(MISSING_VISION_BLOCK)
     if isinstance(ctx.get("architecture_md"), str):
         parts.append("<existing_architecture>\n"
                      + _section_clip(_STUDIO_ARCH_CLIP,
@@ -1388,11 +1486,34 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     rules = _rules_block(_layers)
     if rules:
         parts.append(rules.strip())
+    # T53 (§14.8): the north-star leads - T58 builds it last so the
+    # guidance-tail budget decision sees the full rest-of-block size.
+    # T58 (§14.13): the format contract / onboarding / confirm tails
+    # ride only when the frozen bounded-test headroom allows (the
+    # dashboard appends the frozen T51 tools block after this block);
+    # a tight workspace degrades to the frozen T53/T47 shapes verbatim.
+    vision = load_vision_md(str(root))
+    _base = len(header + "\n\n".join(parts) + "\n") + 2
+    _headroom = max_chars + len(boa.MIDDLE_SEPARATOR) - _CHAT_TOOLS_RESERVE
+    if vision.strip():
+        _head = ("<project_vision>\n"
+                 + _section_clip(_STUDIO_VISION_CLIP, vision.strip())
+                 + "\n" + VISION_UPDATE_PROTOCOL)
+        _tail = "\n" + VISION_FORMAT_GUIDE
+        if any(marker in vision for marker in _VISION_SEED_MARKERS):
+            _tail += "\n" + SEEDED_VISION_CONFIRM_CUE
+        _tail += "\n</project_vision>"
+        if _base + len(_head) + len(_tail) > _headroom:
+            _tail = "\n</project_vision>"
+        parts.insert(0, _head + _tail)
+    else:
+        _tail = ("\n" + VISION_ONBOARDING_GUIDE
+                 + "\n" + VISION_FORMAT_GUIDE)
+        if _base + len(MISSING_VISION_BLOCK) + len(_tail) > _headroom:
+            _tail = ""
+        parts.insert(0, MISSING_VISION_BLOCK + _tail)
     if not parts:
         return ""
-    header = ("<workspace_context>\nThe user pointed this chat at an existing "
-              "project folder; use the live context below, not pasted "
-              "files:\n")
     return boa.clip(header + "\n\n".join(parts) + "\n", max_chars, 0)
 
 

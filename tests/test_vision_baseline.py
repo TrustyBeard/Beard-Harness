@@ -136,13 +136,18 @@ def test_base_vision_walks_through_all_four_sections():
 # --- B. normalize_vision_md: deterministic drift repair -----------------------
 
 def test_normalize_repairs_numbered_headings():
-    out = ac.normalize_vision_md(_drifted_vision("MARKER-V58-N"))
+    drifted = _drifted_vision("MARKER-V58-N") + (
+        "\n## Appendix (draft notes)\nignore me\n")
+    out = ac.normalize_vision_md(drifted)
     assert out is not None
     assert "## Core Purpose" in out and "## 1. Core Purpose" not in out
     assert "## Target Users & Scale Tier" in out
     assert "## In-Scope MVP / v1.0 Ship Criteria" in out
     assert "## Explicit Non-Goals (Scope Boundaries)" in out
     assert "MARKER-V58-N purpose." in out  # body prose never rewritten
+    # Non-canonical headings survive the repair pass but the rendered
+    # canonical document keeps only the four contract sections.
+    assert "## Appendix (draft notes)" not in out
 
 
 def test_normalize_repairs_checkbox_markers():
@@ -297,6 +302,36 @@ def test_block_bounded_with_guides(tmp_path):
     block = ac.studio_context_block(str(proj))
     assert block
     assert len(block) <= ac.STUDIO_CONTEXT_CLIP + len(boa.MIDDLE_SEPARATOR)
+
+
+def test_guidance_degrades_when_frozen_bound_is_tight(tmp_path):
+    # A huge ARCHITECTURE.md + LESSONS.md fill the block past the frozen
+    # bounded-test headroom (the T51 tools block reserves 728 chars):
+    # the verbatim T53/T47 shapes stay and the guidance tails drop out.
+    tight = tmp_path / "tight"
+    tight.mkdir()
+    (tight / "ARCHITECTURE.md").write_text("## 1. Overview\n" + "X" * 50000,
+                                           encoding="utf-8")
+    (tight / "LESSONS.md").write_text("L" * 50000, encoding="utf-8")
+    block = ac.studio_context_block(str(tight))
+    assert ac.MISSING_VISION_BLOCK in block  # frozen cue still leads
+    assert ac.VISION_FORMAT_GUIDE not in block  # guidance degrades away
+    assert ac.VISION_ONBOARDING_GUIDE not in block
+    assert len(block) <= ac.STUDIO_CONTEXT_CLIP + len(boa.MIDDLE_SEPARATOR)
+    # The existing-vision branch degrades the same way: the protocol
+    # clause survives, the format contract / cue tails drop out.
+    tight2 = tmp_path / "tight2"
+    tight2.mkdir()
+    (tight2 / "ARCHITECTURE.md").write_text("## 1. Overview\n" + "X" * 50000,
+                                            encoding="utf-8")
+    (tight2 / "VISION.md").write_text(
+        _canonical_vision("MARKER-V58-TIGHT") + "X" * 50000,
+        encoding="utf-8")
+    block2 = ac.studio_context_block(str(tight2))
+    assert "MARKER-V58-TIGHT" in block2  # the vision still leads
+    assert ac.VISION_UPDATE_PROTOCOL in block2
+    assert ac.VISION_FORMAT_GUIDE not in block2
+    assert len(block2) <= ac.STUDIO_CONTEXT_CLIP + len(boa.MIDDLE_SEPARATOR)
 
 
 # --- E. dashboard <vision_update> save seam (T58) ------------------------------

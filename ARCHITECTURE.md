@@ -1113,6 +1113,44 @@ headings, and the two-click approve-then-build friction.
   `.join("\n")`, `studioMode === "plan"`, `approvedPlanMessages.map`, and
   the exactly-two `chatHistory = []` occurrences) are preserved.
 
+### 14.13 Vision baseline: BASE_VISION.md guide, format contract & drift-proof saves (T58)
+
+- **Committed baseline guide.** `BASE_VISION.md` joins the repo as the
+  human-readable baseline for every project's private, git-ignored
+  VISION.md: a plain-language walkthrough of the four canonical
+  sections, a deterministic **Format Contract** section that mirrors
+  `architect_compiler.VISION_FORMAT_GUIDE` verbatim (test-enforced
+  doc↔code sync), and a complete parser-valid worked example.
+- **Drift-proof normalization.** `normalize_vision_md(raw_md)` is a
+  pure repair pass for small-model output: numbered/deep canonical
+  headings (`## 1. Core Purpose`, `### Core Purpose`) normalize to the
+  canonical `## <section>` shape, checkbox markers (`* [ ]`, `-[x]`)
+  canonicalize, a missing `# Project Vision` title is added, and body
+  prose is never rewritten. It returns the rendered canonical document
+  only when all four sections validate with at least one ship
+  criterion, else `None`. `generate_vision_md` parses the normalized
+  reply (template fallback unchanged) and its prompt carries the
+  format contract; the dashboard `<vision_update>` save seam writes
+  `normalize_vision_md(update) or update` — an unrepairable payload
+  falls back to the raw text, preserving every frozen T53 save pin.
+- **Full four-section onboarding.** `studio_context_block` keeps the
+  verbatim `MISSING_VISION_BLOCK` untouched and appends
+  `VISION_ONBOARDING_GUIDE` (plain-language questions for all four
+  sections) plus the format contract; the existing-vision branch
+  carries the format contract after the protocol clause, so every
+  conversational update is parser-valid.
+- **Seeded-draft confirmation.** When the vision still carries
+  bootstrap placeholders (`_VISION_SEED_MARKERS`, synced with
+  `_fallback_vision_sections`/`_render_vision_md`), the
+  `<seeded_vision>` cue asks the Architect to confirm or refine each
+  section with the user before building. `bootstrap_vision_md` itself
+  stays deterministic (frozen three-reply iterators intact).
+- **Bounds.** Guidance tails are headroom-aware: they ride only when
+  the frozen bounded-test formula leaves room beside the T51 tools
+  block (`_CHAT_TOOLS_RESERVE`), and a tight workspace degrades to the
+  verbatim T53/T47 shapes; the final `boa.clip` bound and the T54
+  proportional scaling are unchanged.
+
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
 ### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)

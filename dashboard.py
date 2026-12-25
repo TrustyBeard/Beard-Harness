@@ -1069,7 +1069,13 @@ def architect_chat_send(messages, role=None, target_path=None):
                 update = _ac.extract_vision_update(reply)
                 if update is not None:
                     try:
-                        _ac.write_vision_md(target_dir, update)
+                        # T58 (§14.13): repair minor model formatting
+                        # drift before saving; an unrepairable payload
+                        # falls back to the raw text (frozen T53
+                        # behavior - never refused, never crashed on).
+                        _ac.write_vision_md(
+                            target_dir,
+                            _ac.normalize_vision_md(update) or update)
                     except Exception:
                         pass
                 reply = _ac.strip_vision_update(reply)
