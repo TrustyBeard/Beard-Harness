@@ -804,3 +804,60 @@ def test_fingerprint_breaker_different_failures_continue(tmp_path, _seams, monke
     ok, detail, attempts = harness.execute_ticket(cfg, wt, t)
     assert ok is True
     assert len(attempts) == 3
+
+
+# --- T49: chat_completion max_tokens wiring (real seam, faked urlopen) ------
+
+
+class _FakeUrlopen:
+    """Captures the outgoing Request; replies with a canned completion."""
+
+    def __init__(self):
+        self.requests = []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append(req)
+
+        class _Resp:
+            def read(_self):
+                return b'{"choices": [{"message": {"content": "reply"}}]}'
+
+            def __enter__(_self):
+                return _self
+
+            def __exit__(_self, *exc):
+                return False
+
+        return _Resp()
+
+
+def test_chat_completion_sends_max_tokens_when_set(monkeypatch):
+    import json as _json
+    fake = _FakeUrlopen()
+    monkeypatch.setattr(harness.urllib.request, "urlopen", fake)
+    msgs = [{"role": "user", "content": "hi"}]
+    reply = harness.chat_completion("http://x/v1/chat/completions", "m", msgs,
+                                    max_tokens=32768)
+    assert reply == "reply"
+    assert len(fake.requests) == 1
+    payload = _json.loads(fake.requests[0].data)
+    assert payload["max_tokens"] == 32768
+    assert payload["model"] == "m"
+    assert payload["messages"] == msgs
+    assert payload["temperature"] == 1.0
+    assert payload["top_p"] == 0.95
+
+
+def test_chat_completion_payload_unchanged_without_max_tokens(monkeypatch):
+    import json as _json
+    fake = _FakeUrlopen()
+    monkeypatch.setattr(harness.urllib.request, "urlopen", fake)
+    msgs = [{"role": "user", "content": "hi"}]
+    harness.chat_completion("http://x/v1/chat/completions", "m", msgs)
+    harness.chat_completion("http://x/v1/chat/completions", "m", msgs,
+                            max_tokens=None)
+    assert len(fake.requests) == 2
+    for req in fake.requests:
+        payload = _json.loads(req.data)
+        assert "max_tokens" not in payload
+        assert set(payload) == {"model", "messages", "temperature", "top_p"}

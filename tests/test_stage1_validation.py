@@ -334,3 +334,93 @@ def test_continuation_stage1_truncation_leaves_source_untouched(tmp_path):
     assert ((target / "BASE_ARCHITECTURE.md").read_text(encoding="utf-8")
             == _BASE_MARKER + "\n")
     assert not (target / "tests" / "test_core.py").exists()
+
+
+# --- T49: failed compiles leave no worktree/branch debris (real git) ---------
+
+
+def _branch_exists(target, branch):
+    probe = subprocess.run(["git", "rev-parse", "--verify", "--quiet",
+                            f"refs/heads/{branch}"], cwd=str(target),
+                           capture_output=True)
+    return probe.returncode == 0
+
+
+def _six_fenced():
+    """_six_bare wrapped in one clean ```markdown fence (no inner fences) so
+    Stage-1 extraction succeeds and a later stage is what fails."""
+    return "```markdown\n" + _six_bare() + "```"
+
+
+def test_stage1_failure_removes_worktree_and_empty_branch(tmp_path):
+    target, legacy = _legacy_target(tmp_path)
+    chat = FakeChat(["```markdown\n# Demo\n\n## Overview\nA demo.\n"])
+    out = ac.compile_project_continuation(_COLLECT_CFG, "idea",
+                                          str(target), chat)
+    assert out["ok"] is False and out["errors"][0].startswith("stage 1")
+    assert out["worktree_path"]
+    assert not Path(out["worktree_path"]).exists()
+    assert not _branch_exists(target, out["branch"])
+    # The failed compile never touched the source checkout.
+    assert (target / "ARCHITECTURE.md").read_text(encoding="utf-8") == legacy
+
+
+def test_stage2_failure_removes_worktree_and_empty_branch(tmp_path):
+    target, _legacy = _legacy_target(tmp_path)
+    chat = FakeChat([_six_fenced(), "```json\n{\"tickets\": [broken```"])
+    out = ac.compile_project_continuation(_COLLECT_CFG, "idea",
+                                          str(target), chat)
+    assert out["ok"] is False and out["errors"][0].startswith("stage 2")
+    assert out["worktree_path"]
+    assert not Path(out["worktree_path"]).exists()
+    assert not _branch_exists(target, out["branch"])
+
+
+def test_stage3_failure_removes_worktree_and_empty_branch(tmp_path):
+    target, _legacy = _legacy_target(tmp_path)
+    chat = FakeChat([_six_fenced(), _stage2_reply(), "no file blocks here"])
+    out = ac.compile_project_continuation(_COLLECT_CFG, "idea",
+                                          str(target), chat)
+    assert out["ok"] is False and out["errors"][0].startswith("stage 3")
+    assert out["worktree_path"]
+    assert not Path(out["worktree_path"]).exists()
+    assert not _branch_exists(target, out["branch"])
+
+
+def test_cleanup_failed_worktree_helper_branch_semantics():
+    calls = []
+
+    def make_run(count_out):
+        def run(cmd, cwd=None, timeout=180):
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "rev-list", "--count"]:
+                return 0, count_out
+            return 0, "ok"
+        return run
+
+    wt = "/src/.worktrees/agent-compile-x"
+    br = "agent/compile-x"
+    ac._cleanup_failed_worktree("/src", wt, br, make_run("0"))
+    assert ["git", "worktree", "remove", "--force", wt] in calls
+    assert ["git", "branch", "-D", br] in calls
+
+    calls.clear()
+    ac._cleanup_failed_worktree("/src", wt, br, make_run("3"))
+    assert ["git", "worktree", "remove", "--force", wt] in calls
+    assert not any(c[:2] == ["git", "branch"] for c in calls)
+
+    calls.clear()
+    ac._cleanup_failed_worktree("/src", None, None, make_run("0"))
+    assert calls == []  # in-place mode: nothing to clean
+
+    def boom(cmd, cwd=None, timeout=180):
+        raise RuntimeError("git exploded")
+
+    ac._cleanup_failed_worktree("/src", wt, br, boom)  # must not raise
+
+
+def test_example_config_includes_stage1_max_tokens():
+    example = (Path(__file__).resolve().parents[1]
+               / "harness_config.example.json")
+    data = json.loads(example.read_text(encoding="utf-8"))
+    assert data["stage1_max_tokens"] == 32768
