@@ -108,3 +108,22 @@ them.
   id, no new fetch route, so the §4 UI-integrity gate stays green — and
   the seam call remains signature-checked so frozen one-arg monkeypatches
   keep working (§11.4).
+
+## 10. Plan/Act mode + approved-plan handoff (ARCHITECTURE.md §14.5)
+
+- The Studio defaults to **Plan Mode**: brainstorming is read-only and
+  Build Project Files is gated behind an explicit plan approval, so the
+  stateless compile loop never runs on half-formed chatter.
+- `distill_approved_plan` is deterministic and stdlib-only: it strips
+  greetings, acknowledgements, meta questions, and the CONSENSUS framing
+  lines while preserving bullets, file paths, signatures, constraints, and
+  versions; the consensus block survives verbatim under `## Agreed
+  Specification`, and an empty result falls back to the raw transcript so
+  the handoff can never be worse than the unflagged path.
+- The handoff artifact `.harness_approved_plan.md` is written best-effort
+  into the expanded target and git-ignored (§8 scanner stays clean; the
+  §9 hygiene list records the T50 addition).
+- The approval handoff resets the buffer via `chatHistory.length = 0`,
+  keeping the frozen two-occurrence `chatHistory = []` integrity pin exact;
+  ten i18n keys ship in en/de/es, and no new routes or ids bypass the §4
+  UI-integrity gate.

@@ -873,6 +873,123 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     return boa.clip(header + "\n\n".join(parts) + "\n", max_chars, 0)
 
 
+APPROVED_PLAN_FILE = ".harness_approved_plan.md"
+
+_DISTILL_NOISE_RES = (
+    re.compile(r"^(thanks|thank you|got it|sounds good|cool|great|nice|"
+               r"ok|okay|sure|perfect|all right|alright)\W*$", re.IGNORECASE),
+    re.compile(r"\b(would you like|do you want|shall we|let me know|"
+               r"feel free|happy to)\b", re.IGNORECASE),
+)
+
+_DISTILL_KEEP_RES = (
+    re.compile(r"^\s*([-*]|\d+[.)])\s+"),
+    re.compile(r"\b[\w.-]+\.(py|md|json|ya?ml|txt|js|html|css|toml|ini)\b"),
+    re.compile(r"\b(def|class)\s+\w+|->"),
+    re.compile(r"\b(must|should|never|always|only|avoid|required|require)\b",
+               re.IGNORECASE),
+    re.compile(r"\b\d+(\.\d+)*\b"),
+    re.compile(r"`[^`]+`"),
+)
+
+
+def _distill_noise(line):
+    """True when ``line`` is conversational scaffolding with no content."""
+    stripped = line.strip()
+    if not stripped:
+        return True
+    if CONSENSUS_OPENING in stripped or CONSENSUS_CLOSING in stripped:
+        return True
+    return any(rx.search(stripped) for rx in _DISTILL_NOISE_RES)
+
+
+def _distill_turns(messages):
+    """Normalize the accepted shapes into ``[(role, content), ...]``.
+
+    Accepts ``{role, content}`` dicts, plain strings, or a ``role: content``
+    transcript string; unparseable entries are skipped, never raised on.
+    """
+    turns = []
+    if isinstance(messages, str):
+        messages = messages.split("\n")
+    if not isinstance(messages, (list, tuple)):
+        return turns
+    for item in messages:
+        if isinstance(item, dict):
+            role = item.get("role")
+            content = item.get("content")
+            if isinstance(role, str) and isinstance(content, str):
+                turns.append((role, content))
+        elif isinstance(item, str):
+            text = item.strip()
+            if not text:
+                continue
+            role, sep, rest = text.partition(": ")
+            if sep and role in ("user", "assistant", "system"):
+                turns.append((role, rest))
+            else:
+                turns.append(("user", text))
+    return turns
+
+
+def distill_approved_plan(messages):
+    """Distill a Studio conversation into a clean structured build spec (T50).
+
+    Deterministic, stdlib-only line filter: greetings, acknowledgements,
+    meta questions, and the CONSENSUS framing lines are stripped; bullets,
+    file paths, signatures, constraints, and versions survive; a consensus
+    block between CONSENSUS_OPENING and CONSENSUS_CLOSING is kept verbatim
+    under ``## Agreed Specification``. Returns ``''`` when nothing concrete
+    remains so callers can fall back to the raw transcript.
+    """
+    turns = _distill_turns(messages)
+    if not turns:
+        return ""
+    flat = []
+    for role, content in turns:
+        for line in content.split("\n"):
+            flat.append((role, line))
+    spec_lines, consumed = [], set()
+    start = end = None
+    for i, (_role, line) in enumerate(flat):
+        if start is None and CONSENSUS_OPENING in line:
+            start = i + 1
+        elif start is not None and CONSENSUS_CLOSING in line:
+            end = i
+            break
+    if start is not None and end is not None and end > start:
+        spec_lines = [line for _r, line in flat[start:end]]
+        consumed = set(range(start, end))
+    goal = ""
+    for role, line in flat:
+        if role == "user" and line.strip() and not _distill_noise(line):
+            goal = line.strip()
+            break
+    reqs, seen = [], set()
+    for i, (_role, line) in enumerate(flat):
+        if i in consumed:
+            continue
+        stripped = line.strip()
+        if not stripped or _distill_noise(stripped) or stripped == goal:
+            continue
+        if not any(rx.search(stripped) for rx in _DISTILL_KEEP_RES):
+            continue
+        if stripped in seen:
+            continue
+        seen.add(stripped)
+        reqs.append(stripped)
+    sections = []
+    if goal:
+        sections.append("## Goal\n" + goal)
+    if reqs:
+        sections.append("## Requirements\n" + "\n".join(reqs))
+    if spec_lines:
+        sections.append("## Agreed Specification\n" + "\n".join(spec_lines))
+    if not sections:
+        return ""
+    return "# Approved Plan (distilled)\n\n" + "\n\n".join(sections) + "\n"
+
+
 def commit_workflow_branch(worktree, written, branch, run_cmd=None,
                            message=None):
     """Commit only ``written`` files on the workflow branch in ``worktree``."""

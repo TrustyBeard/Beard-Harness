@@ -134,6 +134,16 @@ I18N_CATALOG = {
         "gui_tester_sub": "Watch a native live walkthrough of every tab and button, then copy the UX prompt for the Architect Studio.",
         "brainstorm": "1. Brainstorm With Systems Architect",
         "clear_chat": "Clear Chat",
+        "studio_mode_plan": "Plan Mode",
+        "studio_mode_act": "Act Mode",
+        "generate_plan_summary": "Generate Plan Summary",
+        "plan_card_title": "Your Approved Plan",
+        "plan_card_goal": "What we are building",
+        "plan_card_files": "Files and modules we will touch",
+        "plan_card_tests": "Tests we will write first",
+        "revise_plan": "Revise Plan",
+        "approve_plan_reset": "Approve Plan & Reset Context to Build",
+        "approval_banner": "Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files",
         "build_files": "2. Build Your Project Files",
         "build_files_sub": "We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.",
         "put_to_work": "3. Put It to Work",
@@ -212,6 +222,16 @@ I18N_CATALOG = {
         "gui_tester_sub": "Sieh dir eine native Live-Führung durch jeden Tab und jede Schaltfläche an und kopiere dann den UX-Prompt für das Architekt-Studio.",
         "brainstorm": "1. Brainstorming mit dem Systemarchitekten",
         "clear_chat": "Chat löschen",
+        "studio_mode_plan": "Plan-Modus",
+        "studio_mode_act": "Akt-Modus",
+        "generate_plan_summary": "Plan-Zusammenfassung erstellen",
+        "plan_card_title": "Dein genehmigter Plan",
+        "plan_card_goal": "Was wir bauen",
+        "plan_card_files": "Dateien und Module, die wir anfassen",
+        "plan_card_tests": "Tests, die wir zuerst schreiben",
+        "revise_plan": "Plan überarbeiten",
+        "approve_plan_reset": "Plan genehmigen & Kontext für den Build zurücksetzen",
+        "approval_banner": "Plan genehmigt - Konversationsdetails bereinigt; Build aus destillierter Spezifikation + Live-Dateien",
         "build_files": "2. Projektdateien erstellen",
         "build_files_sub": "Wir machen aus deiner Idee einen Projektplan, eine Aufgabenliste und automatische Tests. Deine vorhandenen Dateien werden zuerst gesichert.",
         "put_to_work": "3. In Betrieb nehmen",
@@ -290,6 +310,16 @@ I18N_CATALOG = {
         "gui_tester_sub": "Observa un recorrido en vivo por cada pestaña y botón, y luego copia el prompt de UX para el Estudio de Arquitecto.",
         "brainstorm": "1. Lluvia de ideas con el Arquitecto de Sistemas",
         "clear_chat": "Borrar chat",
+        "studio_mode_plan": "Modo de plan",
+        "studio_mode_act": "Modo de acción",
+        "generate_plan_summary": "Generar resumen del plan",
+        "plan_card_title": "Tu plan aprobado",
+        "plan_card_goal": "Lo que vamos a construir",
+        "plan_card_files": "Archivos y módulos que tocaremos",
+        "plan_card_tests": "Pruebas que escribiremos primero",
+        "revise_plan": "Revisar el plan",
+        "approve_plan_reset": "Aprobar el plan y restablecer el contexto para compilar",
+        "approval_banner": "Plan aprobado - ruido de la conversación limpiado; compilación desde la especificación destilada + archivos del espacio de trabajo en vivo",
         "build_files": "2. Crear los archivos del proyecto",
         "build_files_sub": "Convertimos tu idea en un plan, una lista de tareas y pruebas automáticas. Tus archivos existentes se respaldan primero.",
         "put_to_work": "3. Ponerlo en marcha",
@@ -875,6 +905,22 @@ def _studio_context_block(target_path):
         return ""
 
 
+def _write_approved_plan_artifact(target_path, text):
+    """Best-effort runtime handoff artifact (T50, §14.5): the distilled
+    approved plan lands in the target's .harness_approved_plan.md (git
+    ignored) so the build has an auditable on-disk spec. Never raises.
+    """
+    try:
+        import architect_compiler as _ac
+        root = os.path.expanduser(str(target_path).strip())
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, _ac.APPROVED_PLAN_FILE), "w",
+                  encoding="utf-8") as fh:
+            fh.write(str(text))
+    except Exception:
+        pass
+
+
 def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
@@ -964,6 +1010,16 @@ def architect_compile(payload):
     continuation = getattr(_ac, "compile_project_continuation", None)
     if not callable(continuation) or not callable(run_cmd):
         raise RuntimeError("compile_project_continuation unavailable")
+    # T50 (§14.5): an approved-plan handoff distills the snapshot into a
+    # clean build spec first; the raw-transcript path stays frozen.
+    if bool(payload.get("approved_plan")):
+        try:
+            distilled = _ac.distill_approved_plan(transcript)
+        except Exception:
+            distilled = ""
+        if isinstance(distilled, str) and distilled.strip():
+            transcript = distilled
+            _write_approved_plan_artifact(target_path, transcript)
     mode = payload.get("mode")
     if mode not in ("new", "existing"):
         mode = None  # advisory UI state only (§11.4); routing never changes
@@ -2060,6 +2116,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       <div class="card">
         <h2>
           <span data-i18n="brainstorm">1. Brainstorm With Systems Architect</span>
+          <button id="studio-mode-toggle" class="secondary" data-i18n="studio_mode_plan" onclick="toggleStudioMode()">Plan Mode</button>
+          <button id="generate-plan-btn" class="secondary" data-i18n="generate_plan_summary" onclick="generatePlanSummary()">Generate Plan Summary</button>
           <button class="secondary" data-i18n="clear_chat" onclick="askClearChatConfirm()">Clear Chat</button>
         </h2>
         <div id="chat-confirm" class="confirm-panel" style="display:none">
@@ -2076,6 +2134,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           </div>
         </div>
         <div id="consensus-notice" class="status-box" style="display:none">Your architect wrote up the plan. Click Build Project Files to build it, or ask for a plain-language breakdown first.</div>
+        <div id="studio-approval-banner" class="status-box" role="status" aria-live="polite" style="display:none" data-i18n="approval_banner">Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files</div>
+        <div id="studio-plan-card" class="status-box" style="display:none">
+          <h4 data-i18n="plan_card_title">Your Approved Plan</h4>
+          <p class="muted" data-i18n="plan_card_goal">What we are building</p>
+          <div id="plan-goal" class="mono"></div>
+          <p class="muted" data-i18n="plan_card_files">Files and modules we will touch</p>
+          <div id="plan-files" class="mono"></div>
+          <p class="muted" data-i18n="plan_card_tests">Tests we will write first</p>
+          <div id="plan-tests" class="mono"></div>
+          <div class="row">
+            <span id="plan-badge-folder" class="muted"></span>
+            <span id="plan-badge-mode" class="muted"></span>
+            <span id="plan-badge-tasks" class="muted"></span>
+          </div>
+          <div class="row">
+            <button id="revise-plan-btn" class="secondary" data-i18n="revise_plan" onclick="revisePlan()">Revise Plan</button>
+            <button id="approve-plan-btn" class="primary" data-i18n="approve_plan_reset" onclick="approvePlan()">Approve Plan &amp; Reset Context to Build</button>
+          </div>
+        </div>
         <div id="chat-thinking" class="muted" style="display:none">Thinking...</div>
         <div class="field">
           <label for="chat-role">Helper</label>
@@ -2774,6 +2851,82 @@ document.addEventListener("keydown", function (e) {
 });
 document.addEventListener("keyup", function () { typing = false; });
 
+var studioMode = "plan";
+var approvedPlanMessages = [];
+var selfTargetDetected = false;
+
+function setStudioMode(mode) {
+  studioMode = (mode === "act") ? "act" : "plan";
+  var btn = document.getElementById("studio-mode-toggle");
+  if (btn) {
+    btn.textContent = (studioMode === "act") ? "Act Mode" : "Plan Mode";
+    btn.setAttribute("data-i18n", (studioMode === "act") ? "studio_mode_act" : "studio_mode_plan");
+  }
+}
+
+function toggleStudioMode() {
+  setStudioMode(studioMode === "plan" ? "act" : "plan");
+}
+
+function generatePlanSummary() {
+  renderPlanCard();
+}
+
+function estimatePlanTaskCount() {
+  var n = 0;
+  for (var i = 0; i < chatHistory.length; i++) {
+    if (chatHistory[i].role !== "assistant") continue;
+    var lines = String(chatHistory[i].content).split("\n");
+    for (var j = 0; j < lines.length; j++) {
+      if (/^\s*([-*]|\d+[.)])\s+/.test(lines[j])) n++;
+    }
+  }
+  return Math.max(1, Math.min(n, 12));
+}
+
+function renderPlanCard() {
+  var card = document.getElementById("studio-plan-card");
+  if (!card || !chatHistory.length) return;
+  var goal = "";
+  for (var i = 0; i < chatHistory.length; i++) {
+    if (chatHistory[i].role === "user" && String(chatHistory[i].content).trim()) {
+      goal = String(chatHistory[i].content).trim();
+      break;
+    }
+  }
+  if (goal.length > 220) goal = goal.slice(0, 220) + "...";
+  var files = [];
+  var tests = [];
+  var fileRe = /\b[\w.-]+\.(py|md|json|ya?ml|txt|js|html|css|toml|ini)\b/g;
+  var testRe = /\b(tests\/test_\w+\.py|test_\w+\.py)\b/g;
+  for (var i = 0; i < chatHistory.length; i++) {
+    var content = String(chatHistory[i].content);
+    var m;
+    while ((m = fileRe.exec(content)) !== null) {
+      if (files.length < 12 && files.indexOf(m[0]) < 0) files.push(m[0]);
+    }
+    while ((m = testRe.exec(content)) !== null) {
+      if (tests.length < 8 && tests.indexOf(m[0]) < 0) tests.push(m[0]);
+    }
+  }
+  var target = "";
+  var targetEl = document.getElementById("compile-target");
+  if (targetEl) target = targetEl.value.trim();
+  var goalEl = document.getElementById("plan-goal");
+  if (goalEl) goalEl.textContent = goal || "-";
+  var filesEl = document.getElementById("plan-files");
+  if (filesEl) filesEl.textContent = files.length ? files.join(", ") : "-";
+  var testsEl = document.getElementById("plan-tests");
+  if (testsEl) testsEl.textContent = tests.length ? tests.join(", ") : "-";
+  var folderBadge = document.getElementById("plan-badge-folder");
+  if (folderBadge) folderBadge.textContent = "Project Folder: " + (target || "not chosen");
+  var modeBadge = document.getElementById("plan-badge-mode");
+  if (modeBadge) modeBadge.textContent = selfTargetDetected ? "Self-upgrade build" : "Standard build";
+  var tasksBadge = document.getElementById("plan-badge-tasks");
+  if (tasksBadge) tasksBadge.textContent = "About " + estimatePlanTaskCount() + " tasks";
+  card.style.display = "";
+}
+
 var CONSENSUS_OPENING = "Here's the prompt that we're going to use at this time. Don't worry if it looks a bit technical, I can break it down for you if you like.";
 
 function updateConsensusNotice() {
@@ -2787,6 +2940,7 @@ function updateConsensusNotice() {
     }
   }
   notice.style.display = on ? "" : "none";
+  if (on) renderPlanCard();
 }
 
 async function detectSelfTarget() {
@@ -2801,8 +2955,10 @@ async function detectSelfTarget() {
       body: JSON.stringify({target_path: target})
     });
     var data = await resp.json();
+    selfTargetDetected = !!(data && data.self_target);
     badge.style.display = (data && data.self_target) ? "" : "none";
   } catch (e) {
+    selfTargetDetected = false;
     badge.style.display = "none";
   }
 }
@@ -2876,6 +3032,12 @@ function renderChat() {
 
 function clearChat() {
   chatHistory = [];
+  approvedPlanMessages = [];
+  setStudioMode("plan");
+  var banner = document.getElementById("studio-approval-banner");
+  if (banner) banner.style.display = "none";
+  var card = document.getElementById("studio-plan-card");
+  if (card) card.style.display = "none";
   document.getElementById("chat-messages").innerHTML =
     "<div class=\"msg msg-assistant\"><div class=\"msg-role\">Systems Architect</div>" +
     "Conversation cleared. Describe what you want to build next.</div>";
@@ -2892,6 +3054,30 @@ function cancelClearChat() {
 function doClearChat() {
   cancelClearChat();
   clearChat();
+}
+
+function approvePlan() {
+  if (!chatHistory.length) return;
+  approvedPlanMessages = chatHistory.slice();
+  chatHistory.length = 0;
+  setStudioMode("act");
+  var banner = document.getElementById("studio-approval-banner");
+  if (banner) banner.style.display = "";
+  var card = document.getElementById("studio-plan-card");
+  if (card) card.style.display = "none";
+  updateConsensusNotice();
+  var box = document.getElementById("chat-messages");
+  if (box) {
+    box.innerHTML = "<div class=\"msg msg-assistant\"><div class=\"msg-role\">Systems Architect</div>Plan approved - switching to build mode. Press Build Project Files when you are ready.</div>";
+  }
+}
+
+function revisePlan() {
+  var card = document.getElementById("studio-plan-card");
+  if (card) card.style.display = "none";
+  setStudioMode("plan");
+  var input = document.getElementById("chat-input");
+  if (input) input.focus();
 }
 
 async function sendChat() {
@@ -2937,13 +3123,26 @@ async function compileProject() {
     out.innerHTML = "<span class=\"err-text\">Choose a project folder first.</span>";
     return;
   }
-  if (!chatHistory.length) {
+  if (!chatHistory.length && !approvedPlanMessages.length) {
     out.innerHTML = "<span class=\"err-text\">Describe your idea in the chat first so there is something to build from.</span>";
     return;
   }
-  const transcript = chatHistory.map(function (m) {
-    return m.role + ": " + m.content;
-  }).join("\n");
+  if (studioMode === "plan" && !approvedPlanMessages.length) {
+    out.innerHTML = "<span class=\"err-text\">Plan Mode is on: review the plan card and press Approve Plan first, or switch to Act Mode.</span>";
+    return;
+  }
+  let approved_plan = false;
+  let transcript;
+  if (approvedPlanMessages.length) {
+    approved_plan = true;
+    transcript = approvedPlanMessages.map(function (m) {
+      return m.role + ": " + m.content;
+    }).join("\n");
+  } else {
+    transcript = chatHistory.map(function (m) {
+      return m.role + ": " + m.content;
+    }).join("\n");
+  }
   const mode = document.getElementById("compile-mode").value;
   const btn = document.getElementById("compile-btn");
   btn.disabled = true;
@@ -2952,7 +3151,7 @@ async function compileProject() {
     const resp = await fetch("/api/architect/compile", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({transcript: transcript, target_path: target, mode: mode, custom_rules: document.getElementById("custom-arch-apply").checked})
+      body: JSON.stringify({transcript: transcript, target_path: target, mode: mode, approved_plan: approved_plan, custom_rules: document.getElementById("custom-arch-apply").checked})
     });
     const data = await resp.json();
       if (data && data.write_guard_blocked) {

@@ -313,13 +313,14 @@ The single page (§5) carries two tabs: **Monitor** (the live execution view) an
 | Endpoint | Request body | Response |
 |---|---|---|
 | `POST /api/architect/chat` | `{"messages": [{"role", "content"}], "role"?: str, "target_path"?: str}` | `200 {"reply": str}`; `400` malformed body; `502 {"error"}` on model/transport failure (T47: an empty, missing, or non-directory `target_path` still answers 200) |
-| `POST /api/architect/compile` | `{"transcript": [...] or str, "target_path": str}` | `200 {"ok": bool, "errors": [str], "written": [str]}` (`ok=false` is a valid 200 result); `400` missing fields |
+| `POST /api/architect/compile` | `{"transcript": [...] or str, "target_path": str, "approved_plan"?: bool}` | `200 {"ok": bool, "errors": [str], "written": [str]}` (`ok=false` is a valid 200 result); `approved_plan: true` distills the transcript first (§14.5); `400` missing fields |
 | `POST /api/architect/queue` | `{"name": str, "path": str, "priority"?: int, "allow_expansion"?: bool, "run_now"?: bool}` | `200 {"queued": true, "projects": int, "duplicate": bool}`; `400` missing name/path |
 | `POST /api/architect/detect-self` | `{"target_path": str}` | `200 {"self_target": bool}`; `400` bad shape; `405` on GET (§13.5) |
 | `POST /api/architect/custom-architecture` | `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` | read: `200 {"ok", "exists", "content", "seed"}`; write: `200 {"ok", "written"}`; `400` bad shape; `405` on GET (§13.4) |
 
 - **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature. **Context-aware chat (T47, §14.4):** an optional `target_path` is expanded (`os.path.expanduser`, mirrors §14.1) and, when it points at an existing directory, `architect_compiler.studio_context_block` appends a bounded `<workspace_context>` block (existing ARCHITECTURE.md clipped 4000, tasks-status summary, AST repo map clipped 3000, LESSONS.md clipped 2000, plus the active `_rules_block` layers) to the system prompt; `sendChat()` sends the `#compile-target` value and the seam call stays signature-checked (§11.4).
 - **Compile wiring** (default `architect_compile`): `architect_compiler.compile_project` with the planner chat as the stage seam and the default `run_cmd`.
+- **Plan/Act handoff (T50, §14.5):** the Studio carries a `#studio-mode-toggle` (default **Plan Mode**): brainstorming stays read-only and Build Project Files is gated behind explicit plan approval; consensus (or `#generate-plan-btn`) renders the `#studio-plan-card` (goal, planned files, planned red-first test suites, pre-flight badges, Revise/Approve buttons); **Approve** snapshots the turns, switches to Act Mode, clears the buffer via `chatHistory.length = 0`, and the next compile posts the snapshot with `approved_plan: true` - the handler distills via `distill_approved_plan` and best-effort writes the git-ignored `.harness_approved_plan.md` handoff artifact before the unchanged continuation routing.
 - **Queue wiring** (default `architect_enqueue`): `architect_compiler.append_queue_entry` against `projects_queue.json`, deduped by exact path; `run_now: true` additionally spawns `queue_runner.py` detached via the module-level `spawn_queue_runner` seam.
 - The four handler defaults are module-level functions so tests monkeypatch them; the default chat wiring imports `chat_completion`, `ensure_server`, `resolve_endpoint` into the dashboard namespace for the same reason.
 
@@ -342,7 +343,7 @@ Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tes
 ## 9. Open-Source Release Hygiene (ticket T15)
 
 - `LICENSE` — MIT, copyright trustybeard.
-- `.gitignore` — the §0 bootstrap entries plus every runtime artifact the harness writes into a project root: `harness_config.json` + `projects_queue.json` (the real config/queue are never committed), `.harness_state.json`, `.harness_runtime.json`, `.harness_merge_state.json`, `.harness_analytics.json`, `.harness_expansion.json`, `.harness_visual_qa.json`, `.harness_attempts/`, `.harness_backups/`, `.worktrees/`, `MORNING_REPORT.md`, `LESSONS.md`, `VISUAL_QA_REPORT.md`, `EXPANSION_ROADMAP.md`, `*.tmp`, `*.log`. T15 established the list and T44 extended it — release/hygiene tickets (T15, T44) are the only ones allowed to modify the bootstrap file.
+- `.gitignore` — the §0 bootstrap entries plus every runtime artifact the harness writes into a project root: `harness_config.json` + `projects_queue.json` (the real config/queue are never committed), `.harness_state.json`, `.harness_runtime.json`, `.harness_merge_state.json`, `.harness_analytics.json`, `.harness_expansion.json`, `.harness_visual_qa.json`, `.harness_approved_plan.md`, `.harness_attempts/`, `.harness_backups/`, `.worktrees/`, `MORNING_REPORT.md`, `LESSONS.md`, `VISUAL_QA_REPORT.md`, `EXPANSION_ROADMAP.md`, `*.tmp`, `*.log`. T15 established the list, T44 extended it, and T50 added `.harness_approved_plan.md` under explicit ticket scope - release/hygiene tickets (T15, T44, plus the T50 artifact entry) are the only ones allowed to modify the bootstrap file.
 - `harness_config.example.json` — the full default config mirroring §2; it must load cleanly through `config.load_config`.
 - `CONTRIBUTING.md` — venv bootstrap, config setup, the Two-Step TDD convention, the §6 invariants summary, worktree flow, Studio pointer.
 ## 10. v3 Studio & Monitor (tickets T16–T20)
@@ -814,7 +815,10 @@ jumping to a finished specification on turn 1:
   /api/architect/chat` is in flight and hidden in `finally`.
 - The full multi-turn `chatHistory` (`{role, content}` turns) posts to
   `/api/architect/chat` and is mapped to `role: content` transcript lines
-  for `POST /api/architect/compile`; only `clearChat()` resets it.
+  for `POST /api/architect/compile`; only `clearChat()` (or the T50
+  approved-plan handoff, §14.5 - which snapshots the turns first and
+  resets via `chatHistory.length = 0` so the frozen two-occurrence
+  `chatHistory = []` integrity pin stays exact) resets it.
 
 ### 14.4 Context-aware chat (T47)
 
@@ -822,6 +826,20 @@ jumping to a finished specification on turn 1:
 - The handler passes the raw value through the signature-checked seam call (§11.4); `architect_chat_send(messages, role=None, target_path=None)` expands `~` (mirroring §14.1) and appends `architect_compiler.studio_context_block(target_dir)` to the system prompt.
 - `studio_context_block` is strictly target-relative (T36 isolation): `load_existing_context` artifacts (ARCHITECTURE.md clipped to 4000, a bounded `_tasks_summary` status view, the AST repo map clipped to 3000, LESSONS.md clipped to 2000) plus the active architecture layers via `_rules_block(_load_architecture_layers(...))` — the whole block bounded with `boa.clip(..., STUDIO_CONTEXT_CLIP=9000, 0)`.
 - Empty, missing, or non-directory `target_path` values never fail: the reply is 200 and the system message is byte-identical to `ARCHITECT_SYSTEM_PROMPT` (the frozen one-arg seam shape keeps working).
+
+### 14.5 Plan/Act mode toggle + approved-plan handoff (T50)
+
+Cline-style planning discipline for the Studio: plan read-only first, build
+only after an explicit approval, and hand a distilled spec - never raw chat
+chatter - into the stateless compile/execute loop.
+
+- **Toggle.** `#studio-mode-toggle` (`.secondary`, beside Generate Plan Summary and Clear Chat) flips between **Plan Mode** (default) and **Act Mode** via `toggleStudioMode()`/`setStudioMode(mode)`; the button's `data-i18n` key swaps between `studio_mode_plan`/`studio_mode_act` so language switches relabel it.
+- **Plan-Mode gate.** While `studioMode === "plan"` with no approved snapshot, `compileProject()` refuses with plain-English guidance in `#compile-output` (no fetch): Build Project Files never fires mid-brainstorm.
+- **Approved Plan Card.** `#studio-plan-card` (hidden until rendered) shows the plain-English goal, the planned files/modules, the planned red-first test suites, and three pre-flight badges - Project Folder (the `#compile-target` value), self-upgrade vs standard build (reusing the `detect-self` probe result via `selfTargetDetected`), and an ~N-task estimate (`estimatePlanTaskCount()`). It renders on consensus (inside `updateConsensusNotice()`, keeping the frozen `renderChat()` preamble) or on demand via `#generate-plan-btn`. Buttons: `#revise-plan-btn` (`.secondary`, back to Plan Mode, history intact) and `#approve-plan-btn` (`.primary`, the card's single CTA).
+- **Approval handoff.** `approvePlan()` snapshots `chatHistory` (`approvedPlanMessages = chatHistory.slice()`), resets the buffer via `chatHistory.length = 0` - NOT the frozen two-occurrence `chatHistory = []` literal (the integrity gate pins that count exactly) - switches to Act Mode, shows `#studio-approval-banner`, and resets the message box to a confirmation bubble. `clearChat()` also clears the approved state (full-reset semantics).
+- **Distilled compile handoff.** The next `POST /api/architect/compile` posts the snapshot with `approved_plan: true`; `architect_compile` distills via `architect_compiler.distill_approved_plan(messages)` - deterministic, stdlib-only: accepts `{role, content}` turns, plain strings, or the `role: content` transcript string; strips greetings/acks/meta questions and the CONSENSUS framing lines; preserves bullets, file paths, signatures, constraints, and versions; keeps a consensus block verbatim under `## Agreed Specification`; returns `''` when nothing concrete remains (the handler then keeps the raw transcript - never worse). The distilled spec is also written, best-effort, to the expanded target's `.harness_approved_plan.md` (`APPROVED_PLAN_FILE`, git-ignored, §9). Unflagged compiles stay byte-identical (T30 verbatim pin).
+- **i18n.** Ten new keys (`studio_mode_plan`, `studio_mode_act`, `generate_plan_summary`, `plan_card_title`, `plan_card_goal`, `plan_card_files`, `plan_card_tests`, `revise_plan`, `approve_plan_reset`, `approval_banner`) exist in en/de/es (catalog-completeness gate stays green); dynamic JS feedback strings stay English-hardcoded like the rest of the frontend.
+- **Gates.** No new routes (the handoff reuses `/api/architect/compile` and `detect-self`), no ids outside the HTML, and the frozen marker suites (`test_dashboard_ui_integrity.py`, `test_dashboard_ux.py`, `test_i18n_and_analytics.py`, `test_studio_consensus.py`) stay green.
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 

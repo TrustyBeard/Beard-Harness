@@ -4,6 +4,7 @@ __pycache__/
 *.tmp
 harness_config.json
 .harness_state.json
+.harness_approved_plan.md
 .harness_visual_qa.json
 VISUAL_QA_REPORT.md
 .harness_attempts/
