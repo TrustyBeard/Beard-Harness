@@ -1305,6 +1305,28 @@
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_dashboard_cache_and_coverage_gate.py (~52 tests: A index_html memoization 3, B GPU TTL cache on runner=None only 7, C lazy _ac import consolidation 3, D _compile_context_blocks builder de-dup 6, E config enforce_line_coverage 3, F native stdlib trace coverage gate + execute_ticket wiring 16, G manifest status sync 3, H mechanical red-first pre-ticket gate 6, I main() venv symlink dedup 2, J docs sync 3). Green: module-level index_html memo (byte-identical output), 5s GPU TTL cache (injected-runner seam untouched), 13 lazy imports + 27 _ac refs consolidated onto the top-level _architect_compiler_module binding, _compile_context_blocks shared by the three stage builders (zero public-signature change), enforce_line_coverage config flag + _line_coverage_gate (real-runner identity guard + injectable coverage_runner seam, 100% of added executable lines via stdlib trace, blocking before commit), _red_first_precheck (real-runner + non-polish_only gated), main() redundant dst_venv symlink removal, ARCHITECTURE.md §7 rewrite + §1 intentional-seam note, HARNESS §14 T54 carry-over closure, 11 historical pendings flipped to done after artifact verification.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_cache_and_coverage_gate.py -q",
       "result": "T61 green. dashboard.py: index_html() module-level memo (byte-identical output, sha256-pinned) + get_gpu_info() 5s TTL cache on the runner=None path only (copies returned; injected seams stay live) + 13 lazy `import architect_compiler as _ac` sites consolidated onto the top-level _architect_compiler_module binding (27 refs). architect_compiler.py: _compile_context_blocks shared by the three stage builders - zero public-signature change, all six builder variants byte-identical to the red snapshot. config.py: top-level enforce_line_coverage (default True) + bool validation. harness.py: _line_coverage_gate (native stdlib sys.settrace re-run of the scoped suite; added lines via git diff -U0 HEAD + untracked files; statement-fragment attribution; real-runner identity guard + injectable coverage_runner seam; blocks the commit before commit_scope) + _red_first_precheck (verify_cmd test files must exist and fail red before any implementer token; real-runner only, polish_only exempt) + main() redundant dst_venv symlink removed (setup_worktree's link_venv_into_worktree owns it). Docs: ARCHITECTURE.md section 7 rewritten (61-ticket reality) + section 1 intentional-seam note; HARNESS_ARCHITECTURE.md section 14 T54 carry-over closed + section 21. Manifest: 11 historical pendings (T8-T12, T14, T16-T20) flipped to done with evidence notes. Gates: scoped 62 passed; frozen sweep 379 passed; full suite 1113 passed / 0 failed / 0 skipped; trace coverage PASS 100% (dashboard 85 + compiler 42 + harness 290 + config 5 added executable lines, 0 missing); check_repo_hygiene() []; validate_manifest []; red/green index_html+builder sha256 identical."
+    },
+    {
+      "id": "T62",
+      "title": "Reload Studio: header reload button, POST /api/server/restart in-place process restart with injectable seam, root-guard latch, i18n keys & docs",
+      "status": "pending",
+      "depends_on": [
+        "T61"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_studio_reload.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §5",
+        "HARNESS_ARCHITECTURE.md §22"
+      ],
+      "notes": "TWO-STEP TDD ticket; the RED suite tests/test_studio_reload.py (~12 tests: A injectable _restart_server_fn seam 2, B production-path safety (403 foreign-root refusal, FakeTimer arming at 0.25 s, _exec_self argv shape) 3, C header button/#reload-studio-btn + reloadStudio() 300ms poll + i18n parity + route literal 4, D manifest+docs 3). Green: _restart_server_fn seam + _arm_restart_timer/_exec_self/_restart_target_ok root-guard latch (403 for foreign roots so the frozen loopback probe can never exec pytest), POST /api/server/restart route, header Reload Studio button + reloadStudio() JS (poll /api/state every 300ms then window.location.reload()), reload_studio i18n keys in en/de/es, ARCHITECTURE.md §5 route-table row + read-only-exception bullet, HARNESS_ARCHITECTURE.md §22.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_reload.py -q",
+      "result": ""
     }
   ]
 }
