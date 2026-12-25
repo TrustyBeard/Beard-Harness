@@ -127,3 +127,23 @@ them.
   keeping the frozen two-occurrence `chatHistory = []` integrity pin exact;
   ten i18n keys ship in en/de/es, and no new routes or ids bypass the §4
   UI-integrity gate.
+
+## 11. Sandboxed Studio file inspection (ARCHITECTURE.md §14.6)
+
+- Chat-side file access is read-only, target-bounded, and policy-enforced
+  by `write_guard.safe_workspace_read_path`: traversal, symlink escape,
+  `.git`/`.venv` internals, and secret-named files are refused with
+  `WriteGuardError` before any byte is read; the validator joins no
+  attestation path, so the §15.1 write-lock semantics are unchanged.
+- Readers clip everything (`boa.clip` slice + result budgets) so large
+  files stay compact in the chat window; grep is a literal substring match
+  that prunes dot-directories and skips symlinked files, null-byte
+  binaries, and files over 1 MiB.
+- The `<read_request>` loop in `architect_chat_send` is bounded
+  (`MAX_CHAT_READ_ROUNDS = 3`, ≤ 4 seam calls), feeds per-item failure
+  notes back for self-correction, and always strips protocol blocks from
+  the returned reply; `target_path=None` keeps the byte-identical frozen
+  system prompt and the single seam call (§11.4).
+- The user-pasted-complete-spec fast path is an additive
+  `ARCHITECT_SYSTEM_PROMPT` clause that preserves every frozen substring
+  and ordering pin; T51 ships no new routes, ids, or HTML.

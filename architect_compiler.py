@@ -55,6 +55,13 @@ ARCHITECT_SYSTEM_PROMPT = (
     "prompt in everyday language, one piece at a time. If they approve "
     "it as-is, the agreed transcript is passed directly into Stage 1 "
     "compilation.\n"
+    "If the user pastes a complete, structured specification directly "
+    "(explicit requirements, scope files, or milestones), discovery is "
+    "already satisfied: do not stall on unnecessary clarifying questions. "
+    "Verify any needed signatures or file contents via the read-only "
+    "inspection tools when a project folder is active, then immediately "
+    "output the structured specification block wrapped in the two framing "
+    "lines exactly, so the approved plan appears right away.\n"
     "When compiling you follow the exact output contracts (fenced "
     "blocks / <file> blocks) without adding commentary, turning the "
     "agreed transcript into strictly structured engineering artifacts: "
@@ -871,6 +878,203 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
               "project folder; use the live context below instead of asking "
               "them to paste files:\n")
     return boa.clip(header + "\n\n".join(parts) + "\n", max_chars, 0)
+
+
+# T51 (§14.6): sandboxed read-only file-inspection tools for Studio chat.
+MAX_CHAT_READ_ROUNDS = 3
+READ_SLICE_CLIP = (4500, 1500)
+READ_RESULT_CLIP = 9000
+GREP_LINE_CLIP = 200
+GREP_MAX_FILE_BYTES = 1024 * 1024
+
+_READ_REQUEST_RE = re.compile(r"<read_request>(.*?)</read_request>", re.DOTALL)
+
+
+def read_workspace_slice(target_dir, rel_path, start_line=1, end_line=200):
+    """Read one line range strictly inside target_dir (T51, §14.6).
+
+    1-based inclusive range; UTF-8 with errors="replace"; sandbox policy
+    enforced by write_guard.safe_workspace_read_path; the slice is clipped
+    via boa.clip so even large files stay compact. Raises WriteGuardError
+    on any policy refusal or missing file, ValueError on a malformed range.
+    """
+    try:
+        start = int(start_line)
+        end = int(end_line)
+    except (TypeError, ValueError):
+        raise ValueError("start_line/end_line must be integers")
+    if start < 1 or end < start:
+        raise ValueError("line range must satisfy 1 <= start <= end")
+    path = write_guard.safe_workspace_read_path(target_dir, rel_path)
+    try:
+        data = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise write_guard.WriteGuardError(
+            "cannot read %s: %s" % (rel_path, exc))
+    lines = data.splitlines()
+    return boa.clip("\n".join(lines[start - 1:end]),
+                    READ_SLICE_CLIP[0], READ_SLICE_CLIP[1])
+
+
+def search_workspace_text(target_dir, pattern, max_hits=20):
+    """Literal case-sensitive substring search strictly inside target_dir
+    (T51, §14.6).
+
+    Walks with followlinks=False, prunes dot-directories (.git, .venv,
+    ...), skips secret-named files, symlinked files, null-byte binaries,
+    and files above GREP_MAX_FILE_BYTES; hit lines are truncated to
+    GREP_LINE_CLIP. Returns "relpath:lineno: line" strings, at most
+    max_hits. Raises WriteGuardError for a non-directory target or an
+    empty pattern.
+    """
+    root = Path(str(target_dir or "").strip())
+    if not root.is_dir():
+        raise write_guard.WriteGuardError("target is not an existing directory")
+    pattern = str(pattern or "")
+    if not pattern.strip():
+        raise write_guard.WriteGuardError("empty search pattern")
+    try:
+        max_hits = max(1, int(max_hits))
+    except (TypeError, ValueError):
+        max_hits = 20
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(str(root), followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if len(hits) >= max_hits:
+                return hits
+            if write_guard.is_sensitive_read_name(name):
+                continue
+            path = Path(dirpath) / name
+            try:
+                if path.is_symlink():
+                    continue
+                if path.stat().st_size > GREP_MAX_FILE_BYTES:
+                    continue
+                with open(str(path), "rb") as fh:
+                    chunk = fh.read(GREP_MAX_FILE_BYTES + 1)
+                if b"\x00" in chunk[:4096]:
+                    continue
+                text = chunk.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if pattern in line:
+                    clipped = boa.clip(line.strip(), GREP_LINE_CLIP, 0)
+                    hits.append("%s:%d: %s"
+                                % (path.relative_to(root), lineno, clipped))
+                    if len(hits) >= max_hits:
+                        break
+    return hits
+
+
+def extract_read_request(text):
+    """Parse the first <read_request> JSON block (T51, §14.6).
+
+    Total function: absent, malformed, or tool-less blocks return None;
+    never raises. Returns {"files": [...], "grep": str} when concrete.
+    """
+    if not isinstance(text, str):
+        return None
+    match = _READ_REQUEST_RE.search(text)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(1).strip())
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    files = data.get("files")
+    grep = data.get("grep")
+    raw_files = ([f for f in files if isinstance(f, str)]
+                 if isinstance(files, list) else [])
+    clean_grep = grep.strip() if isinstance(grep, str) and grep.strip() else ""
+    if not any(f.strip() for f in raw_files) and not clean_grep:
+        return None
+    return {"files": raw_files, "grep": clean_grep}
+
+
+def format_read_result_block(request, target_dir):
+    """Execute a parsed read request read-only against target_dir and
+    format the bounded <workspace_read_result> block (T51, §14.6).
+
+    Total function: per-item failures become inline notes the model can
+    correct against; the whole block is clipped via boa.clip.
+    """
+    parts = []
+    for entry in (request or {}).get("files") or []:
+        entry = entry.strip()
+        rel, sep, span = entry.partition(":")
+        rel = rel.strip()
+        if not rel:
+            parts.append("could not read %r: empty path" % entry)
+            continue
+        start, end = 1, 200
+        if sep:
+            bits = span.strip().split("-")
+            try:
+                start = int(bits[0].strip())
+                end = int(bits[1].strip()) if len(bits) > 1 else start
+            except (ValueError, IndexError):
+                parts.append("could not read %r: bad line range" % entry)
+                continue
+        try:
+            text = read_workspace_slice(target_dir, rel, start, end)
+            parts.append('<file path="%s" lines="%d-%d">\n%s\n</file>'
+                         % (rel, start, end, text))
+        except Exception as exc:
+            parts.append("could not read %r: %s" % (rel, exc))
+    pattern = ((request or {}).get("grep") or "").strip()
+    if pattern:
+        try:
+            found = search_workspace_text(target_dir, pattern)
+            if found:
+                parts.append("<grep pattern=\"%s\">\n%s\n</grep>"
+                             % (pattern, "\n".join(found)))
+            else:
+                parts.append("grep found no matches for %r" % pattern)
+        except Exception as exc:
+            parts.append("grep failed: %s" % exc)
+    body = "\n\n".join(parts) if parts else "no readable content"
+    return boa.clip("<workspace_read_result>\n" + body
+                    + "\n</workspace_read_result>\n"
+                    + "Continue with your final answer grounded in these "
+                      "excerpts.", READ_RESULT_CLIP, 0)
+
+
+def file_tools_prompt_block():
+    """Bounded read-only file-inspection protocol block for Studio chat
+    (T51, §14.6). Deterministic constant text; the caller appends it only
+    when the chat target is an existing directory.
+    """
+    return (
+        "<file_inspection_tools>\n"
+        "The user pointed this chat at an existing project folder you can "
+        "inspect read-only. Instead of saying you lack file access, request "
+        "exact content by emitting a single line:\n"
+        '<read_request>{"files": ["path/to/file.py:10-40"], '
+        '"grep": "symbol"}</read_request>\n'
+        "The files list takes relative paths with optional 1-based line "
+        "ranges (default 1-200); grep takes a literal search string. "
+        "Results come back clipped and sandboxed inside the project "
+        "folder; secrets, .git internals, and other protected files are "
+        "refused. You get up to 3 inspection rounds per turn, then must "
+        "give your final answer. Never emit this block in a user-facing "
+        "answer - only when you still need file content.\n"
+        "</file_inspection_tools>"
+    )
+
+
+def strip_read_request(text):
+    """Remove any <read_request> protocol block from a reply (T51).
+
+    Plain text passes through byte-identical (no whitespace changes);
+    tagged replies are cleaned and stripped. Never raises.
+    """
+    if not isinstance(text, str) or "<read_request>" not in text:
+        return text
+    return _READ_REQUEST_RE.sub("", text).strip()
 
 
 APPROVED_PLAN_FILE = ".harness_approved_plan.md"

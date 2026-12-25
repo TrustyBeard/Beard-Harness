@@ -58,6 +58,54 @@ class WriteGuardError(RuntimeError):
     """Raised when the runtime overwrite-protection lock refuses a write."""
 
 
+# T51 (§14.6): sandboxed read-only workspace access for Studio chat. The
+# validator below is policy-only - it joins no attestation path and guards
+# no disk writes; it refuses any read that could escape the target folder.
+SENSITIVE_READ_NAMES = frozenset({"harness_config.json"})
+SENSITIVE_READ_SUFFIXES = (".key", ".pem")
+_READ_REFUSED_DIRS = frozenset({".git", ".venv"})
+
+
+def is_sensitive_read_name(name):
+    """True for secret/artifact basenames the Studio read tools never touch."""
+    name = str(name or "")
+    if name == ".env" or name.startswith(".env."):
+        return True
+    if name.endswith(SENSITIVE_READ_SUFFIXES):
+        return True
+    return name in SENSITIVE_READ_NAMES
+
+
+def safe_workspace_read_path(target_dir, rel_path):
+    """Resolve ``rel_path`` strictly inside ``resolve(target_dir)`` (T51).
+
+    Raises WriteGuardError for: empty/absolute paths, any ``..`` component,
+    ``.git``/``.venv`` internals, secret-named files, or a resolved
+    (symlink-followed) location outside the target. Returns the resolved
+    Path on success. Policy-only: performs no writes and touches no
+    attestation state.
+    """
+    root = Path(str(target_dir or "").strip()).resolve()
+    if not root.is_dir():
+        raise WriteGuardError("read target is not an existing directory")
+    rel = str(rel_path or "").strip()
+    if not rel:
+        raise WriteGuardError("empty read path")
+    if rel.startswith("/") or (len(rel) > 1 and rel[1] == ":"):
+        raise WriteGuardError("absolute read paths are refused")
+    parts = Path(rel).parts
+    if any(part == ".." for part in parts):
+        raise WriteGuardError("path traversal is refused")
+    if any(part in _READ_REFUSED_DIRS for part in parts):
+        raise WriteGuardError("refused read inside a protected folder")
+    if is_sensitive_read_name(parts[-1]):
+        raise WriteGuardError("refused read of a protected file")
+    resolved = root.joinpath(*parts).resolve()
+    if not resolved.is_relative_to(root):
+        raise WriteGuardError("read path escapes the target folder")
+    return resolved
+
+
 # In-memory tamper-evident attestation cache: {tree digest: True}. The
 # digest covers every guarded file, so any modification invalidates the
 # entry automatically and forces a fresh live verification.

@@ -921,6 +921,33 @@ def _write_approved_plan_artifact(target_path, text):
         pass
 
 
+def _file_tools_block(target_path):
+    """Bounded file-inspection protocol block for Studio chat (T51, §14.6).
+
+    '' when target_path is empty or does not point at an existing
+    directory; '~' expanded (mirrors _studio_context_block, §14.4).
+    Never raises.
+    """
+    if not target_path:
+        return ""
+    expanded = os.path.expanduser(str(target_path).strip())
+    try:
+        import architect_compiler as _ac
+        if not os.path.isdir(expanded):
+            return ""
+        return _ac.file_tools_prompt_block()
+    except Exception:
+        return ""
+
+
+def _resolved_target_dir(target_path):
+    """Expanded existing-directory target for the T51 read loop, else ''."""
+    if not target_path:
+        return ""
+    expanded = os.path.expanduser(str(target_path).strip())
+    return expanded if os.path.isdir(expanded) else ""
+
+
 def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
@@ -929,6 +956,9 @@ def architect_chat_send(messages, role=None, target_path=None):
     ``target_path`` (T47, §14.4) points the chat at an existing project
     folder: its bounded workspace context is appended to the system
     prompt; empty/missing paths keep the frozen exact-prompt shape.
+    When the target is an existing directory, T51 (§14.6) also appends
+    the read-only file-inspection protocol block and runs up to
+    ``MAX_CHAT_READ_ROUNDS`` grounded inspection rounds before returning.
     """
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty list")
@@ -947,8 +977,29 @@ def architect_chat_send(messages, role=None, target_path=None):
     block = _studio_context_block(target_path)
     if block:
         system_prompt = system_prompt + "\n\n" + block
+    tools_block = _file_tools_block(target_path)
+    if tools_block:
+        system_prompt = system_prompt + "\n\n" + tools_block
     full = [{"role": "system", "content": system_prompt}] + list(messages)
-    return _planner_chat_completion(cfg, full, role or "planner_and_triage")
+    role_name = role or "planner_and_triage"
+    reply = _planner_chat_completion(cfg, full, role_name)
+    # T51 (§14.6): bounded read-only inspection loop - purely reads, zero
+    # mutations; the protocol block never reaches the user.
+    target_dir = _resolved_target_dir(target_path)
+    rounds = 0
+    max_rounds = getattr(_ac, "MAX_CHAT_READ_ROUNDS", 3)
+    while target_dir and rounds < max_rounds:
+        request = _ac.extract_read_request(reply)
+        if not request:
+            break
+        rounds += 1
+        result = _ac.format_read_result_block(request, target_dir)
+        full = full + [{"role": "assistant", "content": reply},
+                       {"role": "user", "content": result}]
+        reply = _planner_chat_completion(cfg, full, role_name)
+    if isinstance(reply, str):
+        reply = _ac.strip_read_request(reply)
+    return reply
 
 
 def _chat_send_with_role(messages, role, target_path=None):

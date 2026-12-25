@@ -151,6 +151,12 @@ def test_read_slice_blocks_absolute_missing_malformed(tmp_path):
         ac.read_workspace_slice(str(root), "numbered.py", 5, 3)
     with pytest.raises(ValueError):
         ac.read_workspace_slice(str(root), "numbered.py", 0, 5)
+    with pytest.raises(write_guard.WriteGuardError):
+        ac.read_workspace_slice(str(tmp_path / "nodir"), "x.py")
+    with pytest.raises(write_guard.WriteGuardError):
+        ac.read_workspace_slice(str(root), "")
+    with pytest.raises(ValueError):
+        ac.read_workspace_slice(str(root), "numbered.py", "abc", 5)
 
 
 # --- T51: sandboxed search_workspace_text --------------------------------------
@@ -166,6 +172,7 @@ def test_search_finds_symbol_and_bounds_hits(tmp_path):
     needle_root.mkdir()
     (needle_root / "many.py").write_text(
         "\n".join("needle %02d" % i for i in range(30)), encoding="utf-8")
+    (needle_root / "z.py").write_text("needle extra\n", encoding="utf-8")
     capped = ac.search_workspace_text(str(needle_root), "needle", max_hits=5)
     assert len(capped) == 5
 
@@ -182,6 +189,11 @@ def test_search_skips_git_venv_secrets_binary_large(tmp_path):
     big = "y" * (1024 * 1024 + 100)
     (root / "big.py").write_text(big + "\n" + _T51_MARKER + "\n",
                                  encoding="utf-8")
+    outside_marker = tmp_path / "outside_marker.py"
+    outside_marker.write_text(_T51_MARKER + "\n", encoding="utf-8")
+    (root / "link2.py").symlink_to(outside_marker)
+    (root / "noperm.py").write_text(_T51_MARKER + "\n", encoding="utf-8")
+    (root / "noperm.py").chmod(0)
     hits = ac.search_workspace_text(str(root), _T51_MARKER)
     assert hits == ["core.py:5: def %s():" % _T51_MARKER]
 
@@ -194,6 +206,8 @@ def test_search_invalid_target_and_empty_pattern(tmp_path):
         ac.search_workspace_text(str(root), "")
     with pytest.raises(write_guard.WriteGuardError):
         ac.search_workspace_text(str(root), "   ")
+    ok_hits = ac.search_workspace_text(str(root), _T51_MARKER, max_hits="bad")
+    assert isinstance(ok_hits, list)
 
 
 # --- T51: protocol parser + result formatter ------------------------------------
@@ -209,6 +223,8 @@ def test_extract_and_format_helpers(tmp_path):
     assert ac.extract_read_request(
         '<read_request>{"note": "no tools"}</read_request>') is None
     assert ac.extract_read_request("<read_request></read_request>") is None
+    assert ac.extract_read_request(
+        "<read_request>[1, 2]</read_request>") is None
     empty = ac.format_read_result_block({"files": [], "grep": ""},
                                         "nonexistent-x")
     assert "no readable content" in empty
@@ -323,6 +339,15 @@ def test_chat_file_tools_prompt_when_target_active(monkeypatch, tmp_path):
     assert content.startswith(ac.ARCHITECT_SYSTEM_PROMPT)  # T47 startswith pin
     assert "<file_inspection_tools>" in content
     assert "<read_request>" in content
+    # A raising protocol-block builder degrades to the frozen shape.
+    def boom():
+        raise RuntimeError("boom")
+    monkeypatch.setattr(ac, "file_tools_prompt_block", boom)
+    recorded3 = _scripted_chat(monkeypatch, ["reply"])
+    dashboard.architect_chat_send(
+        [{"role": "user", "content": "hi"}], target_path=str(proj))
+    assert ("<file_inspection_tools>"
+            not in recorded3["messages"][0][0]["content"])
 
 
 def test_direct_spec_clause_in_constant():
