@@ -133,7 +133,7 @@
     {
       "id": "T8",
       "title": "harness.py: 4-stage VRAM-batched expansion loop",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T7"
       ],
@@ -147,12 +147,12 @@
       ],
       "notes": "Generalize the expansion path into the 4-stage VRAM-batched loop (ARCHITECTURE.md §4; spec §3B), with all planner_and_triage stages inside a single model residency before swapping to implementer. Gate on cfg.expansion.enabled, expansion.rounds_max, schedule.cutoff, and the per-project allow_expansion flag from the queue entry (priority-1 projects never expand). Stage 1: post-commit diff & security review - feed git diff of commits landed since the last round plus ARCHITECTURE.md to the planner; emit hardening tickets only for real defects or boundary violations (a round may emit zero). Stage 2: spec & test authoring - planner proposes next tickets continuing the ^T\\d+$ id sequence (uniqueness + acyclic deps enforced via config.validate_manifest) and writes complete tests/test_*.py files via <file> blocks (tests/ paths only). Stage 3: pre-implementation sanity gate WHILE the planner is still loaded: run cfg.verify.sanity_collect_cmd ('.venv/bin/python -m pytest --collect-only -q') in the worktree plus static AST/regex checks - no time.sleep( in test files, no hardcoded root/absolute paths outside tmp_path usage, each new ticket's notes contain symbol contracts (module.function names appearing in the tests); auto-repair trivial issues or revert the offending test files; commit 'test(expand-<round>): ...' only when the gate passes. Stage 4: implementer handoff - swap once; strip tests/ entries from expansion tickets' scope_files (strictly implementation files) and execute them through the standard execute_ticket flow. Round bookkeeping persists in the manifest (status pending, auto_expanded_round) via atomic_write. APPEND tests to tests/test_harness.py (APPEND-ONLY): fake planner emitting tickets+tests; assert single-residency ordering (planner server started once across stages 1-3 via fake server_ctl call recording), sanity-gate revert on collect failure, sleep-pattern rejection, tests/-stripped scope_files, rounds_max and cutoff stops, and zero-ticket rounds being no-ops. No network, no GPU, no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_harness.py suite green (4-stage VRAM-batched expansion loop wiring covered); harness.py expansion/decompose machinery present."
     },
     {
       "id": "T9",
       "title": "harness.py: generalize morning triage (config roles, stdlib bundle, MORNING_REPORT)",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T4",
         "T6"
@@ -167,12 +167,12 @@
       ],
       "notes": "Generalize morning triage (ARCHITECTURE.md §3.3): replace the seed's voxsnip/pack_repo.py/glimmer-specific run_morning_triage with the config-driven version. Roles: planner_and_triage classifies each blocked ticket (strict JSON verdicts [{id, severity: local|systemic, diagnosis, proposed_fix}]; on call failure fall back to per-ticket LOCAL verdicts noting the failure); deep_audit performs the high-context read-only architectural audit for SYSTEMIC items over a stdlib-built bundle (repo-map via repo_map.build_repo_map + key docs from cfg.context.default_docs, clipped via boa.clip) - no external packer script. MORNING_REPORT.md keeps the seed structure (date header, worktree/branch line, completed/blocked/skipped counts, LOCAL sections with diagnosis + suggested fix, SYSTEMIC audit section, ready-to-merge squash command referencing the actual branch) and is written with atomic_write; stop_active_server always runs in finally. Generalize the merge-instruction repo path from the actual worktree parent (no hardcoded project name). APPEND tests to tests/test_harness.py (APPEND-ONLY): fake planner triage verdicts (all-local, mixed, malformed JSON fallback), bundle building from a tmp_path repo, report content assertions (counts, sections, branch name), atomic-write tmp cleanup, and server stopped even when triage raises. No network, no GPU, no real sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_harness.py -q",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_harness.py suite green (morning-triage generalization covered); harness.py present."
     },
     {
       "id": "T10",
       "title": "queue_runner.py: priority-ordered multi-project driver",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T5"
       ],
@@ -186,12 +186,13 @@
         "HARNESS_UPGRADE_SPEC.md §2"
       ],
       "notes": "Create queue_runner.py - the priority-ordered multi-project driver (ARCHITECTURE.md §1, §2 projects_queue; spec §2). Read projects_queue.json via config.load_queue; sort by priority ascending (1 = fixed-scope first, 2 = personal expansion-eligible); for each project: resolve path (expanduser), load its tasks manifest, deep-merge config_overrides onto the base harness_config.json (e.g. escalation.tries_per_temp 1 and expansion.enabled false for priority-1 smoke projects), then invoke the harness core for that project via a module-level RUNNER_FN seam (default: subprocess call of the harness entrypoint with the project dir; tests inject a fake RUNNER_FN). Sequential execution; a failing project is logged and the queue continues (fail-collect, not fail-fast); aggregate summary printed at the end (per-project status + ticket tallies). No project-specific logic in the runner; no parallel model servers (sequential by construction). Include projects_queue.example.json in scope as the documented template. Tests in tests/test_queue_runner.py (create): fake RUNNER_FN recording invocations; ordering by priority; config_overrides deep-merge correctness; failing-project continuation; summary tally; queue file missing/malformed errors. No network, no subprocess to the real harness in tests (RUNNER_FN injected), no real sleeps.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_queue_runner.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_queue_runner.py -q",
+      "result": "T61 manifest sync: shipped - tests/test_queue_runner.py suite green; queue_runner.py present."
     },
     {
       "id": "T11",
       "title": "dashboard.py: zero-dependency local web UI",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T5"
       ],
@@ -204,12 +205,13 @@
         "HARNESS_UPGRADE_SPEC.md §3C"
       ],
       "notes": "Create dashboard.py - the zero-dependency local web UI (ARCHITECTURE.md §5; spec §3C). stdlib http.server ThreadingHTTPServer bound strictly to cfg.dashboard.host:port (default 127.0.0.1:8090). Routes per the §5 table: '/' serves a single-page HTML/CSS/JS app (inline assets, no CDN or external JS frameworks) auto-refreshing every 3 s via fetch; '/api/state' returns JSON (active harness_config.json view, state file contents, tasks board with per-ticket status + high-water marks + expandable failure/hint logs from notes/result); '/api/commits?n=N' returns the last N commits as JSON via git log (default N=20, bounds-checked); '/api/report' returns the rendered MORNING_REPORT.md (minimal stdlib markdown renderer: headings, bullets, code fences, bold, inline code) or 404 JSON when the file is absent; unknown paths -> 404 JSON; non-GET on API routes -> 405 JSON. GPU telemetry: nvidia-smi temperature/memory query via subprocess with graceful 'unavailable' rendering when missing/failing (timeout-bounded, injectable). Read-only: never mutates repo, state, or servers. serve_forever loop with KeyboardInterrupt shutdown; main() guarded by __name__ == '__main__'. Tests in tests/test_dashboard.py (create): start the server on port 0 in a fixture (thread + threading.Event teardown), exercise every route with urllib against 127.0.0.1 only; fake git log/state fixtures in tmp_path; markdown renderer unit tests; 404/405 JSON shapes. No external network; use Event waits instead of sleeps.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard.py -q",
+      "result": "T61 manifest sync: shipped - tests/test_dashboard.py suite green; zero-dependency dashboard.py present."
     },
     {
       "id": "T12",
       "title": "smoke project, README, repo-wide invariant tests, full-suite gate",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T8",
         "T9",
@@ -230,7 +232,8 @@
         "HARNESS_UPGRADE_SPEC.md §2"
       ],
       "notes": "Closing gate ticket (ARCHITECTURE.md §6, §7; spec §2). (1) examples/smoke_test_tasks.json + examples/smoke_test_spec.md - a 60-second verification project with two tickets: one straightforward passing TDD ticket (a tiny self-contained greet module implemented inside the smoke worktree) and one deliberately blocked ticket whose failure path exercises requeue hints -> MORNING_REPORT.md; the smoke config override sets escalation.tries_per_temp 1 and expansion disabled. (2) README.md - quickstart (venv bootstrap per §0, config setup, running a queue, dashboard URL), hardware notes (Pop!_OS Linux · Single RTX 5070 Ti 12GB + 32GB RAM · Basalt · Pure Python stdlib), the VRAM-batched swap architecture summary, and the Contact & Availability footer (@trustybeard on Discord). (3) tests/test_invariants.py - repo-wide scans with the GENERALIZED ticket-id checks (not hardcoded T1-T7): every ticket id in tasks.json matches ^T\\d+$, ids unique, depends_on entries exist and the graph is acyclic, every verify_cmd starts with '.venv/bin/python -m pytest' and ends with '-q'; plus a runtime-module import scan (the eight runtime modules (config.py, boa.py, repo_map.py, server_ctl.py, harness.py, queue_runner.py, dashboard.py, architect_compiler.py) import stdlib only - AST-based, no third-party names), a hardcoded-machine-fact regex scan over runtime source (no /home/<name> literals, no C:\\Users paths, no host:port literals outside config), and a pytest.ini testpaths assertion. (4) Full-suite gate: this ticket's verify_cmd runs the ENTIRE suite ('.venv/bin/python -m pytest -q', zero skips) - the plan merges only when green. APPEND no harness tests; tests/test_invariants.py is new. No network, no GPU, no real sleeps. The gate now runs after T13-T15 land as well; T14's Studio suite (tests/test_dashboard_architect.py) is committed red up-front and stays red until T11+T14 land (ARCHITECTURE.md section 6.5).",
-      "verify_cmd": ".venv/bin/python -m pytest -q"
+      "verify_cmd": ".venv/bin/python -m pytest -q",
+      "result": "T61 manifest sync: shipped - full-suite gate (.venv/bin/python -m pytest -q) green at sync time; tests/test_invariants.py + README.md present."
     },
     {
       "id": "T13",
@@ -253,7 +256,7 @@
     {
       "id": "T14",
       "title": "dashboard.py: Architect Studio tab + chat/compile/queue endpoints",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T11",
         "T13"
@@ -267,7 +270,7 @@
       ],
       "notes": "Add the Architect Studio tab + three POST endpoints to dashboard.py (ARCHITECTURE.md §8.1; extends spec §3C). Depends on T11 (dashboard.py exists) and T13 (architect_compiler.py exists). The single page gains a second tab 'Architect Studio' beside the Monitor (vanilla JS, inline assets, no CDNs): chat pane (message list + composer), compile panel (target workspace path + Compile button + artifact/validation output), queue panel (name/path/priority + Enqueue button). Endpoints per the §8.1 table: POST /api/architect/chat - validates the messages list, default architect_chat_send prepends architect_compiler.ARCHITECT_SYSTEM_PROMPT as the system message, calls server_ctl.ensure_server(cfg, 'planner_and_triage') (no-op when unmanaged / single_model_mode), config.resolve_endpoint, and the harness chat client at the role temperature; 200 {reply}, 400 malformed body, 502 {error} on model/transport failure; GET => 405 JSON. POST /api/architect/compile - body {transcript, target_path}; default architect_compile calls architect_compiler.compile_project with the planner chat wired as the stage seam and the default run_cmd; 200 {ok, errors, written} (ok=false is a valid result), 400 missing fields. POST /api/architect/queue - body {name, path, priority?=1, allow_expansion?=false, run_now?=false}; default architect_enqueue calls architect_compiler.append_queue_entry on projects_queue.json (dedupe by path); run_now additionally calls the module-level spawn_queue_runner seam (detached Popen); 200 {queued, projects, duplicate}, 400 missing name/path. dashboard.py must expose create_server(host, port, cfg=None) -> ThreadingHTTPServer (port 0 allowed) and keep the four handler defaults as module-level monkeypatchable functions; the default chat wiring imports chat_completion / ensure_server / resolve_endpoint into the dashboard namespace. §5 read-only holds for repo/state/servers - only the explicit compile target and projects_queue.json are written. Tests in tests/test_dashboard_architect.py (create; committed red up-front - stays red until T11+T14 land per §6.5): loopback-only server fixture on port 0 with thread + Event teardown; Studio tab marker in '/'; every endpoint happy path + 400/502/405 shapes; system-prompt prepending and ensure_server('planner_and_triage') via namespace fakes; queue dedupe + run_now seam recording. No external network; Event waits instead of sleeps.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_architect.py -q",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_dashboard_architect.py suite green; Architect Studio tab + chat/compile/queue endpoints present in dashboard.py."
     },
     {
       "id": "T15",
@@ -294,7 +297,7 @@
     {
       "id": "T16",
       "title": "config.py + harness.py: runtime control overlay (.harness_runtime.json)",
-      "status": "pending",
+      "status": "done",
       "depends_on": [],
       "scope_files": [
         "config.py",
@@ -306,12 +309,12 @@
       ],
       "verify_cmd": ".venv/bin/python -m pytest tests/test_runtime_overlay.py -q",
       "notes": "Create the runtime control overlay (§10.1) in config.py: RUNTIME_FILE='.harness_runtime.json'; validate_runtime_overlay(overlay)->list[str] (schedule.cutoff HH:MM, escalation.temperatures strictly ascending + tries_per_temp>=1, expansion.enabled bool/rounds_max>=0, polish_only/stop_requested bools, current dict); load_runtime_overlay(path)->dict (missing/corrupt/non-dict -> {}); write_runtime_overlay(path, overlay) atomic read-modify-write preserving other keys, raising ValueError on invalid overlay; apply_runtime_overlay(cfg, overlay)->deep-merged cfg copy. harness.py seams: read_runtime_overlay(root), apply_runtime_overlay(cfg, root) re-reading the overlay, runtime_stop_requested(cfg/root), write_current(root, ticket_id, status) writing 'current' only. execute_ticket/main checkpoints re-read the overlay; stop_requested halts between attempts; schedule/escalation changes take effect at the next checkpoint. harness_config.json is never written. Tests in tests/test_runtime_overlay.py (create): validation modes, load defaults, atomic preserve-other-keys writes, apply merge, harness stop/current seams.",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_runtime_overlay.py suite green; runtime overlay read/write wiring present in config.py + harness.py."
     },
     {
       "id": "T17",
       "title": "architect_compiler.py: safe branching prepare_target",
-      "status": "pending",
+      "status": "done",
       "depends_on": [],
       "scope_files": [
         "architect_compiler.py",
@@ -322,12 +325,12 @@
       ],
       "verify_cmd": ".venv/bin/python -m pytest tests/test_prepare_target.py -q",
       "notes": "Add prepare_target(target_dir, run_cmd=None)->dict (§10.2): detect a git repo via run_cmd seam (git rev-parse --is-inside-work-tree); non-repo targets compile in place ({'ok': True, 'mode': 'in_place', 'target': str}); git repos get an isolated git worktree on branch agent/compile-<stamp> ({'ok': True, 'mode': 'worktree', 'target': wt, 'branch': ...}); run_cmd failures return {'ok': False, 'error': ...} without raising. Default runner is default_run_cmd. Tests in tests/test_prepare_target.py (create): fake run_cmd for in-place, worktree success/failure, stamp branch naming.",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_prepare_target.py suite green; prepare_target present in architect_compiler.py."
     },
     {
       "id": "T18",
       "title": "harness.py: Polish Only mode",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T16"
       ],
@@ -340,12 +343,12 @@
       ],
       "verify_cmd": ".venv/bin/python -m pytest tests/test_polish_only.py -q",
       "notes": "Implement Polish Only (§10.3): build_ticket_prompt(cfg, wt_dir, ticket, ..., polish_only=False) adds a system instruction restricting edits to non-functional clarity changes inside scope_files when polish_only is truthy; execute_ticket reads polish_only from the runtime overlay (cfg['polish_only'] fallback) and passes it through; maybe_expand_scope returns [] immediately when polish_only; requeue_blocked_with_hints leaves polish-only tickets pending with hint only (no split). The scoped verify_cmd must still pass. Tests in tests/test_polish_only.py (create): prompt wording, execute_ticket flag plumbing (monkeypatched chat/verify), expansion refusal, requeue no-split.",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_polish_only.py suite green; polish_only mode present in harness.py."
     },
     {
       "id": "T19",
       "title": "dashboard.py: Monitor v3 (non-finalized default, progress, drag reorder, banner, logs tail, render guard)",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T16",
         "T17"
@@ -359,12 +362,12 @@
       ],
       "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_v3.py -q",
       "notes": "Monitor v3 (§10.4) in dashboard.py: index_html shows non-finalized tickets by default with a 'Show Completed (N)' toggle, a weighted progress bar (done 1.0, blocked 0.5, skipped_dep 0.25, pending 0), drag-and-drop queue reorder with up/down fallback buttons, a live status banner, and a render guard (dragging/typing flags) pausing DOM writes while dragging or typing. GET /api/logs?name=<file>&lines=<n> returns a bounded tail (400 unsafe name, 404 absent). Tests in tests/test_dashboard_v3.py (create): HTML markers, weighted progress helper, logs endpoint bounds.",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_dashboard_v3.py suite green; Monitor v3 present in dashboard.py."
     },
     {
       "id": "T20",
       "title": "dashboard.py: runtime control endpoints (GET/POST /api/runtime, GET /api/logs)",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T19"
       ],
@@ -377,7 +380,7 @@
       ],
       "verify_cmd": ".venv/bin/python -m pytest tests/test_runtime_controls.py -q",
       "notes": "Runtime controls (§10.5) in dashboard.py: POST /api/runtime validates via config.validate_runtime_overlay and atomically writes the overlay (400 bad shape, 200 {'ok': True, 'runtime': merged}); GET /api/runtime reads it back; build_state embeds 'runtime' overlay. GET /api/logs as in T19. Tests in tests/test_runtime_controls.py (create): server round-trip POST/GET, invalid payload 400, build_state runtime embedding.",
-      "result": ""
+      "result": "T61 manifest sync: shipped - tests/test_runtime_controls.py suite green; runtime control endpoints present in dashboard.py."
     },
     {
       "id": "T21",
@@ -1280,7 +1283,7 @@
     {
       "id": "T61",
       "title": "Dashboard cache memoization, GPU TTL cache, import consolidation, stage-builder de-dup, native trace coverage gate, red-first pre-ticket gate, venv-link dedup & manifest status sync",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T60"
       ],
@@ -1300,7 +1303,8 @@
         "HARNESS_ARCHITECTURE.md §14"
       ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_dashboard_cache_and_coverage_gate.py (~52 tests: A index_html memoization 3, B GPU TTL cache on runner=None only 7, C lazy _ac import consolidation 3, D _compile_context_blocks builder de-dup 6, E config enforce_line_coverage 3, F native stdlib trace coverage gate + execute_ticket wiring 16, G manifest status sync 3, H mechanical red-first pre-ticket gate 6, I main() venv symlink dedup 2, J docs sync 3). Green: module-level index_html memo (byte-identical output), 5s GPU TTL cache (injected-runner seam untouched), 13 lazy imports + 27 _ac refs consolidated onto the top-level _architect_compiler_module binding, _compile_context_blocks shared by the three stage builders (zero public-signature change), enforce_line_coverage config flag + _line_coverage_gate (real-runner identity guard + injectable coverage_runner seam, 100% of added executable lines via stdlib trace, blocking before commit), _red_first_precheck (real-runner + non-polish_only gated), main() redundant dst_venv symlink removal, ARCHITECTURE.md §7 rewrite + §1 intentional-seam note, HARNESS §14 T54 carry-over closure, 11 historical pendings flipped to done after artifact verification.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_cache_and_coverage_gate.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_cache_and_coverage_gate.py -q",
+      "result": "T61 green. dashboard.py: index_html() module-level memo (byte-identical output, sha256-pinned) + get_gpu_info() 5s TTL cache on the runner=None path only (copies returned; injected seams stay live) + 13 lazy `import architect_compiler as _ac` sites consolidated onto the top-level _architect_compiler_module binding (27 refs). architect_compiler.py: _compile_context_blocks shared by the three stage builders - zero public-signature change, all six builder variants byte-identical to the red snapshot. config.py: top-level enforce_line_coverage (default True) + bool validation. harness.py: _line_coverage_gate (native stdlib sys.settrace re-run of the scoped suite; added lines via git diff -U0 HEAD + untracked files; statement-fragment attribution; real-runner identity guard + injectable coverage_runner seam; blocks the commit before commit_scope) + _red_first_precheck (verify_cmd test files must exist and fail red before any implementer token; real-runner only, polish_only exempt) + main() redundant dst_venv symlink removed (setup_worktree's link_venv_into_worktree owns it). Docs: ARCHITECTURE.md section 7 rewritten (61-ticket reality) + section 1 intentional-seam note; HARNESS_ARCHITECTURE.md section 14 T54 carry-over closed + section 21. Manifest: 11 historical pendings (T8-T12, T14, T16-T20) flipped to done with evidence notes. Gates: scoped 62 passed; frozen sweep 379 passed; full suite 1113 passed / 0 failed / 0 skipped; trace coverage PASS 100% (dashboard 85 + compiler 42 + harness 290 + config 5 added executable lines, 0 missing); check_repo_hygiene() []; validate_manifest []; red/green index_html+builder sha256 identical."
     }
   ]
 }

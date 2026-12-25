@@ -829,6 +829,34 @@ SCALE_TIER_RUBRIC = (
     "Directory Layout (section 2) sections of the document.")
 
 
+def _compile_context_blocks(transcript, implicit_needs=None,
+                            ui_design_spec=None, goal_text=None):
+    """T61: the T59/T60 context-block derivation shared by the three stage
+    builders (previously copy-pasted three times - exactly the drift the
+    §14.14/§14.15 two-fix notes describe).
+
+    Self-derives the implicit needs and the UI design spec from
+    ``goal_text`` (default: the transcript's goal text) when not supplied
+    explicitly, then renders both prompt blocks. Returns
+    ``(needs_block, ui_block)``; the stage-specific rule strings stay with
+    each builder and their frozen pins are untouched. Zero public-signature
+    change.
+    """
+    if goal_text is None:
+        try:
+            goal_text = _transcript_goal_text(transcript)
+        except Exception:
+            goal_text = ""  # T61: junk transcripts degrade, never raise
+    if implicit_needs is None:
+        implicit_needs = infer_implicit_product_needs(goal_text)
+    needs_block = _implicit_needs_block(implicit_needs)
+    if ui_design_spec is None:
+        ui_design_spec = synthesize_ui_design_spec(
+            goal_text, implicit_needs=implicit_needs)
+    ui_block = _ui_design_spec_block(ui_design_spec)
+    return needs_block, ui_block
+
+
 def build_architecture_prompt(transcript, existing_context=None, layers=None,
                               implicit_needs=None, ui_design_spec=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
@@ -870,13 +898,11 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
         "so the final document still keeps all six canonical sections plus "
         "every section you did not mention.\n"
         if extending else "")
-    # T59 (§14.14): implicit table-stakes needs ride the Stage-1 prompt so
-    # lifecycle controls, wired interactions and the §10 accessibility
-    # baseline land in the document itself.
-    if implicit_needs is None:
-        implicit_needs = infer_implicit_product_needs(
-            _transcript_goal_text(transcript))
-    needs_block = _implicit_needs_block(implicit_needs)
+    # T59 (§14.14)/T60 (§14.15): the implicit-needs + UI-design derivation
+    # is shared by all three stage builders (T61 de-dup); the stage-specific
+    # rule strings below stay verbatim so the frozen pins hold.
+    needs_block, ui_block = _compile_context_blocks(
+        transcript, implicit_needs, ui_design_spec)
     needs_rule = ""
     if needs_block:
         needs_rule = (
@@ -884,13 +910,6 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
             "lifecycle controls in the Overview, wired interactions and "
             "the accessibility/screen-reader baseline in Module "
             "Boundaries & Exact Function Signatures.\n")
-    # T60 (§14.15): the visual design spec rides the Stage-1 prompt so the
-    # palette, layout, and ergonomics land in the document itself.
-    if ui_design_spec is None:
-        ui_design_spec = synthesize_ui_design_spec(
-            _transcript_goal_text(transcript),
-            implicit_needs=implicit_needs)
-    ui_block = _ui_design_spec_block(ui_design_spec)
     ui_rule = ""
     if ui_block:
         ui_rule = (
@@ -926,11 +945,10 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
 def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
                        layers=None, implicit_needs=None,
                        ui_design_spec=None) -> str:
-    # T59 (§14.14): every implicit-needs category gets at least one ticket.
-    if implicit_needs is None:
-        implicit_needs = infer_implicit_product_needs(
-            _transcript_goal_text(transcript))
-    needs_block = _implicit_needs_block(implicit_needs)
+    # T59 (§14.14)/T60 (§14.15): shared derivation (T61 de-dup); the
+    # stage-specific rule strings below stay verbatim.
+    needs_block, ui_block = _compile_context_blocks(
+        transcript, implicit_needs, ui_design_spec)
     needs_rule = ""
     if needs_block:
         needs_rule = (
@@ -938,13 +956,6 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
             "category (lifecycle/navigation, interactive wiring, "
             "persistence/recovery, accessibility, snappy responsiveness, "
             "domain defaults), each with verify_cmd tests covering it.\n")
-    # T60 (§14.15): design tokens and the §12 performance budget get a
-    # dedicated polish ticket.
-    if ui_design_spec is None:
-        ui_design_spec = synthesize_ui_design_spec(
-            _transcript_goal_text(transcript),
-            implicit_needs=implicit_needs)
-    ui_block = _ui_design_spec_block(ui_design_spec)
     ui_rule = ""
     if ui_block:
         ui_rule = (
@@ -994,12 +1005,11 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
             f"verify: {ticket.get('verify_cmd')} | notes: {ticket.get('notes')}"
         )
     ticket_lines = "\n".join(lines)
-    # T59 (§14.14): red-first enforcement - every implicit need gets its
-    # failing test before any implementation code exists.
-    if implicit_needs is None:
-        implicit_needs = infer_implicit_product_needs(
-            str(architecture_md or ""))
-    needs_block = _implicit_needs_block(implicit_needs)
+    # T59 (§14.14)/T60 (§14.15): shared derivation over the ARCHITECTURE.md
+    # text (T61 de-dup); the stage-specific rule strings stay verbatim.
+    needs_block, ui_block = _compile_context_blocks(
+        None, implicit_needs, ui_design_spec,
+        goal_text=str(architecture_md or ""))
     needs_rule = ""
     if needs_block:
         needs_rule = (
@@ -1008,13 +1018,6 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
             "exists: controls respond to input with feedback, lifecycle "
             "flows work, and the accessibility markup (landmarks, natural "
             "labels, alt, aria-live) is asserted.\n")
-    # T60 (§14.15): red-test the design spec - tokens, focus styling and
-    # the §12 loop/persistence patterns are asserted before any
-    # implementation code exists.
-    if ui_design_spec is None:
-        ui_design_spec = synthesize_ui_design_spec(
-            str(architecture_md or ""), implicit_needs=implicit_needs)
-    ui_block = _ui_design_spec_block(ui_design_spec)
     ui_rule = ""
     if ui_block:
         ui_rule = (

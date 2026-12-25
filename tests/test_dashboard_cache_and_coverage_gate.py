@@ -548,6 +548,7 @@ def _repo_with_added_line(tmp_path):
     mod = repo / "mod.py"
     mod.write_text("VALUE: int = 1\n", encoding="utf-8")
     _git_commit(repo, ["add", "mod.py"])
+    _git_commit(repo, ["commit", "-m", "base"])
     mod.write_text("VALUE: int = 1\nEXTRA: int = 2\n", encoding="utf-8")
     return repo, mod
 
@@ -779,3 +780,119 @@ def test_architecture_doc_seam_note():
 def test_harness_doc_closes_t54_carryover():
     text = (ROOT / "HARNESS_ARCHITECTURE.md").read_text(encoding="utf-8")
     assert "300000" in text
+
+
+# ---------- coverage-completion tests (T61 green phase) ----------
+
+def test_gpu_cache_garbage_ts_misses(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return _gpu_completed()
+
+    monkeypatch.setattr(dashboard.subprocess, "run", fake_run)
+    dashboard._GPU_CACHE["result"] = {"available": True, "status": "ok"}
+    dashboard._GPU_CACHE["ts"] = "garbage"
+    r = dashboard.get_gpu_info()
+    assert len(calls) == 1  # garbage ts -> cache miss, recompute
+    assert r["available"] is True
+    assert isinstance(dashboard._GPU_CACHE["ts"], float)
+
+
+def test_nonexec_lines_survives_tokenize_failure():
+    assert harness._nonexec_lines("x = '''unterminated\n") == set()
+
+
+def test_nonexec_lines_skips_docstrings():
+    source = "def f():\n    \"\"\"doc\"\"\"\n    return 1\n"
+    assert 2 in harness._nonexec_lines(source)
+
+
+def test_coverage_gate_test_name_exclusion(tmp_path):
+    (tmp_path / "test_thing.py").write_text("X = 1\n", encoding="utf-8")
+    ok, detail = harness._line_coverage_gate(
+        str(tmp_path), _ticket(scope=("test_thing.py",)), _cfg(), REAL_RUNNER)
+    assert ok is True
+    assert "vacuous" in detail
+
+
+def test_coverage_gate_no_paths_vacuous(tmp_path):
+    (tmp_path / "mod.py").write_text("VALUE: int = 1\n", encoding="utf-8")
+    ok, detail = harness._line_coverage_gate(
+        str(tmp_path), _ticket(verify="echo nothing"), _cfg(), REAL_RUNNER)
+    assert ok is True
+    assert "no test paths" in detail
+
+
+def test_coverage_gate_unchanged_target_skipped(tmp_path):
+    repo = _git_repo(tmp_path)
+    mod = repo / "mod.py"
+    mod.write_text("VALUE: int = 1\n", encoding="utf-8")
+    _git_commit(repo, ["add", "mod.py"])
+    _git_commit(repo, ["commit", "-m", "base"])
+    ok, detail = harness._line_coverage_gate(
+        str(repo), _ticket(scope=("mod.py",)), _cfg(), REAL_RUNNER,
+        coverage_runner=_fake_cov_runner({os.path.realpath(str(mod)): [1]}))
+    assert ok is True
+    assert "100%" in detail
+
+
+def test_coverage_gate_syntax_error_target_skipped(tmp_path):
+    repo = _git_repo(tmp_path)
+    mod = repo / "mod.py"
+    mod.write_text("VALUE: int = 1\n", encoding="utf-8")
+    _git_commit(repo, ["add", "mod.py"])
+    _git_commit(repo, ["commit", "-m", "base"])
+    mod.write_text("VALUE: int = 1\ndef broken(:\n", encoding="utf-8")
+    ok, _detail = harness._line_coverage_gate(
+        str(repo), _ticket(scope=("mod.py",)), _cfg(), REAL_RUNNER,
+        coverage_runner=_fake_cov_runner({}))
+    assert ok is True  # unparseable target: the syntax gate owns that failure
+
+
+def test_coverage_gate_fragment_attribution(tmp_path):
+    repo = _git_repo(tmp_path)
+    mod = repo / "mod.py"
+    mod.write_text("VALUE: int = 1\n", encoding="utf-8")
+    _git_commit(repo, ["add", "mod.py"])
+    _git_commit(repo, ["commit", "-m", "base"])
+    mod.write_text("VALUE: int = 1\nCALL = (\n    1\n)\n", encoding="utf-8")
+    covered = {os.path.realpath(str(mod)): [2]}  # tracer fired line 2 only
+    ok, detail = harness._line_coverage_gate(
+        str(repo), _ticket(scope=("mod.py",)), _cfg(), REAL_RUNNER,
+        coverage_runner=_fake_cov_runner(covered))
+    assert ok is True
+    assert "100%" in detail
+
+
+def test_approve_plan_seam_uses_consolidated_binding(monkeypatch, tmp_path):
+    stub = types.ModuleType("architect_compiler_stub")
+    stub.distill_approved_plan = lambda transcript: "DISTILLED PLAN"
+    stub.APPROVED_PLAN_FILE = ".harness_approved_plan.md"
+    monkeypatch.setattr(dashboard, "_architect_compiler_module", stub)
+    result = dashboard.architect_approve_plan(
+        {"target_path": str(tmp_path), "transcript": "build a thing"})
+    assert result["ok"] is True
+    assert result["artifact_written"] is True
+    assert result["plan_chars"] == len("DISTILLED PLAN")
+
+
+def test_enqueue_typeerror_fallback_uses_positional(monkeypatch):
+    seen = []
+
+    def fake_append(*args, **kw):
+        if kw:
+            raise TypeError("kwargs not supported")
+        seen.append(args)
+        return {"projects": [{"path": args[2]}], "duplicate": False}
+
+    stub = types.ModuleType("architect_compiler_stub")
+    stub.append_queue_entry = fake_append
+    monkeypatch.setattr(dashboard, "_architect_compiler_module", stub)
+    result = dashboard.architect_enqueue(
+        {"name": "t61-probe", "path": "/tmp/t61_probe_unique_path_xyz",
+         "priority": 2, "allow_expansion": False})
+    assert result["queued"] is True
+    assert result["duplicate"] is False
+    assert len(seen) == 1  # the positional fallback fired

@@ -81,6 +81,8 @@ DEFAULT_CONFIG = {
     # tests/test_config.py pins the runtime dict shape exactly (seed
     # constants) and that test is outside this ticket's scope.
     "stage1_max_tokens": 32768,
+    # T61: native stdlib trace coverage gate toggle (harness._line_coverage_gate).
+    "enforce_line_coverage": True,
     "clipping": {"pytest_head": 1300, "pytest_tail": 1800, "result_head": 1000,
                  "result_tail": 2000, "doc_head": 9000},
     "context": {
@@ -222,6 +224,9 @@ def _validate_config(cfg):
     if "stage1_max_tokens" in cfg:  # optional (T48); merged defaults carry it
         if not _is_int(cfg["stage1_max_tokens"]) or cfg["stage1_max_tokens"] < 1:
             errs.append("stage1_max_tokens must be an int >= 1")
+    if "enforce_line_coverage" in cfg:  # optional (T61); merged defaults carry it
+        if not isinstance(cfg["enforce_line_coverage"], bool):
+            errs.append("enforce_line_coverage must be a bool")
     cl = cfg.get("clipping", {})
     for key in ("pytest_head", "pytest_tail", "result_head", "result_tail", "doc_head"):
         if not _is_int(cl.get(key)) or cl.get(key, 0) <= 0:

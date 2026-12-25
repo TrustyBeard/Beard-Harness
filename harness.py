@@ -216,6 +216,44 @@ def run_cmd(cmd, cwd, shell=False, timeout=180, env=None):
         return 124, f"Command timed out after {timeout}s and process group was killed."
 
 
+# T61: identity anchor for the real runner. Unit tests inject fakes by
+# monkeypatching ``harness.run_cmd``; the red-first precheck and the trace
+# coverage gate must only enforce under the REAL runner, so both compare
+# their ``runner`` argument against this import-time snapshot.
+_REAL_RUN_CMD = run_cmd
+
+# T61: injectable seam for the traced coverage run (None -> the real
+# run_cmd). Unit tests inject a deterministic fake without spawning
+# subprocesses.
+coverage_runner = None
+
+# T61: native stdlib trace coverage gate constants. The snippet re-runs the
+# ticket's scoped pytest suite in-process under sys.settrace/threading.settrace
+# and prints the executed-line map as JSON behind _COV_SENTINEL (pytest's own
+# stdout noise precedes it; the gate scans for the sentinel line).
+COVERAGE_TIMEOUT_SEC = 1800
+_COV_SENTINEL = "@@HARNESS_COVERAGE@@"
+_COVERAGE_SNIPPET = (
+    "import json, os, sys, threading\n"
+    "root_real = os.path.realpath(os.getcwd())\n"
+    "executed = {}\n"
+    "def _cov_tracer(frame, event, arg):\n"
+    "    if event == 'line':\n"
+    "        f = os.path.realpath(frame.f_code.co_filename)\n"
+    "        executed.setdefault(f, set()).add(frame.f_lineno)\n"
+    "    return _cov_tracer\n"
+    "sys.settrace(_cov_tracer)\n"
+    "threading.settrace(_cov_tracer)\n"
+    "import pytest\n"
+    "rc = pytest.main(['-q', '-p', 'no:cacheprovider'] + sys.argv[1:])\n"
+    "sys.settrace(None)\n"
+    "threading.settrace(None)\n"
+    "out = {f: sorted(v) for f, v in executed.items()\n"
+    "       if f.startswith(root_real)}\n"
+    "print('" + _COV_SENTINEL + "' + json.dumps(out))\n"
+)
+
+
 def chat_completion(url, model, messages, temperature=1.0, timeout=1800,
                     max_tokens=None):
     body = {
@@ -605,6 +643,224 @@ def attach_scorecard(ticket, attempts):
     return ticket
 
 
+def _verify_test_paths(verify_cmd):
+    """Repo-relative test paths referenced by a verify_cmd (T61).
+
+    Tokenizes ``.venv/bin/python -m pytest <paths...> [flags]``: collection
+    stops at the first flag token. Returns [] when no pytest invocation is
+    found (callers treat that as vacuous).
+    """
+    tokens = str(verify_cmd or "").split()
+    try:
+        idx = tokens.index("pytest")
+    except ValueError:
+        return []
+    paths = []
+    for tok in tokens[idx + 1:]:
+        if tok.startswith("-"):
+            break
+        paths.append(tok)
+    return paths
+
+
+def _nonexec_lines(source):
+    """Lines that are not Python-executable (the proven t55/t60 heuristic).
+
+    Blank/comment lines, docstring lines (a single-line docstring never
+    fires a line event - it is data compiled into the code object) plus
+    every fragment of a multi-line STRING token (e.g. the dashboard HTML
+    template) are skipped when measuring coverage.
+    """
+    skip = set()
+    for i, ln in enumerate(source.splitlines(), 1):
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            skip.add(i)
+    try:
+        import io
+        import tokenize
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.STRING and tok.end[0] > tok.start[0]:
+                skip.update(range(tok.start[0], tok.end[0] + 1))
+    except Exception:
+        pass
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)):
+                body = getattr(node, "body", None)
+                if (body and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant)
+                        and isinstance(body[0].value.value, str)):
+                    skip.add(body[0].lineno)
+    return skip
+
+
+def _statement_spans(source):
+    """(start, end) line spans of every ast.stmt node in ``source``."""
+    tree = ast.parse(source)
+    return [(n.lineno, n.end_lineno) for n in ast.walk(tree)
+            if isinstance(n, ast.stmt)]
+
+
+def _enclosing_span(spans, line):
+    """Innermost statement span containing ``line``; None when absent."""
+    best = None
+    for s, e in spans:
+        if s <= line <= e and (best is None or (e - s) < (best[1] - best[0])):
+            best = (s, e)
+    return best
+
+
+def _red_first_precheck(wt_dir, ticket, cfg, runner):
+    """T61 (§7): mechanical red-first gate - runs before any implementer
+    token is spent.
+
+    The ticket's verify_cmd test files must exist on disk inside the
+    worktree and fail red (rc != 0); a ticket whose tests are missing or
+    already green blocks execution with a plain-English message. Enforced
+    only under the real runner (identity guard vs ``_REAL_RUN_CMD``) and
+    never for polish_only mode. Returns (ok, detail).
+    """
+    if runner is not _REAL_RUN_CMD:
+        return True, "red-first precheck skipped (injected runner seam)"
+    if cfg.get("polish_only"):
+        return True, "red-first precheck skipped (polish_only mode)"
+    paths = _verify_test_paths(ticket.get("verify_cmd", ""))
+    if not paths:
+        return True, ("red-first precheck skipped (no test paths parsed "
+                      "from verify_cmd)")
+    missing = [p for p in paths if not (Path(wt_dir) / p).exists()]
+    if missing:
+        return False, ("Red-first gate: " + ", ".join(missing)
+                       + " (referenced by " + str(ticket.get("id", "?"))
+                       + "'s verify_cmd) do not exist yet. Write the failing "
+                         "tests first and commit them before running the "
+                         "implementer.")
+    cto = cfg.get("runtime", {}).get("cmd_timeout_sec", 180)
+    rc, _out = run_scoped_verify(wt_dir, ticket, timeout=cto)
+    if rc == 0:
+        return False, ("Red-first gate: " + str(ticket.get("id", "?"))
+                       + "'s tests already pass (rc=0). Red-first TDD "
+                         "requires failing tests before implementation - "
+                         "revert the implementation or fix the tests.")
+    return True, ("red-first precheck passed: %d test file(s) exist and fail "
+                  "red (rc=%d)" % (len(paths), rc))
+
+
+def _line_coverage_gate(wt_dir, ticket, cfg, runner, coverage_runner=None):
+    """T61 (§7): native stdlib trace coverage gate - blocks the commit.
+
+    Measures 100% coverage of the ticket's added/changed executable lines
+    in its runtime .py scope_files by re-running the scoped pytest suite
+    in-process under sys.settrace (the proven t55/t56/t60 mechanism, now
+    owned by the harness). Added lines come from ``git diff -U0 HEAD``
+    plus untracked files (all lines). Enforced only under the real runner
+    (identity guard vs ``_REAL_RUN_CMD``) and only when the
+    ``enforce_line_coverage`` config flag is true; ``coverage_runner`` is
+    the injectable seam for the traced run. Returns (ok, detail).
+    """
+    if runner is not _REAL_RUN_CMD:
+        return True, "coverage gate skipped (injected runner seam)"
+    if not cfg.get("enforce_line_coverage", True):
+        return True, "coverage gate skipped (enforce_line_coverage disabled)"
+    wt = Path(wt_dir)
+    cto = cfg.get("runtime", {}).get("cmd_timeout_sec", 180)
+    targets = []
+    for rel in ticket.get("scope_files", []) or []:
+        rel = str(rel)
+        if not rel.endswith(".py") or rel.startswith("tests/"):
+            continue
+        if rel.rsplit("/", 1)[-1].startswith("test_"):
+            continue
+        if (wt / rel).is_file():
+            targets.append(rel)
+    if not targets:
+        return True, ("coverage gate: no runtime .py targets in scope_files "
+                      "(vacuous pass)")
+    test_paths = _verify_test_paths(ticket.get("verify_cmd", ""))
+    if not test_paths:
+        return True, ("coverage gate: no test paths parsed from verify_cmd "
+                      "(vacuous pass)")
+    rc, _out = runner(["git", "rev-parse", "HEAD"], cwd=str(wt), timeout=cto)
+    if rc != 0:
+        return False, ("coverage gate: could not read worktree git state "
+                       "(git rev-parse HEAD failed)")
+    added = {}
+    for rel in targets:
+        lines_added = set()
+        st_rc, st_out = runner(["git", "status", "--porcelain", "--", rel],
+                               cwd=str(wt), timeout=cto)
+        status = ([ln for ln in (st_out or "").splitlines() if ln.strip()]
+                  if st_rc == 0 else [])
+        if any(ln.startswith("??") for ln in status):
+            content = (wt / rel).read_text(encoding="utf-8",
+                                           errors="replace")
+            lines_added = set(range(1, len(content.splitlines()) + 1))
+        elif status:
+            d_rc, d_out = runner(["git", "diff", "-U0", "HEAD", "--", rel],
+                                 cwd=str(wt), timeout=cto)
+            if d_rc == 0:
+                for m in re.finditer(
+                        r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@",
+                        d_out or "", re.M):
+                    start = int(m.group(1))
+                    count = int(m.group(2) or 1)
+                    lines_added.update(range(start, start + count))
+        added[rel] = lines_added
+    runner_ = coverage_runner or runner
+    cov_rc, cov_out = runner_(
+        [".venv/bin/python", "-c", _COVERAGE_SNIPPET, *test_paths],
+        cwd=str(wt), timeout=COVERAGE_TIMEOUT_SEC, env=verify_env(str(wt)))
+    if cov_rc != 0:
+        return False, ("coverage gate: the traced test run failed "
+                       "(rc=%d)" % cov_rc)
+    payload = None
+    for ln in (cov_out or "").splitlines():
+        if ln.startswith(_COV_SENTINEL):
+            payload = ln[len(_COV_SENTINEL):]
+            break
+    try:
+        covered = json.loads(payload) if payload is not None else None
+    except ValueError:
+        covered = None
+    if not isinstance(covered, dict):
+        return False, "coverage gate: could not parse traced coverage output"
+    missing = []
+    total_req = 0
+    for rel in targets:
+        lines_added = added.get(rel) or set()
+        if not lines_added:
+            continue
+        content = (wt / rel).read_text(encoding="utf-8", errors="replace")
+        try:
+            spans = _statement_spans(content)
+        except SyntaxError:
+            continue
+        skip = _nonexec_lines(content)
+        key = os.path.realpath(str(wt / rel))
+        cov_lines = set(covered.get(key) or covered.get(str(wt / rel)) or ())
+        for ln_no in sorted(lines_added - skip):
+            total_req += 1
+            if ln_no in cov_lines:
+                continue
+            span = _enclosing_span(spans, ln_no)
+            if span and any(x in cov_lines
+                            for x in range(span[0], span[1] + 1)):
+                continue  # fragment of an executed statement
+            missing.append("%s:%d" % (rel, ln_no))
+    if missing:
+        return False, ("coverage gate: %d added executable line(s) "
+                       "uncovered:\n" % len(missing)
+                       + "\n".join(missing[:40]))
+    return True, ("coverage gate: 100%% of %d added executable line(s) "
+                  "covered" % total_req)
+
+
 def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
     """Frozen contract (T5): (ok, detail, attempts) for one ticket.
 
@@ -649,6 +905,15 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
             committed, detail = commit_scope(wt_dir, ticket, timeout=cto)
             _fill_telemetry()
             return True, f"Already verified on branch (0 LLM tokens used) ({detail})", []
+
+    # T61 (§7): mechanical red-first gate - the ticket's verify_cmd test
+    # files must exist and fail red before any implementer token is spent
+    # (the real-runner identity guard + polish_only exemption live in the
+    # helper, so unit tests with injected seams fall through unchanged).
+    rf_ok, rf_detail = _red_first_precheck(wt_dir, ticket, cfg, run_cmd)
+    if not rf_ok:
+        _fill_telemetry()
+        return False, rf_detail, []
 
     # §16.2 context-budget gate: an over-budget prompt is decomposed into
     # surgical sub-steps BEFORE any implementer token is spent.
@@ -792,6 +1057,28 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
                         messages.append({"role": "user",
                                          "content": f"{reg_msg}\nFix the regressed tests and output complete <file> blocks."})
                         continue
+                # T61: native stdlib trace coverage gate - 100% of the
+                # ticket's added/changed executable runtime lines must be
+                # covered before the commit lands (real-runner identity
+                # guard + enforce_line_coverage flag; injectable seam).
+                cov_ok, cov_detail = _line_coverage_gate(
+                    wt_dir, ticket, cfg, run_cmd,
+                    coverage_runner=coverage_runner)
+                if not cov_ok:
+                    rec["passed"] = False
+                    rec["fingerprint"] = boa.failure_fingerprint(cov_detail)
+                    rec["output"] = boa.clip_pytest_output(
+                        cov_detail + "\n" + rec["output"],
+                        clipping["pytest_head"], clipping["pytest_tail"])
+                    temp_failures.append(cov_detail)
+                    last_error = cov_detail
+                    print(f"  [fail] temp={temp}, try {try_no}/{tries}: {cov_detail}")
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user",
+                                     "content": (cov_detail + "\nFix the "
+                                                 "coverage gaps and output "
+                                                 "complete <file> blocks.")})
+                    continue
                 committed, commit_detail = commit_scope(wt_dir, ticket, timeout=cto)
                 if committed:
                     note_ticket_completed()
@@ -1974,10 +2261,9 @@ def main(repo_root=None, config_path=None):
         raise FileNotFoundError("tasks.json not found in repository root.")
     manifest_data = json.loads(tasks_path.read_text(encoding="utf-8"))
     wt_dir, branch = setup_worktree(repo_root)
-    shared_venv = repo_root / ".venv"
-    dst_venv = wt_dir / ".venv"
-    if shared_venv.exists() and not dst_venv.exists():
-        dst_venv.symlink_to(shared_venv)
+    # T61: setup_worktree() already links the shared .venv into the
+    # worktree (and excludes it via .git/info/exclude) through
+    # link_venv_into_worktree - the redundant fallback is gone.
     wt_tasks_path = wt_dir / "tasks.json"
     tickets = manifest_data["tickets"]
     pass_num = 1

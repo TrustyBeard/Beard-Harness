@@ -46,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import visual_qa
 import write_guard
 from datetime import datetime, timezone
@@ -616,13 +617,52 @@ def _result_rc_out(result):
     return getattr(result, "returncode", 0), getattr(result, "stdout", "") or ""
 
 
+# T61: short-lived TTL cache for the default (runner=None) nvidia-smi path.
+# The dashboard auto-refreshes /api/state every 3 s; caching for 5 s cuts
+# the subprocess churn in half without readings that age meaningfully.
+# Injected runners are NEVER cached (frozen test seams rely on live calls).
+_GPU_CACHE = {"ts": 0.0, "result": None}
+_GPU_CACHE_TTL_SEC = 5.0
+
+
+def _gpu_cache_fresh():
+    """The cached GPU dict (a copy) when within the TTL, else None."""
+    cached = _GPU_CACHE.get("result")
+    if isinstance(cached, dict):
+        try:
+            age = time.monotonic() - float(_GPU_CACHE.get("ts", 0.0))
+        except (TypeError, ValueError):
+            return None
+        if 0.0 <= age < _GPU_CACHE_TTL_SEC:
+            return dict(cached)
+    return None
+
+
 def get_gpu_info(runner=None, timeout=GPU_TIMEOUT_SEC, cfg=None):
     """Query nvidia-smi; return a dict, never raising.
 
     ``runner`` is an injectable seam: a callable taking a command list
     (optionally with ``timeout=``) and returning either a
     ``CompletedProcess``-like object or a ``(rc, output)`` tuple.
+
+    T61: the default path (``runner=None``) is memoized for
+    ``_GPU_CACHE_TTL_SEC`` and hands back copies; injected runners always
+    query live and are never cached. ``cfg`` is accepted for caller
+    convenience and intentionally unused (frozen signature).
     """
+    if runner is None:
+        fresh = _gpu_cache_fresh()
+        if fresh is not None:
+            return fresh
+        result = _query_gpu(None, timeout)
+        _GPU_CACHE["ts"] = time.monotonic()
+        _GPU_CACHE["result"] = result
+        return dict(result)
+    return _query_gpu(runner, timeout)
+
+
+def _query_gpu(runner, timeout):
+    """The uncached nvidia-smi query (the former get_gpu_info body)."""
     cmd = [
         "nvidia-smi",
         "--query-gpu=temperature.gpu,memory.used,memory.total",
@@ -928,16 +968,15 @@ def _studio_context_block(target_path, cfg=None):
         return ""
     expanded = os.path.expanduser(str(target_path).strip())
     try:
-        import architect_compiler as _ac
         if cfg is None:
             try:
                 cfg = _load_config_file()
             except Exception:
                 cfg = None
-        budget_fn = getattr(_ac, "compute_studio_context_budget", None)
+        budget_fn = getattr(_architect_compiler_module, "compute_studio_context_budget", None)
         max_chars = (budget_fn(_planner_context_window(cfg))
-                     if callable(budget_fn) else _ac.STUDIO_CONTEXT_CLIP)
-        return _ac.studio_context_block(expanded, max_chars=max_chars)
+                     if callable(budget_fn) else _architect_compiler_module.STUDIO_CONTEXT_CLIP)
+        return _architect_compiler_module.studio_context_block(expanded, max_chars=max_chars)
     except Exception:
         return ""
 
@@ -948,10 +987,9 @@ def _write_approved_plan_artifact(target_path, text):
     ignored) so the build has an auditable on-disk spec. Never raises.
     """
     try:
-        import architect_compiler as _ac
         root = os.path.expanduser(str(target_path).strip())
         os.makedirs(root, exist_ok=True)
-        with open(os.path.join(root, _ac.APPROVED_PLAN_FILE), "w",
+        with open(os.path.join(root, _architect_compiler_module.APPROVED_PLAN_FILE), "w",
                   encoding="utf-8") as fh:
             fh.write(str(text))
     except Exception:
@@ -970,15 +1008,14 @@ def architect_approve_plan(payload):
             or not str(payload.get("target_path") or "").strip()
             or not payload.get("transcript")):
         raise ValueError("target_path and transcript are required")
-    import architect_compiler as _ac
     target_path = os.path.expanduser(str(payload.get("target_path")).strip())
     transcript = payload.get("transcript")
-    distilled = _ac.distill_approved_plan(transcript)
+    distilled = _architect_compiler_module.distill_approved_plan(transcript)
     text = (distilled if isinstance(distilled, str) and distilled.strip()
             else transcript)
     _write_approved_plan_artifact(target_path, text)
     artifact_written = os.path.isfile(
-        os.path.join(target_path, _ac.APPROVED_PLAN_FILE))
+        os.path.join(target_path, _architect_compiler_module.APPROVED_PLAN_FILE))
     return {"ok": True, "artifact_written": artifact_written,
             "plan_chars": len(str(text))}
 
@@ -994,10 +1031,9 @@ def _file_tools_block(target_path):
         return ""
     expanded = os.path.expanduser(str(target_path).strip())
     try:
-        import architect_compiler as _ac
         if not os.path.isdir(expanded):
             return ""
-        return _ac.file_tools_prompt_block()
+        return _architect_compiler_module.file_tools_prompt_block()
     except Exception:
         return ""
 
@@ -1032,8 +1068,7 @@ def architect_chat_send(messages, role=None, target_path=None):
     except Exception:
         cfg = _default_config()
     try:
-        import architect_compiler as _ac
-        system_prompt = _ac.ARCHITECT_SYSTEM_PROMPT
+        system_prompt = _architect_compiler_module.ARCHITECT_SYSTEM_PROMPT
     except Exception as exc:
         raise RuntimeError(str(exc))
     block = _studio_context_block(target_path, cfg)
@@ -1049,36 +1084,36 @@ def architect_chat_send(messages, role=None, target_path=None):
     # mutations; the protocol block never reaches the user.
     target_dir = _resolved_target_dir(target_path)
     rounds = 0
-    max_rounds = getattr(_ac, "MAX_CHAT_READ_ROUNDS", 3)
+    max_rounds = getattr(_architect_compiler_module, "MAX_CHAT_READ_ROUNDS", 3)
     while target_dir and rounds < max_rounds:
-        request = _ac.extract_read_request(reply)
+        request = _architect_compiler_module.extract_read_request(reply)
         if not request:
             break
         rounds += 1
-        result = _ac.format_read_result_block(request, target_dir)
+        result = _architect_compiler_module.format_read_result_block(request, target_dir)
         full = full + [{"role": "assistant", "content": reply},
                        {"role": "user", "content": result}]
         reply = _planner_chat_completion(cfg, full, role_name)
     if isinstance(reply, str):
-        reply = _ac.strip_read_request(reply)
+        reply = _architect_compiler_module.strip_read_request(reply)
         # T53 (§14.8): conversational vision evolution - a <vision_update>
         # block is saved to the target's VISION.md (best effort; the guard
         # may refuse) and the tag is always stripped from the visible reply.
         if target_dir:
             try:
-                update = _ac.extract_vision_update(reply)
+                update = _architect_compiler_module.extract_vision_update(reply)
                 if update is not None:
                     try:
                         # T58 (§14.13): repair minor model formatting
                         # drift before saving; an unrepairable payload
                         # falls back to the raw text (frozen T53
                         # behavior - never refused, never crashed on).
-                        _ac.write_vision_md(
+                        _architect_compiler_module.write_vision_md(
                             target_dir,
-                            _ac.normalize_vision_md(update) or update)
+                            _architect_compiler_module.normalize_vision_md(update) or update)
                     except Exception:
                         pass
-                reply = _ac.strip_vision_update(reply)
+                reply = _architect_compiler_module.strip_vision_update(reply)
             except Exception:
                 pass
     return reply
@@ -1123,10 +1158,6 @@ def architect_compile(payload):
         cfg = _load_config_file()
     except Exception:
         cfg = _default_config()
-    try:
-        import architect_compiler as _ac
-    except Exception as exc:
-        raise RuntimeError(str(exc))
 
     def _chat(prompt, **kwargs):
         if isinstance(prompt, str):
@@ -1139,15 +1170,15 @@ def architect_compile(payload):
             msgs = [{"role": "user", "content": str(prompt)}]
         return _planner_chat_completion(cfg, msgs)
 
-    run_cmd = getattr(_ac, "default_run_cmd", None)
-    continuation = getattr(_ac, "compile_project_continuation", None)
+    run_cmd = getattr(_architect_compiler_module, "default_run_cmd", None)
+    continuation = getattr(_architect_compiler_module, "compile_project_continuation", None)
     if not callable(continuation) or not callable(run_cmd):
         raise RuntimeError("compile_project_continuation unavailable")
     # T50 (§14.5): an approved-plan handoff distills the snapshot into a
     # clean build spec first; the raw-transcript path stays frozen.
     if bool(payload.get("approved_plan")):
         try:
-            distilled = _ac.distill_approved_plan(transcript)
+            distilled = _architect_compiler_module.distill_approved_plan(transcript)
         except Exception:
             distilled = ""
         if isinstance(distilled, str) and distilled.strip():
@@ -1194,8 +1225,7 @@ def architect_publish_blueprints(payload):
         raise ValueError("target_path required")
     if not os.path.isdir(target_path):
         raise ValueError("target_path is not an existing directory")
-    import architect_compiler as _ac
-    publish = getattr(_ac, "publish_blueprints_to_branch", None)
+    publish = getattr(_architect_compiler_module, "publish_blueprints_to_branch", None)
     if not callable(publish):
         raise RuntimeError("publish_blueprints_to_branch unavailable")
     return publish(target_path)
@@ -1210,8 +1240,7 @@ def architect_vision_read(target_path):
         raise ValueError("target_path required")
     if not os.path.isdir(target_path):
         raise ValueError("target_path is not an existing directory")
-    import architect_compiler as _ac
-    content = _ac.load_vision_md(target_path)
+    content = _architect_compiler_module.load_vision_md(target_path)
     return {"ok": True, "exists": bool(content.strip()),
             "content": content, "target_path": target_path}
 
@@ -1231,9 +1260,8 @@ def architect_vision_write(payload):
     content = payload.get("content")
     if not isinstance(content, str):
         raise ValueError("content must be a string")
-    import architect_compiler as _ac
-    _ac.write_vision_md(target_path, content)
-    return {"ok": True, "written": _ac.VISION_FILE,
+    _architect_compiler_module.write_vision_md(target_path, content)
+    return {"ok": True, "written": _architect_compiler_module.VISION_FILE,
             "target_path": target_path}
 
 
@@ -1267,15 +1295,11 @@ def architect_enqueue(payload):
     if duplicate:
         return {"queued": True, "projects": len(existing_projects), "duplicate": True}
     try:
-        import architect_compiler as _ac
-    except Exception as exc:
-        raise RuntimeError(str(exc))
-    try:
-        result = _ac.append_queue_entry(
+        result = _architect_compiler_module.append_queue_entry(
             QUEUE_FILE, name, path, priority=priority, allow_expansion=allow_expansion
         )
     except TypeError:
-        result = _ac.append_queue_entry(QUEUE_FILE, name, path, priority, allow_expansion)
+        result = _architect_compiler_module.append_queue_entry(QUEUE_FILE, name, path, priority, allow_expansion)
     # Extract duplicate flag, if the compiler reports one.
     result_duplicate = False
     if isinstance(result, dict) and "duplicate" in result:
@@ -1321,11 +1345,8 @@ def architect_detect_self(payload):
     if not isinstance(target, str) or not target.strip():
         raise ValueError("target_path required")
     target = os.path.expanduser(target.strip())
-    try:
-        import architect_compiler as _ac
-    except Exception as exc:
-        raise RuntimeError(str(exc))
-    return {"self_target": bool(_ac.detect_harness_self_target(target))}
+    return {"self_target": bool(
+        _architect_compiler_module.detect_harness_self_target(target))}
 
 
 def architect_custom_architecture(payload):
@@ -1344,10 +1365,6 @@ def architect_custom_architecture(payload):
     action = payload.get("action") or "read"
     if action not in ("read", "write"):
         raise ValueError("action must be read or write")
-    try:
-        import architect_compiler as _ac
-    except Exception as exc:
-        raise RuntimeError(str(exc))
     rules_file = root / "CUSTOM_ARCHITECTURE.md"
     if action == "write":
         content = payload.get("content")
@@ -1355,7 +1372,7 @@ def architect_custom_architecture(payload):
             raise ValueError("content required for write")
         # §15.1: overwriting CUSTOM_ARCHITECTURE.md is a guarded write.
         write_guard.assert_write_guard_verified()
-        _ac.atomic_write_text(rules_file, content)
+        _architect_compiler_module.atomic_write_text(rules_file, content)
         return {"ok": True, "written": "CUSTOM_ARCHITECTURE.md",
                 "target_path": str(root)}
     if rules_file.is_file():
@@ -1365,7 +1382,7 @@ def architect_custom_architecture(payload):
             content = ""
         return {"ok": True, "exists": True, "content": content,
                 "seed": False, "target_path": str(root)}
-    return {"ok": True, "exists": False, "content": _ac.load_custom_seed(),
+    return {"ok": True, "exists": False, "content": _architect_compiler_module.load_custom_seed(),
             "seed": True, "target_path": str(root)}
 
 
@@ -1853,7 +1870,6 @@ def architect_expand_scope(payload):
         cfg = _load_config_file()
     except Exception:
         cfg = _default_config()
-    import architect_compiler as _ac
 
     def _chat(prompt, **kwargs):
         return _planner_chat_completion(
@@ -1861,11 +1877,17 @@ def architect_expand_scope(payload):
 
     force = bool(payload.get("force_override"))
     if force:
-        return _ac.expand_architecture_scope(target_path, ideas, _chat,
-                                             run_cmd=_ac.default_run_cmd,
+        return _architect_compiler_module.expand_architecture_scope(target_path, ideas, _chat,
+                                             run_cmd=_architect_compiler_module.default_run_cmd,
                                              force_override=True)
-    return _ac.expand_architecture_scope(target_path, ideas, _chat,
-                                         run_cmd=_ac.default_run_cmd)
+    return _architect_compiler_module.expand_architecture_scope(target_path, ideas, _chat,
+                                         run_cmd=_architect_compiler_module.default_run_cmd)
+
+
+# T61: the page template is static per process; rebuilding ~200 KB of HTML
+# plus the I18N catalog JSON on every GET / (3 s auto-refresh) is pure
+# waste. The memo hands back the exact same bytes every time.
+_INDEX_HTML_CACHE = {"html": None}
 
 
 def index_html():
@@ -1878,6 +1900,9 @@ def index_html():
     carries the pure-stdlib I18N_CATALOG (embedded as JSON below) and the
     §17.1/§17.2/§17.4 scope-expansion, morning-prompt and telemetry UI.
     """
+    cached = _INDEX_HTML_CACHE.get("html")
+    if isinstance(cached, str) and cached:
+        return cached
     html = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -3839,8 +3864,10 @@ async function loadAnalytics() {
 </body>
 </html>
 """
-    return html.replace("__I18N_CATALOG__",
+    out = html.replace("__I18N_CATALOG__",
                        json.dumps(I18N_CATALOG, ensure_ascii=False))
+    _INDEX_HTML_CACHE["html"] = out
+    return out
 
 
 # ---------------------------------------------------------------------------

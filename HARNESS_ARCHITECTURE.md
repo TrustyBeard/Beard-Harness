@@ -217,6 +217,12 @@ them.
   baseline, and the one-arg `_studio_context_block` call shape survives -
   no frozen seam pin (§11.4) is touched. Compile prompts keep their
   current clips; only the Studio chat context scales.
+- **T54 carry-over closed (T61).** The stale carry-over note ("add
+  `context_window` to the shipped planner config") is obsolete: the
+  shipped `harness_config.json` already pins
+  `planner_and_triage.context_window: 300000` (and `max_tokens: 32768`),
+  so live Studio chats already run at the 48000-token budget and no
+  further config work is needed for this section.
 
 ## 15. Worktree venv, verify normalization & one-click build (T56)
 
@@ -346,3 +352,37 @@ them.
   `audit_runtime_performance_patterns` (incl. engine churn + frame-loop
   sleeps), and the `audit_generated_ui_and_perf` multi-stack aggregator
   ship as public APIs (no runtime call site this ticket).
+
+## 21. T61 - Native coverage gate, red-first precheck, dashboard caching & manifest sync
+
+- **Native trace coverage gate (§7).** `harness._line_coverage_gate`
+  re-runs a ticket's scoped pytest suite in-process under
+  `sys.settrace`/`threading.settrace` and blocks the commit unless 100%
+  of the ticket's added/changed executable runtime lines are covered
+  (added lines from `git diff -U0 HEAD` + untracked files;
+  blank/comment/multi-line-string lines skipped; statement-fragment
+  attribution via the proven t55/t56 mechanism). Enforced only under the
+  real runner (`_REAL_RUN_CMD` identity guard) and only when the
+  top-level `enforce_line_coverage` config flag is true; `coverage_runner`
+  is the injectable unit-test seam.
+- **Mechanical red-first precheck (§7).** `harness._red_first_precheck`
+  blocks ticket execution - before any implementer token is spent - when
+  the ticket's `verify_cmd` test files are missing from the worktree or
+  already pass; real-runner only, `polish_only` exempt.
+- **Dashboard caching.** `index_html()` is memoized at module level
+  (byte-identical output; no more ~200 KB rebuild per 3 s auto-refresh)
+  and `get_gpu_info()`'s default `runner=None` path is cached for 5 s
+  (`_GPU_CACHE_TTL_SEC`); injected runners are never cached, so the
+  frozen test seams stay live.
+- **Import consolidation & builder de-dup.** The thirteen lazy
+  `import architect_compiler as _ac` sites in `dashboard.py` fold into
+  the top-level `_architect_compiler_module` binding (27 references);
+  the T59/T60 derivation duplicated across the three stage builders in
+  `architect_compiler.py` moves into `_compile_context_blocks` with zero
+  public-signature change and byte-identical prompt output.
+- **Worktree venv dedup.** `harness.main()` no longer re-symlinks the
+  shared `.venv` after `setup_worktree()` - `link_venv_into_worktree`
+  (§15) already owns the link and the `.git/info/exclude` append.
+- **Manifest sync.** The eleven historical `pending` tickets (T8-T12,
+  T14, T16-T20) shipped long ago; each was verified against its own
+  `verify_cmd` suite and flipped to `done` with an evidence note.
