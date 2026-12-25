@@ -114,6 +114,10 @@ _LANG_ALIASES = {"md": "markdown"}
 HARNESS_SENTINEL_FILES = ("architect_compiler.py", "boa.py", "server_ctl.py")
 CUSTOM_ARCHITECTURE_FILENAME = "CUSTOM_ARCHITECTURE.md"
 _CUSTOM_RULES_CLIP = 8000
+# T53 (§14.8): the Studio chat rule layers are clipped so the bounded
+# <workspace_context> stays stable as the rule docs grow; compile prompts
+# keep the full base/harness layers via _rules_block.
+_CHAT_RULES_CLIP = 3000
 
 
 def detect_harness_self_target(target_dir, project_name=None):
@@ -841,24 +845,379 @@ def _tasks_summary(tasks_json):
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# T53 (§14.8): Living Project Vision - the git-ignored VISION.md north-star.
+#
+# VISION.md is a living artifact of every compile target: bootstrap on
+# import (never overwriting), conversational <vision_update> evolution,
+# a scope-creep guard with lean alternatives + explicit human override,
+# and vision-guided expansion with v1.0 graduation. It is gitignored, so
+# it never enters `written`, commits, or publishes unless a human opts in.
+# ---------------------------------------------------------------------------
+VISION_FILE = "VISION.md"
+VISION_SECTIONS = (
+    "Core Purpose",
+    "Target Users & Scale Tier",
+    "In-Scope MVP / v1.0 Ship Criteria",
+    "Explicit Non-Goals (Scope Boundaries)",
+)
+MISSING_VISION_BLOCK = (
+    "<missing_vision>No VISION.md exists in this workspace yet. Ask the "
+    "user right off the bat what the core purpose and MVP goal of the "
+    "project are, then synthesize VISION.md from their response and the "
+    "existing workspace context via <vision_update>.</missing_vision>"
+)
+VISION_UPDATE_PROTOCOL = (
+    "To create or evolve the project's VISION.md during this conversation, "
+    "emit one block with the COMPLETE updated VISION.md markdown wrapped "
+    "in <vision_update> and </vision_update>. It is saved to VISION.md "
+    "automatically and stripped from your visible reply - never show the "
+    "tags to the user."
+)
+_VISION_UPDATE_RE = re.compile(r"<vision_update>(.*?)</vision_update>",
+                               re.DOTALL)
+_VISION_VERDICT_RE = re.compile(
+    r"^VERDICT:\s*(IN_SCOPE|OUT_OF_SCOPE)\s*$", re.MULTILINE)
+_VISION_LEAN_RE = re.compile(r"^LEAN:\s*(.+?)\s*$", re.MULTILINE)
+_SHIP_CRITERIA_RE = re.compile(r"^\s*-\s*\[( |x|X)\]", re.MULTILINE)
+_VISION_CRITERIA_PREFIX_RE = re.compile(r"^\s*-\s*\[[ xX]\]\s*")
+
+
+def load_vision_md(target_dir):
+    """The target's own VISION.md text, or '' when missing/unreadable."""
+    if not target_dir:
+        return ""
+    path = Path(str(target_dir)) / VISION_FILE
+    try:
+        if path.is_file():
+            return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    return ""
+
+
+def _vision_section_body(vision_md, name):
+    """Body text under a canonical ``## <name>`` heading ('' when absent)."""
+    text = str(vision_md or "")
+    pattern = r"^##\s+(?:\d+[.)]\s*)?" + re.escape(name) + r"\s*$"
+    m = re.search(pattern, text, re.MULTILINE)
+    if not m:
+        return ""
+    rest = text[m.end():]
+    nxt = re.search(r"^##\s", rest, re.MULTILINE)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def _render_vision_md(sections):
+    """Render the canonical four-section VISION.md document."""
+    lines = ["# Project Vision", ""]
+    for name in VISION_SECTIONS:
+        body = str(sections.get(name, "")).strip()
+        lines.append("## " + name)
+        lines.append(body if body
+                     else "(describe this with the Systems Architect)")
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _parse_vision_md(text):
+    """Parse a VISION.md-style reply into {section: body}, or None.
+
+    All four canonical sections must be present with non-empty bodies and
+    the ship-criteria section must carry at least one ``- [`` checkbox
+    line; numeric heading prefixes are tolerated.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    sections = {}
+    for name in VISION_SECTIONS:
+        pattern = (r"^##\s+(?:\d+[.)]\s*)?" + re.escape(name) + r"\s*$")
+        m = re.search(pattern, text, re.MULTILINE)
+        if not m:
+            return None
+        rest = text[m.end():]
+        nxt = re.search(r"^##\s", rest, re.MULTILINE)
+        body = (rest[:nxt.start()] if nxt else rest).strip()
+        if not body:
+            return None
+        if name == "In-Scope MVP / v1.0 Ship Criteria" and "- [" not in body:
+            return None
+        sections[name] = body
+    return sections
+
+
+def _vision_seed_description(target_dir):
+    """README/repo-map hints for the deterministic bootstrap (T53)."""
+    root = Path(str(target_dir or "").strip())
+    if not root.is_dir():
+        return ""
+    try:
+        readme = root / "README.md"
+        if readme.is_file():
+            text = readme.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return boa.clip(text, 1200, 0)
+    except OSError:
+        pass
+    try:
+        mapping = build_repo_map(root)
+        if mapping:
+            return boa.clip(mapping, 800, 0)
+    except Exception:
+        pass
+    return ""
+
+
+def _fallback_vision_sections(description):
+    purpose = str(description or "").strip() or (
+        "(no description yet - tell the Systems Architect the core "
+        "purpose)")
+    return {
+        "Core Purpose": purpose,
+        "Target Users & Scale Tier": (
+            "(who uses this project, and at what scale?)"),
+        "In-Scope MVP / v1.0 Ship Criteria": "\n".join([
+            "- [ ] First checkable v1.0 criterion (refine with the "
+            "Systems Architect)",
+            "- [ ] Second checkable v1.0 criterion (refine with the "
+            "Systems Architect)",
+            "- [ ] Third checkable v1.0 criterion (refine with the "
+            "Systems Architect)",
+        ]),
+        "Explicit Non-Goals (Scope Boundaries)": (
+            "- (list what this project will explicitly NOT do)"),
+    }
+
+
+def generate_vision_md(project_description, target_dir=None, chat_fn=None):
+    """Extrapolate a concise four-section VISION.md (T53, §14.8).
+
+    With a callable ``chat_fn`` the model drafts the document; the reply
+    is parsed and normalized into the canonical sections, and malformed
+    or failing replies fall back. Without a seam - or on fallback - a
+    deterministic template is filled from ``project_description`` (plus
+    README/repo-map hints from ``target_dir``), always yielding three
+    checkable ``- [ ]`` v1.0 criteria.
+    """
+    description = str(project_description or "").strip()
+    if chat_fn is not None and callable(chat_fn):
+        try:
+            prompt = (
+                "Draft a concise project vision document with EXACTLY "
+                "these four level-2 sections: "
+                + "; ".join(VISION_SECTIONS)
+                + ".\nThe In-Scope MVP section must list 3-5 checkable "
+                "criteria as '- [ ] ...' lines. Plain language, no filler."
+                "\nProject description: "
+                + (description or "(none - infer from the workspace)")
+                + "\n")
+            sections = _parse_vision_md(str(chat_fn(prompt) or ""))
+        except Exception:
+            sections = None
+        if sections:
+            return _render_vision_md(sections)
+    if target_dir and not description:
+        description = _vision_seed_description(target_dir)
+    return _render_vision_md(_fallback_vision_sections(description))
+
+
+def write_vision_md(target_dir, content):
+    """Guarded atomic write of VISION.md (T53, §15.1 pattern)."""
+    write_guard.assert_write_guard_verified()
+    path = Path(str(target_dir)) / VISION_FILE
+    atomic_write_text(path, str(content))
+    return path
+
+
+def bootstrap_vision_md(target_dir, chat_fn=None):
+    """Synthesize an initial VISION.md for an imported project (T53).
+
+    Never overwrites an existing VISION.md. The seed description is
+    inferred from README.md / the AST repo map; without an injected
+    ``chat_fn`` the synthesis stays deterministic (the frozen
+    continuation iterators carry exactly three replies). Returns a
+    status dict; filesystem problems never raise.
+    """
+    root = Path(str(target_dir or "").strip())
+    if not root.is_dir():
+        return {"ok": False, "created": False,
+                "error": "target_dir is not an existing directory"}
+    if (root / VISION_FILE).is_file():
+        return {"ok": True, "created": False,
+                "path": str(root / VISION_FILE)}
+    description = _vision_seed_description(root)
+    text = generate_vision_md(description, chat_fn=chat_fn)
+    try:
+        write_vision_md(root, text)
+    except write_guard.WriteGuardError:
+        raise
+    except Exception as exc:
+        return {"ok": False, "created": False, "error": str(exc)}
+    return {"ok": True, "created": True, "path": str(root / VISION_FILE)}
+
+
+def extract_vision_update(text):
+    """The <vision_update> payload of ``text``, or None (T53)."""
+    if not isinstance(text, str):
+        return None
+    m = _VISION_UPDATE_RE.search(text)
+    return m.group(1) if m else None
+
+
+def strip_vision_update(text):
+    """Remove <vision_update> blocks; untagged replies stay byte-identical.
+
+    Mirrors the strip_read_request convention (T39): the tag never
+    reaches the user's screen, and the visible reply keeps everything
+    around it.
+    """
+    if not isinstance(text, str) or "<vision_update>" not in text:
+        return text
+    return _VISION_UPDATE_RE.sub("", text).strip()
+
+
+def vision_ship_criteria(vision_md):
+    """(total, checked) counts of the In-Scope MVP checkbox criteria."""
+    body = _vision_section_body(vision_md,
+                                "In-Scope MVP / v1.0 Ship Criteria")
+    marks = _SHIP_CRITERIA_RE.findall(body)
+    total = len(marks)
+    checked = sum(1 for m in marks if m != " ")
+    return (total, checked)
+
+
+def vision_ship_ready(vision_md):
+    """True when every v1.0 ship criterion is checked off (T53)."""
+    total, checked = vision_ship_criteria(vision_md)
+    return total > 0 and checked == total
+
+
+def _vision_tokens(text):
+    return [tok for tok in re.split(r"[^A-Za-z0-9]+", str(text or "").lower())
+            if len(tok) >= 4]
+
+
+def _vision_heuristic_verdict(request_text, vision_md):
+    request = str(request_text or "").lower()
+    non_goals = _vision_section_body(
+        vision_md, "Explicit Non-Goals (Scope Boundaries)")
+    scope = _vision_section_body(vision_md,
+                                 "In-Scope MVP / v1.0 Ship Criteria")
+    for token in _vision_tokens(non_goals):
+        if token in request:
+            first = ""
+            for line in scope.splitlines():
+                line = line.strip()
+                if line.startswith("- ["):
+                    first = _VISION_CRITERIA_PREFIX_RE.sub("", line).strip()
+                    break
+            lean = (("Focus on the in-scope MVP first: " + first) if first
+                    else "Stick to the listed v1.0 ship criteria before "
+                         "adding scope.")
+            return {"aligned": False, "requires_override": True,
+                    "warning": (f"This request touches a stated non-goal "
+                                f"('{token}' matches the vision's Explicit "
+                                f"Non-Goals). Building it now risks "
+                                f"delaying the v1.0 ship date."),
+                    "lean_alternative": lean}
+    return {"aligned": True}
+
+
+def _vision_chat_verdict(request_text, vision_md, chat_fn):
+    prompt = (
+        "You are guarding a project's scope against its vision. Compare "
+        "the request against the VISION.md below.\n"
+        "Reply with EXACTLY two lines: a verdict line 'VERDICT: IN_SCOPE' "
+        "or 'VERDICT: OUT_OF_SCOPE', and when out of scope a line starting "
+        "'LEAN: ' with a leaner in-scope alternative.\n"
+        "## VISION.md\n" + boa.clip(str(vision_md or ""), 3000, 0) + "\n"
+        "## Request\n" + str(request_text or ""))
+    reply = str(chat_fn(prompt) or "")
+    m = _VISION_VERDICT_RE.search(reply)
+    if not m:
+        return None
+    if m.group(1) == "IN_SCOPE":
+        return {"aligned": True}
+    lean_m = _VISION_LEAN_RE.search(reply)
+    lean = lean_m.group(1).strip() if lean_m else ""
+    return {"aligned": False, "requires_override": True,
+            "warning": ("This request goes beyond the project's vision. "
+                        "Building it now risks delaying the v1.0 ship "
+                        "date."),
+            "lean_alternative": lean
+            or "Stick to the listed v1.0 ship criteria before adding scope."}
+
+
+def evaluate_scope_alignment(request_text, vision_md, chat_fn=None):
+    """Guard proposed scope against the VISION.md north-star (T53).
+
+    Returns ``{"aligned": True}`` when the request matches the vision (or
+    no vision/request exists to compare), else ``{"aligned": False,
+    "warning": <plain English>, "lean_alternative": str,
+    "requires_override": True}``. With a callable ``chat_fn`` the model
+    verdict governs (VERDICT:/LEAN: lines; malformed or failing replies
+    fall back); without it, a deterministic heuristic flags explicit
+    non-goal collisions only.
+    """
+    request = str(request_text or "").strip()
+    vision = str(vision_md or "").strip()
+    if not request or not vision:
+        return {"aligned": True}
+    if chat_fn is not None and callable(chat_fn):
+        try:
+            verdict = _vision_chat_verdict(request, vision, chat_fn)
+        except Exception:
+            verdict = None
+        if verdict is not None:
+            return verdict
+    return _vision_heuristic_verdict(request, vision)
+
+
+def _expand_done_tickets(tasks_json):
+    """Titles of completed tickets for the expansion context (T53)."""
+    tickets = (tasks_json.get("tickets")
+               if isinstance(tasks_json, dict) else None)
+    if not isinstance(tickets, list):
+        return []
+    lines = []
+    for ticket in tickets:
+        if isinstance(ticket, dict) and ticket.get("status") == "done":
+            lines.append("- %s: %s" % (ticket.get("id", "?"),
+                                       ticket.get("title", "")))
+    return lines
+
+
 def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     """Bounded live-workspace context for Studio chat (T47, §8.1/§14.4).
 
     Returns '' for empty/missing/non-directory targets so brand-new
-    brainstorming is unaffected. Reads strictly from the target workspace
-    (T36 target-relative isolation): load_existing_context artifacts
-    (architecture clipped 4000, a tasks-status summary, the AST repo map
-    clipped 3000, lessons clipped 2000) plus the active architecture
-    layers; the whole block is bounded via boa.clip.
+    brainstorming is unaffected. An existing directory always leads with
+    the vision north-star (T53): the <project_vision> block (plus the
+    <vision_update> protocol) when VISION.md exists, otherwise the
+    verbatim <missing_vision> onboarding cue. The rest reads strictly from
+    the target workspace (T36 target-relative isolation):
+    load_existing_context artifacts (architecture clipped 3950, a
+    tasks-status summary, the AST repo map clipped 3000, lessons clipped
+    2000, vision clipped 3000) plus the active architecture layers; the
+    whole block is bounded via boa.clip.
     """
     root = Path(str(target_dir or "").strip())
     if not root.is_dir():
         return ""
     ctx = load_existing_context(str(root)) or {}
     parts = []
+    # T53 (§14.8): the north-star leads - inject the living vision when it
+    # exists, otherwise the first-turn missing-vision onboarding cue.
+    vision = load_vision_md(str(root))
+    if vision.strip():
+        parts.append("<project_vision>\n"
+                     + boa.clip(vision.strip(), 3000, 0)
+                     + "\n" + VISION_UPDATE_PROTOCOL + "\n</project_vision>")
+    else:
+        parts.append(MISSING_VISION_BLOCK)
     if isinstance(ctx.get("architecture_md"), str):
         parts.append("<existing_architecture>\n"
-                     + boa.clip(ctx["architecture_md"], 4000, 0)
+                     + boa.clip(ctx["architecture_md"], 3950, 0)
                      + "\n</existing_architecture>")
     summary = _tasks_summary(ctx.get("tasks_json"))
     if summary:
@@ -869,14 +1228,24 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     if ctx.get("lessons_md"):
         parts.append("<lessons>\n" + boa.clip(ctx["lessons_md"], 2000, 0)
                      + "\n</lessons>")
-    rules = _rules_block(_load_architecture_layers(str(root)))
+    # T53 (§14.8): clip the chat rule layers (base/harness) so the Studio
+    # context stays bounded as the rule docs grow; the wrapper tags ride
+    # along, so rule presence is unaffected. Compile prompts keep full
+    # layers via _rules_block.
+    _layers = _load_architecture_layers(str(root))
+    for _layer_key in ("base", "harness"):
+        _layer_val = _layers.get(_layer_key)
+        if isinstance(_layer_val, str) and _layer_val.strip():
+            _layers[_layer_key] = boa.clip(_layer_val.strip(),
+                                           _CHAT_RULES_CLIP, 0)
+    rules = _rules_block(_layers)
     if rules:
         parts.append(rules.strip())
     if not parts:
         return ""
     header = ("<workspace_context>\nThe user pointed this chat at an existing "
-              "project folder; use the live context below instead of asking "
-              "them to paste files:\n")
+              "project folder; use the live context below, not pasted "
+              "files:\n")
     return boa.clip(header + "\n\n".join(parts) + "\n", max_chars, 0)
 
 
@@ -1081,8 +1450,10 @@ def strip_read_request(text):
 # isolation plus opt-in local publishing. beard-harness itself is never
 # altered (self-target sentinel gate) and a fork's .gitignore is never
 # touched: .git/info/exclude is local-only, and publishing is an
-# explicit human opt-in that commits locally - it never pushes.
-BLUEPRINT_FILES = ("ARCHITECTURE.md", "tasks.json", "LESSONS.md")
+# explicit human opt-in that commits locally - it never pushes. T53
+# (§14.8) adds the git-ignored VISION.md north-star to the hidden set.
+BLUEPRINT_FILES = ("ARCHITECTURE.md", "tasks.json", "LESSONS.md",
+                   "VISION.md")
 PUBLISH_COMMIT_MESSAGE = "docs: publish validated beard-harness blueprints"
 _UPSTREAM_REMOTE_RE = re.compile(r'\[remote\s+"upstream"\]')
 
@@ -1455,6 +1826,14 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
                 "written": [], "mode": prepared["mode"], "target": dest,
                 "source": source, "branch": branch, "worktree_path": worktree_path, "backup_dir": None,
                 "backed_up": backup.get("backed_up", []), "merged": False}
+    # T53 (§14.8): auto-vision onboarding - an imported project without a
+    # VISION.md gets a deterministic initial one inferred from README/repo
+    # context. Best effort, never overwrites, written to the source
+    # checkout (gitignored, so it never enters `written` or the merge).
+    try:
+        bootstrap_vision_md(source)
+    except Exception:
+        pass
     existing_ctx = load_existing_context(dest)
     existing = {}
     if existing_ctx:
@@ -1522,7 +1901,8 @@ continue_project = compile_project_continuation
 _EXPAND_CLIP = 8000
 
 
-def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
+def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None,
+                              force_override=False):
     """§17.1: grow an existing project's scope on demand.
 
     Mirrors the compile-continuation isolation pattern under every §15.1
@@ -1535,6 +1915,14 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
     Returns the continuation-shaped dict: ok, manifest, errors, written,
     mode, target, source, branch, worktree_path, backup_dir, backed_up,
     merged.
+
+    T53 (§14.8): when the target carries a VISION.md, the vision
+    north-star gates scope creep BEFORE any side effect - out-of-scope
+    ideas are refused with a plain-English warning plus a leaner
+    in-scope alternative unless the caller explicitly passes
+    ``force_override=True``; the expansion prompt carries
+    <project_vision> + lessons + completed-ticket context, and fully
+    checked v1.0 ship criteria surface as ``v1_ready``.
     """
     write_guard.assert_write_guard_verified()
     run = run_cmd or default_run_cmd
@@ -1545,6 +1933,18 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
             "backed_up": [], "merged": False}
     if not ideas:
         return {**base, "errors": ["feature_ideas is required"]}
+    # T53 (§14.8): the vision north-star gates scope creep before any
+    # side effect - an out-of-scope proposal is refused with a lean
+    # alternative unless a human explicitly overrides.
+    vision_text = load_vision_md(target_dir)
+    if vision_text.strip() and not force_override:
+        alignment = evaluate_scope_alignment(ideas, vision_text,
+                                             chat_fn=chat)
+        if not alignment.get("aligned"):
+            return {**base, "scope_blocked": True,
+                    "warning": alignment.get("warning", ""),
+                    "lean_alternative": alignment.get("lean_alternative", ""),
+                    "requires_override": True}
     prepared = prepare_target(target_dir, run_cmd=run)
     if not prepared.get("ok"):
         return {**base, "errors": [prepared.get("error") or "prepare_target failed"]}
@@ -1563,6 +1963,29 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
     arch_now = boa.clip(str(ctx.get("architecture_md", "")), _EXPAND_CLIP, 0)
     repo_map = str(ctx.get("repo_map", ""))
     tasks_now = json.dumps(ctx.get("tasks_json", {}), indent=1)
+    # T53 (§14.8): the vision north-star, lessons and completed tickets
+    # ride along so the expansion stays aligned with the project.
+    vision_clauses = []
+    if vision_text.strip():
+        vision_clauses.append("<project_vision>\n"
+                              + boa.clip(vision_text.strip(), 3000, 0)
+                              + "\n</project_vision>")
+        if vision_ship_ready(vision_text):
+            vision_clauses.append(
+                "All v1.0 ship criteria are already checked off - unless "
+                "the user explicitly wants more scope, recommend shipping "
+                "v1.0 now instead of expanding endlessly.")
+    lessons = str(ctx.get("lessons_md", ""))
+    if lessons.strip():
+        vision_clauses.append("<lessons>\n"
+                              + boa.clip(lessons.strip(), 2000, 0)
+                              + "\n</lessons>")
+    done_lines = _expand_done_tickets(ctx.get("tasks_json"))
+    if done_lines:
+        vision_clauses.append("<completed_tickets>\n"
+                              + "\n".join(done_lines)
+                              + "\n</completed_tickets>")
+    context_block = ("\n".join(vision_clauses) + "\n") if vision_clauses else ""
     prompt = (
         ARCHITECT_SYSTEM_PROMPT
         + "\n\nExpand the scope of this existing project with the user's new "
@@ -1575,6 +1998,7 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
         f"## Current ARCHITECTURE.md\n{arch_now}\n"
         f"## Current tasks.json\n{tasks_now}\n"
         f"## Repo map\n{repo_map}\n"
+        f"{context_block}"
     )
     raw = chat(prompt)
     if not isinstance(raw, str):
@@ -1621,7 +2045,8 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
             written.append(rel)
     if prepared.get("mode") != "worktree":
         return {**base, "ok": True, "manifest": manifest, "errors": [],
-                "written": written}
+                "written": written,
+                "v1_ready": vision_ship_ready(vision_text)}
     committed = commit_workflow_branch(dest, written, branch, run_cmd=run,
                                        message="architect: expand scope")
     if not committed.get("ok"):
@@ -1634,7 +2059,8 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None):
                 "errors": [merged.get("error") or "merge failed"]}
     _expand_cleanup_worktree(source, dest, run)
     return {**base, "ok": True, "manifest": manifest, "errors": [],
-            "written": written, "merged": True}
+            "written": written, "merged": True,
+            "v1_ready": vision_ship_ready(vision_text)}
 
 
 def _atomic_write_json(path, data) -> None:

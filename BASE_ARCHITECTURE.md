@@ -69,3 +69,21 @@ weaken them.
   before staging; any finding refuses the commit.
 - beard-harness itself is exempt: the self-target sentinel gate means the
   harness's own tracked blueprints are never excluded or hidden.
+
+## 7. Living project vision
+
+- Every project keeps a living VISION.md: a git-ignored north-star
+  document with four plain-language sections - Core Purpose, Target Users
+  & Scale Tier, In-Scope MVP / v1.0 Ship Criteria, and Explicit Non-Goals
+  (Scope Boundaries). It is the project's "why" and its definition of
+  done, kept beside ARCHITECTURE.md (the "how").
+- The harness bootstraps a first version when a project is imported
+  (inferring the purpose from the README / repo context) and never
+  overwrites an existing VISION.md. The Systems Architect then evolves it
+  conversationally, and every scope proposal is checked against it.
+- Scope creep is guarded, not silently blocked: a proposal that collides
+  with the stated non-goals surfaces a plain-English warning plus a
+  leaner in-scope alternative, and only an explicit human choice
+  ("Override Vision & Build Anyway") builds it anyway.
+- When every v1.0 ship criterion is checked off, the harness recommends
+  shipping v1.0 rather than expanding the scope endlessly.

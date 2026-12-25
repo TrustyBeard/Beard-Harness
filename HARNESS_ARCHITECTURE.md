@@ -168,3 +168,34 @@ them.
   `publishBlueprints()` + the `publish_blueprints` i18n key in en/de/es
   (catalog symmetry intact); no new DOM ids beyond the button, and the
   frozen UI-integrity/i18n/ux gates stay green without edits.
+
+## 13. Living Project Vision lifecycle (ARCHITECTURE.md §14.8)
+
+- VISION.md is a git-ignored, living project artifact: it joins
+  BLUEPRINT_FILES so forks hide it via `.git/info/exclude` (publishing
+  stays an explicit opt-in), it is never committed by the compile flow
+  (it never enters `written`), and a deterministic bootstrap on project
+  import infers an initial version from the README / repo map without
+  ever overwriting an existing one. It is read/written at the source
+  checkout, never from an isolated worktree (which carries only tracked
+  files).
+- Studio chat injects the verbatim `<missing_vision>` onboarding cue when
+  VISION.md is absent and the `<project_vision>` north-star (plus the
+  `<vision_update>` protocol) when it exists; `<vision_update>` blocks in
+  replies are saved atomically to the target's VISION.md and always
+  stripped from the visible reply. The frozen byte-identical system
+  message for `target_path=None/""/nonexistent` stays exact - vision
+  injection lives only inside `studio_context_block` for existing dirs.
+- The scope-creep guard (`evaluate_scope_alignment`) refuses out-of-scope
+  expansions BEFORE any side effect (prepare/backup/merge) and honors an
+  explicit `force_override`; the expansion prompt carries
+  `<project_vision>` + lessons + completed-ticket context, and fully
+  checked v1.0 ship criteria surface as `v1_ready` with a ship-now
+  directive.
+- The Studio surface is additive: a `#vision-drawer` (Project Vision
+  details drawer: `#vision-text`, `#vision-load-btn`, `#vision-save-btn`,
+  `#vision-output` + `loadVision()`/`saveVision()`), a scope-blocked
+  "Override Vision & Build Anyway" flow in `expandProjectScope`, and the
+  `project_vision`/`vision_load`/`vision_save` i18n keys in en/de/es
+  (catalog symmetry intact); no new DOM ids beyond the drawer controls,
+  and the frozen UI-integrity/i18n/ux gates stay green without edits.

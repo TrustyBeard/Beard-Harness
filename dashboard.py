@@ -161,6 +161,9 @@ I18N_CATALOG = {
         "expand_scope_btn": "Expand Scope",
         "build_project_files": "Build Project Files",
         "publish_blueprints": "Publish Blueprints",
+        "project_vision": "Project Vision",
+        "vision_load": "Load Vision",
+        "vision_save": "Save Vision",
         "add_to_queue": "Add to Queue",
         "send": "Send",
         "test_gui_live": "Test GUI Live",
@@ -250,6 +253,9 @@ I18N_CATALOG = {
         "expand_scope_btn": "Umfang erweitern",
         "build_project_files": "Projektdateien erstellen",
         "publish_blueprints": "Blueprints veröffentlichen",
+        "project_vision": "Projektvision",
+        "vision_load": "Vision laden",
+        "vision_save": "Vision speichern",
         "add_to_queue": "Zur Warteschlange hinzufügen",
         "send": "Senden",
         "test_gui_live": "GUI live testen",
@@ -339,6 +345,9 @@ I18N_CATALOG = {
         "expand_scope_btn": "Ampliar alcance",
         "build_project_files": "Crear archivos del proyecto",
         "publish_blueprints": "Publicar blueprints",
+        "project_vision": "Visión del proyecto",
+        "vision_load": "Cargar visión",
+        "vision_save": "Guardar visión",
         "add_to_queue": "Añadir a la cola",
         "send": "Enviar",
         "test_gui_live": "Probar GUI en vivo",
@@ -1002,6 +1011,20 @@ def architect_chat_send(messages, role=None, target_path=None):
         reply = _planner_chat_completion(cfg, full, role_name)
     if isinstance(reply, str):
         reply = _ac.strip_read_request(reply)
+        # T53 (§14.8): conversational vision evolution - a <vision_update>
+        # block is saved to the target's VISION.md (best effort; the guard
+        # may refuse) and the tag is always stripped from the visible reply.
+        if target_dir:
+            try:
+                update = _ac.extract_vision_update(reply)
+                if update is not None:
+                    try:
+                        _ac.write_vision_md(target_dir, update)
+                    except Exception:
+                        pass
+                reply = _ac.strip_vision_update(reply)
+            except Exception:
+                pass
     return reply
 
 
@@ -1120,6 +1143,42 @@ def architect_publish_blueprints(payload):
     if not callable(publish):
         raise RuntimeError("publish_blueprints_to_branch unavailable")
     return publish(target_path)
+
+
+def architect_vision_read(target_path):
+    """Default vision-read seam (T53, §14.8): the target's VISION.md
+    contents plus existence, for the Studio drawer. Out of __all__ per the
+    architect_publish_blueprints precedent."""
+    target_path = os.path.expanduser(str(target_path or "").strip())
+    if not target_path:
+        raise ValueError("target_path required")
+    if not os.path.isdir(target_path):
+        raise ValueError("target_path is not an existing directory")
+    import architect_compiler as _ac
+    content = _ac.load_vision_md(target_path)
+    return {"ok": True, "exists": bool(content.strip()),
+            "content": content, "target_path": target_path}
+
+
+def architect_vision_write(payload):
+    """Default vision-write seam (T53, §14.8): guarded atomic write of
+    VISION.md inside the user-chosen target. Out of __all__ per the
+    architect_publish_blueprints precedent."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target_path = os.path.expanduser(
+        str(payload.get("target_path") or "").strip())
+    if not target_path:
+        raise ValueError("target_path required")
+    if not os.path.isdir(target_path):
+        raise ValueError("target_path is not an existing directory")
+    content = payload.get("content")
+    if not isinstance(content, str):
+        raise ValueError("content must be a string")
+    import architect_compiler as _ac
+    _ac.write_vision_md(target_path, content)
+    return {"ok": True, "written": _ac.VISION_FILE,
+            "target_path": target_path}
 
 
 def architect_enqueue(payload):
@@ -1744,6 +1803,11 @@ def architect_expand_scope(payload):
         return _planner_chat_completion(
             cfg, [{"role": "user", "content": str(prompt)}])
 
+    force = bool(payload.get("force_override"))
+    if force:
+        return _ac.expand_architecture_scope(target_path, ideas, _chat,
+                                             run_cmd=_ac.default_run_cmd,
+                                             force_override=True)
     return _ac.expand_architecture_scope(target_path, ideas, _chat,
                                          run_cmd=_ac.default_run_cmd)
 
@@ -2240,6 +2304,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       </div>
 
       <div>
+        <details id="vision-drawer" class="card">
+          <summary data-i18n="project_vision">Project Vision</summary>
+          <div class="field">
+            <label for="vision-text">VISION.md</label>
+            <textarea id="vision-text" rows="6" placeholder="Load the project's living vision document to inspect or edit it."></textarea>
+          </div>
+          <div class="row">
+            <button id="vision-load-btn" class="secondary" data-i18n="vision_load" onclick="loadVision()">Load Vision</button>
+            <button id="vision-save-btn" class="secondary" data-i18n="vision_save" onclick="saveVision()">Save Vision</button>
+          </div>
+          <div id="vision-output" class="status-box"></div>
+        </details>
+
         <div class="card">
           <h3 data-i18n="build_files">2. Build Your Project Files</h3>
           <p class="muted" data-i18n="build_files_sub">We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.</p>
@@ -3505,7 +3582,7 @@ function sendToExpandScope(source) {
   expandProjectScope();
 }
 
-async function expandProjectScope() {
+async function expandProjectScope(force) {
   const input = document.getElementById("expand-scope-input");
   const target = document.getElementById("expand-scope-target");
   const output = document.getElementById("expand-scope-output");
@@ -3519,9 +3596,11 @@ async function expandProjectScope() {
   if (btn) btn.disabled = true;
   if (output) { output.textContent = "Expanding scope..."; output.className = "status-box"; }
   try {
+    const bodyObj = {target_path: folder, ideas: ideas};
+    if (force) bodyObj.force_override = true;
     const res = await fetch("/api/architect/expand-scope", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({target_path: folder, ideas: ideas})
+      body: JSON.stringify(bodyObj)
     });
     if (res.status === 423) {
       showWriteGuardModal("Save blocked: the write guard failed.");
@@ -3533,6 +3612,13 @@ async function expandProjectScope() {
       if (output) { output.textContent = "Scope expanded: " + (data.written || []).join(", "); output.className = "status-box ok"; }
       if (input) input.value = "";
       loadAll();
+    } else if (data.scope_blocked) {
+      if (output) {
+        output.innerHTML = esc(data.warning || "This request goes beyond the project's vision.")
+          + '<div class="muted">Leaner alternative: ' + esc(data.lean_alternative || "Stick to the listed v1.0 ship criteria.") + "</div>"
+          + '<button class="secondary" onclick="overrideVisionExpand()">Override Vision & Build Anyway</button>';
+        output.className = "status-box warn";
+      }
     } else {
       if (output) { output.textContent = (data.error || "Expansion failed") + ": " + ((data.errors || []).join("; ")); output.className = "status-box bad"; }
     }
@@ -3541,6 +3627,63 @@ async function expandProjectScope() {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+function loadVision() {
+  const out = document.getElementById("vision-output");
+  const box = document.getElementById("vision-text");
+  const target = document.getElementById("compile-target");
+  const folder = target ? target.value.trim() : "";
+  if (!folder) {
+    if (out) { out.textContent = "Choose a project folder first."; out.className = "status-box warn"; }
+    return;
+  }
+  if (out) { out.textContent = "Loading vision..."; out.className = "status-box"; }
+  fetch("/api/architect/vision?target_path=" + encodeURIComponent(folder))
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      if (data && data.exists && box) {
+        box.value = data.content || "";
+        if (out) { out.textContent = "Vision loaded."; out.className = "status-box ok"; }
+      } else {
+        if (box) box.value = "";
+        if (out) { out.textContent = "No VISION.md yet - describe the project's core purpose and MVP goal in the chat, or type it here and press Save Vision."; out.className = "status-box"; }
+      }
+    })
+    .catch(function (e) {
+      if (out) { out.textContent = "Vision load failed: " + e; out.className = "status-box bad"; }
+    });
+}
+
+function saveVision() {
+  const out = document.getElementById("vision-output");
+  const box = document.getElementById("vision-text");
+  const target = document.getElementById("compile-target");
+  const folder = target ? target.value.trim() : "";
+  if (!folder) {
+    if (out) { out.textContent = "Choose a project folder first."; out.className = "status-box warn"; }
+    return;
+  }
+  if (out) { out.textContent = "Saving vision..."; out.className = "status-box"; }
+  fetch("/api/architect/vision", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({target_path: folder, content: box ? box.value : ""})
+  })
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      if (data && data.ok) {
+        if (out) { out.textContent = "Vision saved to VISION.md."; out.className = "status-box ok"; }
+      } else {
+        if (out) { out.textContent = (data && data.error) || "The vision could not be saved."; out.className = "status-box bad"; }
+      }
+    })
+    .catch(function (e) {
+      if (out) { out.textContent = "Vision save failed: " + e; out.className = "status-box bad"; }
+    });
+}
+
+function overrideVisionExpand() {
+  expandProjectScope(true);
 }
 
 async function loadMorningPrompt() {
@@ -3717,6 +3860,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 except OSError:
                     prompt = ""
             self._send_json(200, {"prompt": prompt})
+        elif path == "/api/architect/vision":
+            qs = parse_qs(parsed.query)
+            target_path = (qs.get("target_path") or [""])[0]
+            try:
+                result = architect_vision_read(target_path)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
         elif path == "/api/analytics":
             self._send_json(200, {"analytics": read_analytics(root)})
         elif path == "/api/hygiene":
@@ -3870,6 +4025,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             else:
                 self._send_json(502, {"error": "invalid publish result",
+                                      "status": 502})
+            return
+        if path == "/api/architect/vision":
+            payload = self._read_json_body()
+            if (not isinstance(payload, dict)
+                    or not str(payload.get("target_path") or "").strip()
+                    or not isinstance(payload.get("content"), str)):
+                self._send_json(400, {"error": "target_path and content required",
+                                      "status": 400})
+                return
+            try:
+                result = architect_vision_write(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            if isinstance(result, dict):
+                self._send_json(200, result)
+            else:
+                self._send_json(502, {"error": "invalid vision result",
                                       "status": 502})
             return
         if path == "/api/architect/expand-scope":

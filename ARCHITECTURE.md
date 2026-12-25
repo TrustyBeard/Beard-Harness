@@ -318,8 +318,10 @@ The single page (§5) carries two tabs: **Monitor** (the live execution view) an
 | `POST /api/architect/detect-self` | `{"target_path": str}` | `200 {"self_target": bool}`; `400` bad shape; `405` on GET (§13.5) |
 | `POST /api/architect/custom-architecture` | `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` | read: `200 {"ok", "exists", "content", "seed"}`; write: `200 {"ok", "written"}`; `400` bad shape; `405` on GET (§13.4) |
 | `POST /api/architect/publish-blueprints` | `{"target_path": str}` | `200 {ok, committed, files, message?, reason?}` - the local-commit result (an `ok=false` no-op reason is a valid 200, as above); `400` missing/invalid `target_path`; `423 {ok: false, write_guard_blocked: true}` when the pre-stage hygiene scan finds violations; `502` on general failure (T52, §14.7) |
+| `GET /api/architect/vision` | `?target_path=...` (query) | `200 {ok, exists, content, target_path}` - the target's VISION.md; `400` missing/invalid `target_path`; `502` on general failure (T53, §14.8) |
+| `POST /api/architect/vision` | `{"target_path": str, "content": str}` | `200 {ok, written, target_path}` - guarded atomic write of VISION.md; `400` bad shape/target; `423 {ok: false, write_guard_blocked: true}` on guard refusal; `502` on general failure (T53, §14.8) |
 
-- **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature. **Context-aware chat (T47, §14.4):** an optional `target_path` is expanded (`os.path.expanduser`, mirrors §14.1) and, when it points at an existing directory, `architect_compiler.studio_context_block` appends a bounded `<workspace_context>` block (existing ARCHITECTURE.md clipped 4000, tasks-status summary, AST repo map clipped 3000, LESSONS.md clipped 2000, plus the active `_rules_block` layers) to the system prompt; `sendChat()` sends the `#compile-target` value and the seam call stays signature-checked (§11.4). **File-inspection loop (T51, §14.6):** when `target_path` resolves to an existing directory, `architect_compiler.file_tools_prompt_block` additionally joins a bounded `<file_inspection_tools>` protocol block and `architect_chat_send` runs up to `MAX_CHAT_READ_ROUNDS = 3` grounded inspection rounds - each `<read_request>` is executed read-only by `read_workspace_slice` / `search_workspace_text` (sandboxed by `write_guard.safe_workspace_read_path`, clipped via `boa.clip`) and fed back as a `<workspace_read_result>` user turn; `<read_request>` blocks are always stripped from the returned reply, and `target_path=None` keeps the byte-identical frozen system message and the single seam call.
+- **Chat wiring** (default `architect_chat_send`): prepend `architect_compiler.ARCHITECT_SYSTEM_PROMPT` as the system message, call `server_ctl.ensure_server(cfg, "planner_and_triage")` (no-op when the role/backend is unmanaged or `single_model_mode`), resolve the endpoint via `config.resolve_endpoint`, and send with the harness chat client at the role temperature. **Context-aware chat (T47, §14.4):** an optional `target_path` is expanded (`os.path.expanduser`, mirrors §14.1) and, when it points at an existing directory, `architect_compiler.studio_context_block` appends a bounded `<workspace_context>` block (existing ARCHITECTURE.md clipped 3950, tasks-status summary, AST repo map clipped 3000, LESSONS.md clipped 2000, plus the active `_rules_block` layers) to the system prompt; `sendChat()` sends the `#compile-target` value and the seam call stays signature-checked (§11.4). **Living vision (T53, §14.8):** for an existing directory the block additionally leads with the verbatim `<missing_vision>` onboarding cue (VISION.md absent) or the `<project_vision>` north-star (clipped 3000) + the `<vision_update>` protocol; `<vision_update>` blocks in replies are saved atomically to the target's VISION.md and stripped from the returned reply. **File-inspection loop (T51, §14.6):** when `target_path` resolves to an existing directory, `architect_compiler.file_tools_prompt_block` additionally joins a bounded `<file_inspection_tools>` protocol block and `architect_chat_send` runs up to `MAX_CHAT_READ_ROUNDS = 3` grounded inspection rounds - each `<read_request>` is executed read-only by `read_workspace_slice` / `search_workspace_text` (sandboxed by `write_guard.safe_workspace_read_path`, clipped via `boa.clip`) and fed back as a `<workspace_read_result>` user turn; `<read_request>` blocks are always stripped from the returned reply, and `target_path=None` keeps the byte-identical frozen system message and the single seam call.
 - **Compile wiring** (default `architect_compile`): `architect_compiler.compile_project` with the planner chat as the stage seam and the default `run_cmd`.
 - **Plan/Act handoff (T50, §14.5):** the Studio carries a `#studio-mode-toggle` (default **Plan Mode**): brainstorming stays read-only and Build Project Files is gated behind explicit plan approval; consensus (or `#generate-plan-btn`) renders the `#studio-plan-card` (goal, planned files, planned red-first test suites, pre-flight badges, Revise/Approve buttons); **Approve** snapshots the turns, switches to Act Mode, clears the buffer via `chatHistory.length = 0`, and the next compile posts the snapshot with `approved_plan: true` - the handler distills via `distill_approved_plan` and best-effort writes the git-ignored `.harness_approved_plan.md` handoff artifact before the unchanged continuation routing.
 - **Queue wiring** (default `architect_enqueue`): `architect_compiler.append_queue_entry` against `projects_queue.json`, deduped by exact path; `run_now: true` additionally spawns `queue_runner.py` detached via the module-level `spawn_queue_runner` seam.
@@ -345,7 +347,7 @@ Studio brainstorm → compile (validated `ARCHITECTURE.md` + `tasks.json` + `tes
 ## 9. Open-Source Release Hygiene (ticket T15)
 
 - `LICENSE` — MIT, copyright trustybeard.
-- `.gitignore` — the §0 bootstrap entries plus every runtime artifact the harness writes into a project root: `harness_config.json` + `projects_queue.json` (the real config/queue are never committed), `.harness_state.json`, `.harness_runtime.json`, `.harness_merge_state.json`, `.harness_analytics.json`, `.harness_expansion.json`, `.harness_visual_qa.json`, `.harness_approved_plan.md`, `.harness_attempts/`, `.harness_backups/`, `.worktrees/`, `MORNING_REPORT.md`, `LESSONS.md`, `VISUAL_QA_REPORT.md`, `EXPANSION_ROADMAP.md`, `*.tmp`, `*.log`. T15 established the list, T44 extended it, and T50 added `.harness_approved_plan.md` under explicit ticket scope - release/hygiene tickets (T15, T44, plus the T50 artifact entry) are the only ones allowed to modify the bootstrap file.
+- `.gitignore` — the §0 bootstrap entries plus every runtime artifact the harness writes into a project root: `harness_config.json` + `projects_queue.json` (the real config/queue are never committed), `.harness_state.json`, `.harness_runtime.json`, `.harness_merge_state.json`, `.harness_analytics.json`, `.harness_expansion.json`, `.harness_visual_qa.json`, `.harness_approved_plan.md`, `.harness_attempts/`, `.harness_backups/`, `.worktrees/`, `MORNING_REPORT.md`, `LESSONS.md`, `VISION.md`, `VISUAL_QA_REPORT.md`, `EXPANSION_ROADMAP.md`, `*.tmp`, `*.log`. T15 established the list, T44 extended it, T50 added `.harness_approved_plan.md`, and T53 added `VISION.md` under explicit ticket scope - release/hygiene tickets (T15, T44, the T50 artifact entry, plus the T53 vision entry) are the only ones allowed to modify the bootstrap file.
 - `harness_config.example.json` — the full default config mirroring §2; it must load cleanly through `config.load_config`.
 - `CONTRIBUTING.md` — venv bootstrap, config setup, the Two-Step TDD convention, the §6 invariants summary, worktree flow, Studio pointer.
 - Fork etiquette (T52, §14.7) — on external/forked targets the harness blueprints stay local-only via `.git/info/exclude` (never the fork's committed `.gitignore`), and the opt-in publish action commits locally with `git add -f` and never pushes, so upstream diffs stay clean source; beard-harness's own tracked blueprints and the `.gitignore` list above are unchanged.
@@ -827,7 +829,7 @@ jumping to a finished specification on turn 1:
 
 - `sendChat()` includes the `#compile-target` field in the `POST /api/architect/chat` body as `target_path` (omitted when empty), so the Systems Architect immediately sees the project the user points at instead of asking them to paste files.
 - The handler passes the raw value through the signature-checked seam call (§11.4); `architect_chat_send(messages, role=None, target_path=None)` expands `~` (mirroring §14.1) and appends `architect_compiler.studio_context_block(target_dir)` to the system prompt.
-- `studio_context_block` is strictly target-relative (T36 isolation): `load_existing_context` artifacts (ARCHITECTURE.md clipped to 4000, a bounded `_tasks_summary` status view, the AST repo map clipped to 3000, LESSONS.md clipped to 2000) plus the active architecture layers via `_rules_block(_load_architecture_layers(...))` — the whole block bounded with `boa.clip(..., STUDIO_CONTEXT_CLIP=9000, 0)`.
+- `studio_context_block` is strictly target-relative (T36 isolation): `load_existing_context` artifacts (ARCHITECTURE.md clipped to 3950, a bounded `_tasks_summary` status view, the AST repo map clipped to 3000, LESSONS.md clipped to 2000) plus the active architecture layers via `_rules_block(_load_architecture_layers(...))` and (T53, §14.8) the `<project_vision>`/`<missing_vision>` north-star block — the whole block bounded with `boa.clip(..., STUDIO_CONTEXT_CLIP=9000, 0)`.
 - Empty, missing, or non-directory `target_path` values never fail: the reply is 200 and the system message is byte-identical to `ARCHITECT_SYSTEM_PROMPT` (the frozen one-arg seam shape keeps working).
 
 ### 14.5 Plan/Act mode toggle + approved-plan handoff (T50)
@@ -904,6 +906,86 @@ human opt-in.
   list (§9) is unchanged; the exclude file is git-local by definition,
   so nothing about the fork's committed tree changes until the user
   publishes.
+
+### 14.8 Living Project Vision north-star (T53)
+
+Every compile target carries a **living project vision**: a git-ignored
+`VISION.md` north-star that keeps the build aligned with the project's
+purpose and definition of done. T53 adds the full lifecycle - bootstrap,
+conversational evolution, a scope-creep guard, and vision-guided
+expansion with v1.0 graduation - without touching the frozen prompt,
+bound, or UI gates.
+
+- **Artifact & isolation.** `architect_compiler.VISION_FILE = "VISION.md"`
+  joins `BLUEPRINT_FILES`, so forks hide it via `.git/info/exclude`
+  (§14.7) and publishing stays an explicit opt-in; beard-harness's own
+  `.gitignore` (§9) gains the `VISION.md` entry. The file is a living
+  workspace artifact: it is never committed by the compile flow (it never
+  enters `written`) and is read/written at the **source checkout**, never
+  from an isolated worktree (which carries only tracked files).
+- **Four canonical sections** (`VISION_SECTIONS`): Core Purpose; Target
+  Users & Scale Tier; In-Scope MVP / v1.0 Ship Criteria; Explicit
+  Non-Goals (Scope Boundaries). `generate_vision_md(project_description,
+  target_dir=None, chat_fn=None)` extrapolates a concise document: with a
+  `chat_fn` seam the model drafts it (parsed/normalized into the
+  canonical sections; malformed or failing replies fall back), otherwise
+  a deterministic template filled from the description (plus README/
+  repo-map hints from `target_dir`) always yields three checkable
+  `- [ ]` v1.0 criteria. `bootstrap_vision_md` never overwrites an
+  existing VISION.md, seeds from README/repo-map, and stays deterministic
+  (no chat seam) so the frozen three-reply continuation iterators stay
+  intact.
+- **Context injection (§8.1).** `studio_context_block` leads an existing
+  directory's `<workspace_context>` with the vision: the verbatim
+  `<missing_vision>` onboarding cue (which names `<vision_update>`) when
+  VISION.md is absent, or the `<project_vision>` north-star (clipped
+  3000) plus the `<vision_update>` protocol when it exists. The frozen
+  byte-identical system message for `target_path=None/""/nonexistent`
+  (§14.4) is untouched - injection lives only inside the block.
+  `compile_project_continuation` best-effort-bootstraps VISION.md into
+  the source checkout on import (after the guarded backup).
+- **Conversational evolution.** `architect_chat_send` extracts a
+  `<vision_update>` block from the reply, saves it to the target's
+  VISION.md via the guarded atomic write (best effort - a guard refusal
+  still strips), and always strips the tag from the visible reply
+  (mirroring the T39 `<read_request>` convention); untagged replies stay
+  byte-identical.
+- **Scope-creep guard.** `evaluate_scope_alignment(request_text,
+  vision_md, chat_fn=None)` returns `{"aligned": True}` when the request
+  matches the vision (or no vision/request exists to compare), else
+  `{"aligned": False, "warning": <plain English, names the delay risk>,
+  "lean_alternative": str, "requires_override": True}`. A `chat_fn`
+  verdict (`VERDICT: IN_SCOPE|OUT_OF_SCOPE` + a `LEAN:` line) governs
+  when well-formed; malformed/failing replies and the no-seam case fall
+  back to a deterministic non-goal-collision heuristic.
+  `expand_architecture_scope(..., force_override=False)` runs the gate
+  BEFORE any side effect (prepare/backup/merge): an out-of-scope proposal
+  returns `{ok: False, scope_blocked: True, warning, lean_alternative,
+  requires_override: True}` unless the caller passes `force_override=True`
+  (the explicit human override).
+- **Vision-guided expansion & v1.0 graduation.** The expansion prompt
+  carries `<project_vision>` + `<lessons>` + `<completed_tickets>`
+  context; when every v1.0 ship criterion is checked (`vision_ship_ready`)
+  a ship-now directive is injected and the success dict surfaces
+  `v1_ready: True` (recommend shipping v1.0 rather than expanding
+  endlessly).
+- **Dashboard surface (§8.1).** `architect_vision_read` /
+  `architect_vision_write` seams (out of `__all__` per the
+  `architect_publish_blueprints` precedent) back `GET`/`POST
+  /api/architect/vision` (400 bad shape/target, 423 guard refusal, 502
+  general). The Studio gains a `#vision-drawer` (Project Vision details
+  drawer: `#vision-text`, `#vision-load-btn`, `#vision-save-btn`,
+  `#vision-output` + `loadVision()`/`saveVision()`), a scope-blocked
+  "Override Vision & Build Anyway" flow in `expandProjectScope`
+  (`force_override` passthrough via `overrideVisionExpand()`), and the
+  `project_vision`/`vision_load`/`vision_save` i18n keys in en/de/es.
+- **Bounds.** The frozen `test_chat_context_block_is_bounded` math holds
+  because the architecture-context clip is 3950 (§8.1/§14.4) and the
+  `<vision_update>` protocol rides only the has-vision branch; the
+  verbatim `<missing_vision>` cue fires for every existing dir lacking
+  VISION.md. `write_guard.py` and the `GUARDED_*` tuples are untouched
+  (the compiler/dashboard are already covered); no frozen marker suite is
+  edited.
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
@@ -1133,7 +1215,7 @@ empty result (saturation or `rounds_max`).
 ### 17.1 Interactive scope expansion (`architect_compiler.py` + `dashboard.py`, T41)
 
 `architect_compiler.expand_architecture_scope(target_dir, feature_ideas,
-chat, run_cmd=None)` grows an existing project's scope on demand, under
+chat, run_cmd=None, force_override=False)` grows an existing project's scope on demand, under
 every §11.5/§12/§15.1 rule:
 
 1. `prepare_target` isolates the target in a `git worktree` (§10.2) - the
@@ -1154,6 +1236,13 @@ missing `target_path`/`ideas`, **423** `{ok:false, write_guard_blocked:
 true}` on a guard refusal, 502 on seam failure) and the Studio tab gains
 an **Expand Project Scope** card (`#expand-scope-input`,
 `#expand-scope-target`, `#expand-scope-btn`, `#expand-scope-output`).
+
+Since T53 (§14.8), the expansion is vision-guided: when the target
+carries a VISION.md, `evaluate_scope_alignment` gates the proposal
+BEFORE any side effect (an out-of-scope idea returns `scope_blocked` with
+a lean alternative unless `force_override=True`), the prompt carries
+`<project_vision>` + lessons + completed tickets, and fully checked v1.0
+ship criteria surface as `v1_ready`.
 
 ### 17.2 Morning report + next-step prompt handoff (`harness.py` + `dashboard.py`, T41)
 

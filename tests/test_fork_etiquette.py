@@ -22,7 +22,7 @@ import config
 import dashboard
 import write_guard
 
-BLUEPRINTS = ("ARCHITECTURE.md", "tasks.json", "LESSONS.md")
+BLUEPRINTS = ("ARCHITECTURE.md", "tasks.json", "LESSONS.md", "VISION.md")
 PUBLISH_MSG = "docs: publish validated beard-harness blueprints"
 
 

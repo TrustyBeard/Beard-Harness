@@ -131,7 +131,7 @@ def _seed_vision_repo(tmp_path, vision=VISION_DOC):
     """A git repo carrying a VISION.md north-star (test_v36 style)."""
     done_manifest = json.dumps({"project_name": "demo", "tickets": [
         {"id": "T1", "title": "MARKER-DONE-TICKET", "depends_on": [],
-         "scope_files": ["src/x.py"],
+         "scope_files": ["src/x.py"], "spec_refs": [],
          "verify_cmd": ".venv/bin/python -m pytest tests/test_x.py -q",
          "notes": "x.f", "status": "done"}]})
     return _git_repo(tmp_path, extra_files={
@@ -322,7 +322,7 @@ def _continuation_replies():
         "## Testability Rules\ntmp_path only, no sleeps.\n")
     manifest = {"project_name": "new", "tickets": [{
         "id": "T1", "title": "new ticket", "depends_on": [],
-        "scope_files": ["new.py"],
+        "scope_files": ["new.py"], "spec_refs": [],
         "verify_cmd": ".venv/bin/python -m pytest tests/test_new.py -q",
         "notes": "new.f"}]}
     return [
@@ -715,3 +715,72 @@ def test_t53_manifest_entry():
     assert t53.get("verify_cmd") == (
         ".venv/bin/python -m pytest tests/test_vision_scope_guard.py -q")
     assert "tests/test_vision_scope_guard.py" in t53.get("scope_files", [])
+
+
+# --- T53: GET/POST /api/architect/vision endpoints --------------------------
+
+def test_vision_get_endpoint_returns_content(base_url, tmp_path):
+    (tmp_path / "VISION.md").write_text("# Purpose\nVISION-CONTENT\n",
+                                        encoding="utf-8")
+    qs = urllib.parse.quote(str(tmp_path), safe="")
+    status, body = _request("GET", base_url + "/api/architect/vision?target_path=" + qs)
+    assert status == 200
+    assert body["ok"] is True
+    assert body["exists"] is True
+    assert "VISION-CONTENT" in body["content"]
+
+
+def test_vision_get_endpoint_absent_vision(base_url, tmp_path):
+    status, body = _request("GET",
+                            base_url + "/api/architect/vision?target_path="
+                            + urllib.parse.quote(str(tmp_path), safe=""))
+    assert status == 200
+    assert body["ok"] is True
+    assert body["exists"] is False
+    assert body["content"] == ""
+
+
+def test_vision_get_endpoint_400_missing_target(base_url):
+    status, body = _request("GET", base_url + "/api/architect/vision")
+    assert status == 400
+    assert "error" in body
+
+
+def test_vision_get_endpoint_502_on_seam_failure(monkeypatch, base_url, tmp_path):
+    def boom(tp):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(dashboard, "architect_vision_read", boom)
+    status, body = _request("GET",
+                            base_url + "/api/architect/vision?target_path="
+                            + urllib.parse.quote(str(tmp_path), safe=""))
+    assert status == 502
+    assert "error" in body
+
+
+def test_vision_post_endpoint_writes_file(base_url, tmp_path):
+    status, body = _request("POST", base_url + "/api/architect/vision",
+                            {"target_path": str(tmp_path), "content": "# Purpose\nNEW-VISION\n"})
+    assert status == 200
+    assert body["ok"] is True
+    assert body["written"] == ac.VISION_FILE
+    assert "NEW-VISION" in (tmp_path / "VISION.md").read_text(encoding="utf-8")
+
+
+def test_vision_post_endpoint_400_bad_shape(base_url, tmp_path):
+    status, body = _request("POST", base_url + "/api/architect/vision",
+                            {"target_path": str(tmp_path)})  # content missing
+    assert status == 400
+    assert "error" in body
+
+
+def test_vision_post_endpoint_423_guard_refusal(monkeypatch, base_url, tmp_path):
+    def boom(payload):
+        raise write_guard.WriteGuardError("hygiene finding")
+
+    monkeypatch.setattr(dashboard, "architect_vision_write", boom)
+    status, body = _request("POST", base_url + "/api/architect/vision",
+                            {"target_path": str(tmp_path), "content": "x"})
+    assert status == 423
+    assert body["ok"] is False
+    assert body["write_guard_blocked"] is True
