@@ -94,6 +94,7 @@
     "cmd_timeout_sec": 180,
     "chat_timeout_sec": 1800
   },
+  "stage1_max_tokens": 32768,
   "clipping": {
     "pytest_head": 1300,
     "pytest_tail": 1800,

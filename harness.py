@@ -216,13 +216,17 @@ def run_cmd(cmd, cwd, shell=False, timeout=180, env=None):
         return 124, f"Command timed out after {timeout}s and process group was killed."
 
 
-def chat_completion(url, model, messages, temperature=1.0, timeout=1800):
-    payload = json.dumps({
+def chat_completion(url, model, messages, temperature=1.0, timeout=1800,
+                    max_tokens=None):
+    body = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "top_p": 0.95,
-    }).encode("utf-8")
+    }
+    if max_tokens is not None:  # T49: optional wire-level output ceiling
+        body["max_tokens"] = int(max_tokens)
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,

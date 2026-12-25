@@ -927,6 +927,36 @@ def _remove_worktree(source_dir, worktree, run_cmd):
         pass
 
 
+def _cleanup_failed_worktree(source_dir, worktree, branch, run_cmd):
+    """T49 failure-path hygiene: a failed compile must not leave
+    ``.worktrees/agent-compile-*`` debris behind. The worktree goes with
+    ``--force`` plus a prune (untracked backup/cache artifacts block a
+    plain remove - same rationale as ``_expand_cleanup_worktree``), and
+    the workflow branch is deleted ONLY when zero commits were created
+    on it (``rev-list --count <branch> --not HEAD`` == 0); a branch
+    carrying committed artifacts survives the failed run for audit and
+    rollback. In-place mode (no worktree/branch) is a no-op. Never
+    raises: cleanup must not mask the original compile error."""
+    run = run_cmd or default_run_cmd
+    if worktree:
+        try:
+            run(["git", "worktree", "remove", "--force", str(worktree)],
+                cwd=str(source_dir), timeout=180)
+        except Exception:
+            pass
+        _prune_worktree(source_dir, run)
+    if not branch:
+        return
+    try:
+        rc, out = run(["git", "rev-list", "--count", str(branch), "--not",
+                       "HEAD"], cwd=str(source_dir), timeout=180)
+        if rc == 0 and out.strip() == "0":
+            run(["git", "branch", "-D", str(branch)],
+                cwd=str(source_dir), timeout=180)
+    except Exception:
+        pass
+
+
 def _expand_cleanup_worktree(source_dir, worktree, run_cmd):
     """Remove the workflow worktree; untracked artifacts (e.g. a copied
     .venv) mean a plain remove fails, so force and prune as fallbacks."""
@@ -966,6 +996,7 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
     worktree_path = prepared.get("worktree_path") or (dest if prepared.get("mode") == "worktree" else None)
     backup = backup_existing_project(dest)
     if not backup.get("ok"):
+        _cleanup_failed_worktree(source, worktree_path, branch, run)
         return {"ok": False, "manifest": None,
                 "errors": [backup.get("error") or "backup failed"],
                 "written": [], "mode": prepared["mode"], "target": dest,
@@ -988,6 +1019,7 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
         cfg, transcript, dest, chat, run_cmd=run, existing_context=existing_ctx,
         custom_architecture=custom)
     if not ok or manifest is None:
+        _cleanup_failed_worktree(source, worktree_path, branch, run)
         return {"ok": False, "manifest": manifest, "errors": errors,
                 "written": written, "mode": prepared["mode"], "target": dest,
                 "source": source, "branch": branch, "worktree_path": worktree_path,
@@ -1006,6 +1038,7 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
                 "backed_up": backup.get("backed_up", []), "merged": False}
     committed = commit_workflow_branch(dest, written, branch, run_cmd=run)
     if not committed.get("ok"):
+        _cleanup_failed_worktree(source, worktree_path, branch, run)
         return {"ok": False, "manifest": manifest,
                 "errors": [committed.get("error") or "commit failed"],
                 "written": written, "mode": "worktree", "target": dest,
@@ -1015,6 +1048,7 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
     merged = ({"ok": True, "merged": True} if not committed.get("committed")
               else merge_workflow_branch(source, branch, run_cmd=run))
     if not merged.get("ok"):
+        _cleanup_failed_worktree(source, worktree_path, branch, run)
         return {"ok": False, "manifest": manifest,
                 "errors": [merged.get("error") or "merge failed"],
                 "written": written, "mode": "worktree", "target": dest,
