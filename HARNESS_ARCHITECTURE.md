@@ -446,3 +446,43 @@ fixes this with two layers in `architect_compiler.py`:
 - **Docs.** ARCHITECTURE.md §8.2 item 3 amended + §14.16 added;
   HARNESS_ARCHITECTURE.md §23 (this section); tasks.json T63 flipped
   pending -> done with the result note.
+
+## 24. T64 - Stage-3 import hardening & the global thermal guard
+
+Importing and continuing existing projects exposed Stage-3 edge cases
+(markdown-fenced test replies, continuation compiles whose suite already
+exists on disk) plus an invariant gap (the §6.7 thermal guard ran only
+in the queue runner). T64 (ARCHITECTURE.md §6 item 7 + §8.2 item 3 +
+§13.3 + §14.17) fixes all of them:
+
+- **Stage-3 retries + fallback (`compile_project`).** A one-shot
+  format-repair retry (T56 §14.10 pattern; verbatim "Output ONLY
+  `<file path=\"tests/test_xxx.py\">...</file>` XML blocks (no markdown
+  fences)." note) recovers markdown-fenced replies; the existing-tests
+  continuation fallback (`_existing_suite_collect_ok`) preserves
+  `verify_cmd`-referenced `tests/test_*.py` already on disk when they
+  pass `--collect-only`; a one-shot `validate_test_source` repair retry
+  returns the exact findings to the model for a
+  `tmp_path`/concatenation rewrite. All six chat call sites (Stages 1-3
+  + the three retries) route through a local `_chat` wrapper.
+- **Thermal guard everywhere.** `_guard_thermal(cfg)` (module-level
+  injectable `thermal_guard` seam, `None` -> lazy `harness.thermal_guard`)
+  runs before every compile LLM call; `dashboard._planner_chat_completion`
+  - the chokepoint every dashboard LLM call funnels through (Studio
+  brainstorming, `<read_request>` rounds, `architect_compile`, scope
+  expansion) - runs the module-level `harness.thermal_guard` seam before
+  each call. `tests/conftest.py` gains an autouse no-op fixture keeping
+  unit tests strictly zero-sleep even on a hot GPU.
+- **Clean repo map + accurate self-target.** `build_repo_map` excludes
+  `_REPO_MAP_EXCLUDE_DIRS` (`.venv`/`venv`/`env`/`__pycache__`/
+  `node_modules`/`.pytest_cache`/`.mypy_cache`/`.git`/`.harness_backups`)
+  at every depth; `detect_harness_self_target` requires ALL three
+  sentinels (§13.3 amendment).
+- **Coverage-gate shape (T61 §7).** The fallback's collect result rides
+  a one-line ternary (`sorted(rels) if rc == 0 else None`) and every
+  added branch is exercised by `tests/test_stage3_and_import_hardening.py`
+  alone. Native `_line_coverage_gate` re-run with the real runner: 100%
+  of the 89 added executable lines covered, 0 missing.
+- **Docs.** ARCHITECTURE.md §6 item 7, §8.2 item 3 and §13.3 amended +
+  §14.17 added; HARNESS_ARCHITECTURE.md §24 (this section); tasks.json
+  T64 flipped pending -> done with the result note.

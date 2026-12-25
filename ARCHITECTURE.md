@@ -294,7 +294,7 @@ Single-page HTML/CSS/JS served by stdlib `http.server` (`ThreadingHTTPServer`), 
 4. **Zero-skip verification.** Every ticket's scoped verify runs `.venv/bin/python -m pytest <paths> -q` in the worktree venv; a non-zero skipped count (any `verify.zero_skip_patterns` match) fails the attempt. The zero-skip rule applies to the ticket's scoped run only — never to the full suite.
 5. **Test hygiene.** Tests never call `time.sleep(` (use `threading.Barrier`/`Event` for concurrency), never touch the network (loopback `127.0.0.1` servers/clients for the dashboard are allowed) or a real GPU, and use `tmp_path`/monkeypatch injection seams; every test file must import its target module cleanly so pytest is red until the ticket lands.
 6. **Atomic, resumable state.** `tasks.json`, the state file, and `MORNING_REPORT.md` are written via `atomic_write` (tmp + `os.replace`); recorded phase/worktree/branch let a crashed run be resumed or cleaned.
-7. **Single-residency VRAM batching & thermal safety.** At most one model server is resident at a time; every expansion round's planner stages complete within one residency before the implementer server starts; `thermal_guard` (config soft/hard limits + cooldowns) runs before every LLM call.
+7. **Single-residency VRAM batching & thermal safety.** At most one model server is resident at a time; every expansion round's planner stages complete within one residency before the implementer server starts; `thermal_guard` (config soft/hard limits + cooldowns) runs before every LLM call. T64 (§14.17) extends the same guard to every Studio chat and compile LLM call: `dashboard._planner_chat_completion` and `compile_project`'s `_chat` wrapper run `thermal_guard` before each call (injectable seams keep unit tests strictly zero-sleep).
 8. **Runtime overlay discipline (§10.1).** Live control changes go only through the partial `.harness_runtime.json` overlay (dashboard-owned keys vs. harness-owned `current`); `harness_config.json` is never written during a run.
 
 ## 7. Testing Strategy
@@ -339,7 +339,7 @@ Pure stdlib (`ast`, `json`, `os`, `re`, `subprocess`, `pathlib`, plus `config`).
 
 1. **Stage 1 — `ARCHITECTURE.md`.** `build_architecture_prompt(transcript)`; the model must return the entire document inside a single fenced `markdown` block. Extraction is nested-fence aware (T48): `extract_markdown_document(raw) -> (document, truncated)` scans line-based from the first ` ```markdown `/` ```md ` opener line to the LAST bare ` ``` ` line, because real architecture documents routinely contain INNER code fences (file trees, JSON examples) that a non-greedy regex would cut at — silently dropping every section after the first inner fence. An opener with no bare closer means the reply was cut off (`truncated=True`): Stage 1 then fails with plain-English guidance (smaller spec, or raise `stage1_max_tokens` / the server's `-n/--predict`) instead of passing truncated text to the validator. `validate_architecture_md` requires all six sections as level-2 headings (numeric prefixes like `## 1. Overview` or `## 2) ...` allowed) with non-empty bodies: **Overview; Directory Layout; Data & Schema Contracts; Module Boundaries & Exact Function Signatures; Error Handling & Invariants; Testability Rules**. In extend mode (existing `architecture_md` in context) the prompt mandates "at least these six" sections so legacy structures may remain alongside; continuation safety comes from the worktree + backup + merge flow (§11.4), and `dashboard._planner_chat_completion` forwards the top-level `stage1_max_tokens` (§2) through `harness.chat_completion`'s optional `max_tokens` parameter (T49): the key goes on the wire only when a value is set - omitted otherwise, keeping every other caller's payload byte-identical - and the signature check still tolerates chat seams that do not accept the keyword (§11.4).
 2. **Stage 2 — `tasks.json`.** `build_tasks_prompt(architecture_md, transcript)`; the model must return a single fenced `json` block. `extract_fenced_json` + `validate_project_manifest` enforce: top-level `project_name` (non-empty str); every ticket carries `id` (`^T\d+$`, unique), non-empty `title`, `depends_on` referencing only earlier tickets (strict ordering ⇒ acyclic), non-empty `scope_files` that never overlap between two tickets, `spec_refs` list[str], non-empty `notes` (symbol contracts), and a zero-skip `verify_cmd`: starts with `.venv/bin/python -m pytest`, ends with `-q`, references at least one `tests/` path, and contains no selection filters (`-k`, `-m`, `--deselect`). Base rules delegate to `config.validate_manifest`.
-3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean), no raw secret-token literals (the error masks the token; synthetic construction like `"sk-" + "a" * 20` is required), and synthetic-fixture guidance in both path and secret errors (T46). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail. T63 (§14.16) adds two complementary red-phase collection layers: `build_tests_prompt` pins the lazy-import rule (a module that is brand-new - not yet listed in `<repo_map>` - must be imported inside the `test_*()` functions rather than at module top level, so `--collect-only` collects cleanly before the implementation exists), and before the collect check runs `_brand_new_scope_stubs` creates temporary empty stub files for the brand-new non-`tests/` `.py` paths from the manifest's `scope_files` that are not on disk yet and do not escape the target, with a `try`/`finally` around the `run_cmd` call removing every stub (`missing_ok=True`) before the compile returns regardless of pass/fail. Real failures still fail: an import of a module NOT in `scope_files`, or a syntax error in a generated test, breaks collection / Stage-3 validation exactly as before.
+3. **Stage 3 — `tests/test_*.py`.** `build_tests_prompt(architecture_md, manifest)`; the model emits one `<file path="tests/test_x.py">` block per module. `extract_file_blocks` rejects absolute/traversal paths (first block wins on duplicates); `validate_test_source` requires: `ast.parse` success, at least one `test_*` function, no `sleep()` calls (AST-level: `time.sleep` attribute or bare `sleep` name), no root-path string literals (`/home/`, `/Users/`, `/root/`, `~/`, drive letters — assembled from `os.sep` fragments in source so the compiler itself stays §6.2-clean), no raw secret-token literals (the error masks the token; synthetic construction like `"sk-" + "a" * 20` is required), and synthetic-fixture guidance in both path and secret errors (T46). Valid files are written into the target, then the collect check (`cfg.verify.sanity_collect_cmd` scoped to the generated files) runs in the target via the `run_cmd` seam; a non-zero rc reverts (deletes) the generated test files and fails the compile with the clipped output tail. T63 (§14.16) adds two complementary red-phase collection layers: `build_tests_prompt` pins the lazy-import rule (a module that is brand-new - not yet listed in `<repo_map>` - must be imported inside the `test_*()` functions rather than at module top level, so `--collect-only` collects cleanly before the implementation exists), and before the collect check runs `_brand_new_scope_stubs` creates temporary empty stub files for the brand-new non-`tests/` `.py` paths from the manifest's `scope_files` that are not on disk yet and do not escape the target, with a `try`/`finally` around the `run_cmd` call removing every stub (`missing_ok=True`) before the compile returns regardless of pass/fail. Real failures still fail: an import of a module NOT in `scope_files`, or a syntax error in a generated test, breaks collection / Stage-3 validation exactly as before. T64 (§14.17) adds three recovery layers to Stage 3: a one-shot format-repair retry when the reply carries no `<file>` blocks (the verbatim output-contract note, T56 §14.10 pattern); an existing-tests continuation fallback that preserves `verify_cmd`-referenced `tests/test_*.py` already on disk when they pass `--collect-only`; and a one-shot `validate_test_source` repair retry that returns the exact findings to the model for a `tmp_path`/concatenation rewrite.
 
 `compile_project(cfg, transcript, target_dir, chat, run_cmd=None) -> (ok, manifest | None, errors, written)`: stages run 1→2→3 with early return on the first stage failure; errors are stage-prefixed; each artifact is written only after its own validation passes; stage-3 files are reverted on collect failure. For incremental compiles, `load_existing_context()` also loads `LESSONS.md` from the target (`ctx["lessons_md"]`), and `_existing_context_block()` renders it as a `<lessons>` block clipped with `boa.clip(..., 9000, 0)` in the Stage 1–3 prompt builders (§3.6). `append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False) -> {"projects": [...], "duplicate": bool}` atomically read-modify-writes `{"projects": [...]}`; entries carry `tasks: "tasks.json"` so `config.load_queue` accepts them.
 
@@ -727,11 +727,14 @@ Rules` offers before the project has its own file; creation happens through
 ### 13.3 Self-upgrade auto-detection (T31)
 
 `detect_harness_self_target(target_dir, project_name=None) -> bool` returns
-True when the target folder contains any sentinel (`architect_compiler.py`,
-`boa.py`, `server_ctl.py`) or `project_name == "beard-harness"`. True
-activates the HARNESS layer alongside BASE; the Studio shows badge
-`#self-badge` — "Self-upgrade detected — beard-harness strict rules active"
-— via `detectSelfTarget()` on target blur/change.
+True when the target folder contains all three sentinels
+(`architect_compiler.py`, `boa.py`, `server_ctl.py`) or
+`project_name == "beard-harness"`. T64 (§14.17): the gate is `all`, not
+`any` - an external project that happens to share one helper module name
+is never misclassified as a self-upgrade. True activates the HARNESS
+layer alongside BASE; the Studio shows badge `#self-badge` — "Self-upgrade
+detected — beard-harness strict rules active" — via `detectSelfTarget()`
+on target blur/change.
 
 ### 13.4 Per-project rules endpoint (T31)
 
@@ -1289,6 +1292,67 @@ red tests are perfectly valid. T63 adds two complementary layers:
   debris, F existing scope file never stubbed or clobbered, G skip
   branches (`tests/`, non-`.py`, target-escaping), H syntax-error path
   leaves no stub debris.
+
+### 14.17 Stage-3 import hardening & the global thermal guard (Ticket T64)
+
+Importing and continuing existing projects exposed three Stage-3 edge
+cases plus one invariant gap; T64 closes all of them in
+`architect_compiler.py` / `dashboard.py`:
+
+- **Stage-3 one-shot format-repair retry.** Mirroring the T56 §14.10
+  heading repair: when `extract_file_blocks(raw)` returns `{}` - a model
+  that wrapped the tests in markdown code fences instead of
+  `<file path="tests/test_xxx.py">...</file>` XML blocks - Stage 3 runs
+  exactly one corrective re-ask carrying the verbatim output contract
+  ("Output ONLY `<file path=\"tests/test_xxx.py\">...</file>` XML blocks
+  (no markdown fences)."). A seam failure degrades to the original
+  errors (the T56 best-effort pattern).
+- **Existing-tests continuation fallback.** When `existing_context` is
+  present and Stage 3 still produced no `<file>` blocks after the retry,
+  `_existing_suite_collect_ok` collects the `tests/test_*.py` paths
+  referenced by the manifest's ticket `verify_cmd` commands that already
+  exist on disk; when they pass `--collect-only` (via the `run_cmd`
+  seam) the suite is preserved untouched and the compile succeeds
+  (`written` unchanged - the preserved tests were not written by this
+  compile). No referenced test on disk, or a failing collection, falls
+  through to the original Stage-3 failure. The fallback deliberately
+  skips the T63 stub guard: an existing suite is expected to collect
+  as-is.
+- **Stage-3 one-shot `validate_test_source` repair retry.** Hygiene or
+  safety findings (`hardcoded root path literal`, `sleep()` calls,
+  secret tokens) go back to the model verbatim (exact per-file error
+  strings + tmp_path/concatenation guidance) in one corrective re-ask;
+  retry blocks are accepted only for the offending paths and only when
+  they re-validate cleanly. Still-offending files fail exactly as
+  before.
+- **Clean AST repo map.** `build_repo_map` excludes
+  `_REPO_MAP_EXCLUDE_DIRS` (`.git`, `.harness_backups`, `.venv`, `venv`,
+  `env`, `__pycache__`, `node_modules`, `.pytest_cache`,
+  `.mypy_cache`) at every depth, so an imported project's local `.venv`
+  never drowns `<repo_map>` in third-party site-packages symbols.
+- **All-sentinel self-target detection.** `detect_harness_self_target`
+  requires ALL three sentinel modules (§13.3 amendment) - an external
+  project that happens to share a helper module like `boa.py` is never
+  misclassified as a self-upgrade.
+- **Global thermal guard.** `compile_project` routes all six Stage 1-3
+  / retry chat calls through a local `_chat` wrapper that runs
+  `_guard_thermal(cfg)` first (module-level injectable `thermal_guard`
+  seam, `None` -> lazily resolved `harness.thermal_guard`), and
+  `dashboard._planner_chat_completion` - the single chokepoint every
+  dashboard LLM call funnels through (Studio brainstorming,
+  `<read_request>` rounds, `architect_compile`, scope expansion) - runs
+  the module-level `harness.thermal_guard` seam before each call. Every
+  LLM call therefore respects the §6.7 soft/hard limits;
+  `tests/conftest.py` keeps unit tests strictly zero-sleep via an
+  autouse no-op fixture.
+- **Suite.** `tests/test_stage3_and_import_hardening.py` (10 tests): A
+  format-repair recovery + verbatim-note pin, B fallback preservation +
+  B2 no-vacuous-fire guards, C validate-repair rewrite + C2
+  seam-failure degradation, D repo-map exclusions, E all-sentinel
+  detection, F thermal recorders (compile ×4 calls, lazy harness arm,
+  dashboard chokepoint). Sentinel-semantics amendments:
+  `test_architecture_layers`, `test_fork_etiquette`,
+  `test_prepare_target`, `test_studio_consensus`.
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 

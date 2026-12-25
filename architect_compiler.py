@@ -149,10 +149,12 @@ _CHAT_RULES_CLIP = 3000
 def detect_harness_self_target(target_dir, project_name=None):
     """True when ``target_dir`` is beard-harness itself (§13.3).
 
-    Any sentinel module (``architect_compiler.py``, ``boa.py``,
+    All three sentinel modules (``architect_compiler.py``, ``boa.py``,
     ``server_ctl.py``) inside the target, or an explicit
     ``project_name == "beard-harness"``, activates the strict harness
-    rule layer alongside the base layer.
+    rule layer alongside the base layer. T64 (§14.17): ``all`` - an
+    external project that happens to share one helper module name
+    (e.g. ``boa.py``) is never misclassified as a self-upgrade.
     """
     if isinstance(project_name, str) and project_name.strip() == "beard-harness":
         return True
@@ -162,7 +164,7 @@ def detect_harness_self_target(target_dir, project_name=None):
         return False
     if not root.is_dir():
         return False
-    return any((root / name).is_file() for name in HARNESS_SENTINEL_FILES)
+    return all((root / name).is_file() for name in HARNESS_SENTINEL_FILES)
 
 
 def _read_layer_file(name):
@@ -1487,14 +1489,24 @@ def _merge_manifest(existing, new):
     return merged
 
 
+# T64 (§14.17): virtual-environment, cache and VCS directories never enter
+# the compile <repo_map> - an imported project's local .venv must not drown
+# the map in third-party site-packages symbols.
+_REPO_MAP_EXCLUDE_DIRS = frozenset({
+    ".git", ".harness_backups", ".venv", "venv", "env",
+    "__pycache__", "node_modules", ".pytest_cache", ".mypy_cache",
+})
+
+
 def build_repo_map(target_dir):
     """AST repo map: ``path: def name(...) / class Name`` lines for *.py files."""
     root = Path(str(target_dir))
     lines = []
     try:
         files = sorted(p for p in root.rglob("*.py")
-                       if p.is_file() and ".git" not in p.relative_to(root).parts
-                       and ".harness_backups" not in p.relative_to(root).parts)
+                       if p.is_file()
+                       and not (_REPO_MAP_EXCLUDE_DIRS
+                                & set(p.relative_to(root).parts)))
     except (OSError, ValueError):
         return ""
     for path in files:
@@ -3219,6 +3231,51 @@ def _brand_new_scope_stubs(manifest, target):
     return stubs
 
 
+# T64 (§14.17): injectable thermal-guard seam (None -> lazily resolve
+# harness.thermal_guard). Unit tests inject a recorder for zero-sleep
+# determinism; harness._sleep stays the production cooldown seam.
+thermal_guard = None
+
+
+def _guard_thermal(cfg):
+    """§6.7 cooldown check before every compile LLM call (T64, §14.17)."""
+    fn = thermal_guard
+    if fn is None:
+        import harness
+        fn = harness.thermal_guard
+    fn(cfg)
+
+
+_TEST_PATH_RE = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")
+
+
+def _existing_suite_collect_ok(cfg, manifest, target, run_cmd, timeout):
+    """T64 (§14.17): existing-tests continuation fallback for Stage 3.
+
+    When the model emitted no <file> blocks (even after the format-repair
+    retry) and the compile continues an existing project, the manifest's
+    verify_cmd test files may already exist on disk from the previous
+    compile. Returns the sorted list of those existing tests/test_*.py
+    paths when they collect cleanly through the run_cmd seam - the
+    caller then preserves the suite untouched and succeeds - or None
+    when the fallback must not fire (no referenced test on disk, or
+    collection fails).
+    """
+    rels = []
+    for ticket in (manifest.get("tickets") or []):
+        verify = str(ticket.get("verify_cmd") or "")
+        for match in _TEST_PATH_RE.finditer(verify):
+            rel = match.group(0)
+            if rel not in rels and (Path(str(target)) / rel).is_file():
+                rels.append(rel)
+    if not rels:
+        return None
+    cmd = _collect_command(cfg) + " " + " ".join(sorted(rels))
+    cmd = normalize_verify_cmd(cmd, str(target))
+    rc, _out = run_cmd(cmd, str(target), timeout)
+    return sorted(rels) if rc == 0 else None
+
+
 def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                     existing_context=None, custom_architecture=None,
                     layers=None):
@@ -3234,6 +3291,13 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     if run_cmd is None:
         run_cmd = default_run_cmd
     timeout = _cmd_timeout(cfg)
+
+    def _chat(prompt):
+        # T64 (§14.17): every Stage 1-3 compile/retry LLM call respects
+        # the §6.7 thermal soft/hard limits before it leaves the process.
+        _guard_thermal(cfg)
+        return chat(prompt)
+
     if existing_context is None:
         existing_context = load_existing_context(target)
     # §13.2: layered architecture rules ride along in every stage prompt;
@@ -3258,7 +3322,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # Stage 1 - ARCHITECTURE.md (T48: nested-fence-aware extraction; a
     # truncated reply never reaches the validator - plain-English guidance
     # instead of a raw section dump).
-    raw = chat(build_architecture_prompt(
+    raw = _chat(build_architecture_prompt(
         transcript, existing_context=existing_context, layers=layers,
         implicit_needs=implicit_needs, ui_design_spec=ui_design_spec))
     arch, truncated = extract_architecture_md(raw)
@@ -3306,7 +3370,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
               + ". Return the ENTIRE document again with every one of the "
                 "six section headings included verbatim.")
         try:
-            raw2 = chat(repair_prompt)
+            raw2 = _chat(repair_prompt)
         except Exception:
             raw2 = None  # best-effort: a seam failure degrades to the
             # original stage-1 errors instead of crashing the compile.
@@ -3327,7 +3391,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     written.append("ARCHITECTURE.md")
 
     # Stage 2 - tasks.json
-    raw = chat(build_tasks_prompt(
+    raw = _chat(build_tasks_prompt(
         arch, transcript, existing_context=existing_context,
         layers=layers, implicit_needs=implicit_needs,
         ui_design_spec=ui_design_spec))
@@ -3342,17 +3406,79 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     written.append("tasks.json")
 
     # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
-    raw = chat(build_tests_prompt(
+    tests_prompt = build_tests_prompt(
         arch, manifest, existing_context=existing_context, layers=layers,
-        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec))
+        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec)
+    raw = _chat(tests_prompt)
     blocks = extract_file_blocks(raw)
+    if not blocks:
+        # T64 (§14.17): one-shot format-repair retry - mirroring the T56
+        # §14.10 heading repair - a model that wrapped the tests in
+        # markdown fences instead of <file path="tests/..."> XML blocks
+        # gets exactly one corrective re-ask with the output contract
+        # spelled out verbatim.
+        repair_prompt = (
+            tests_prompt
+            + "\n\nREPAIR NOTE: your previous Stage-3 reply contained no "
+              "<file path=\"tests/test_xxx.py\">...</file> blocks. Output "
+              "ONLY <file path=\"tests/test_xxx.py\">...</file> XML blocks "
+              "(no markdown fences).")
+        try:
+            raw2 = _chat(repair_prompt)
+        except Exception:
+            raw2 = None  # best-effort: a seam failure degrades to the
+            # original stage-3 errors instead of crashing the compile.
+        if raw2 is not None:
+            blocks = extract_file_blocks(raw2)
+    if not blocks and existing_context:
+        # T64 (§14.17): existing-tests continuation fallback - when
+        # continuing an existing project and Stage 3 still produced no
+        # new <file> blocks, the manifest's verify_cmd test files may
+        # already exist on disk from the previous compile; when they
+        # collect cleanly the suite is preserved untouched and the
+        # compile succeeds instead of failing Stage 3.
+        if _existing_suite_collect_ok(cfg, manifest, target, run_cmd, timeout):
+            return True, manifest, [], written
     if not blocks:
         return (False, manifest,
                 ["stage 3: model reply contains no <file path=...> blocks"],
                 written)
+    # T64 (§14.17): one-shot validate_test_source repair retry - hygiene
+    # or safety findings (root-path literals, sleep(), secret tokens) go
+    # back to the model verbatim so it rewrites the offending file(s)
+    # with tmp_path / synthetic concatenation instead of failing.
+    block_errors = {rel: validate_test_source(content)
+                    for rel, content in blocks.items()}
+    offenders = {rel: errs for rel, errs in block_errors.items() if errs}
+    if offenders:
+        repair_lines = "\n".join(
+            "- %s: %s" % (rel, "; ".join(errs))
+            for rel, errs in sorted(offenders.items()))
+        repair_prompt = (
+            tests_prompt
+            + "\n\nREPAIR NOTE: your previous Stage-3 reply failed test "
+              "validation:\n" + repair_lines
+            + "\nRewrite ONLY the offending file(s) above as <file "
+              "path=\"tests/test_xxx.py\">...</file> XML blocks (no "
+              "markdown fences), fixing every error listed (use the "
+              "tmp_path fixture; build fixture strings by concatenation; "
+              "never sleep()).")
+        try:
+            raw2 = _chat(repair_prompt)
+        except Exception:
+            raw2 = None  # best-effort: keep the original validation errors
+        if raw2 is not None:
+            retry_blocks = extract_file_blocks(raw2)
+            for rel in list(offenders):
+                content2 = retry_blocks.get(rel)
+                if content2 is not None:
+                    retry_errors = validate_test_source(content2)
+                    if not retry_errors:
+                        blocks[rel] = content2
+                        del block_errors[rel]
     stage3_written = []
     for rel, content in blocks.items():
-        source_errors = validate_test_source(content)
+        source_errors = block_errors.get(rel) or []
         if source_errors:
             errors.append(f"stage 3: {rel}: " + "; ".join(source_errors))
             continue

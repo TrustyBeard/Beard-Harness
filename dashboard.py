@@ -423,7 +423,7 @@ except Exception:  # pragma: no cover
 # Import the harness / server seams into the dashboard namespace so they
 # remain module-level monkeypatchable (T14 default wiring).
 try:
-    from harness import chat_completion
+    from harness import chat_completion, thermal_guard
 except Exception:  # pragma: no cover
     chat_completion = None
 
@@ -912,6 +912,14 @@ def _chat_timeout(cfg):
 
 
 def _planner_chat_completion(cfg, messages, role="planner_and_triage"):
+    # T64 (§14.17): every dashboard LLM call - Studio brainstorming,
+    # read-request rounds, compile stages and retries - passes the §6.7
+    # thermal guard before it leaves the process. The module-level
+    # thermal_guard seam (imported from harness above) is monkeypatchable;
+    # a missing harness import simply skips the guard.
+    _guard = globals().get("thermal_guard")
+    if callable(_guard):
+        _guard(cfg)
     _ensure = globals().get("ensure_server")
     if callable(_ensure):
         _ensure(cfg, role)
