@@ -206,18 +206,18 @@ def test_compile_nested_fences_full_pipeline(tmp_path):
 
 
 def test_stage1_max_tokens_config_key():
-    default = config.DEFAULT_CONFIG["runtime"]["stage1_max_tokens"]
+    default = config.DEFAULT_CONFIG["stage1_max_tokens"]
     assert default >= 32768
     assert config._validate_config(copy.deepcopy(config.DEFAULT_CONFIG)) == []
-    cfg = {"runtime": {"stage1_max_tokens": default}}
+    cfg = {"stage1_max_tokens": default}
     assert config.get_stage1_max_tokens(cfg) == default
     assert config.get_stage1_max_tokens({"runtime": {}}) == 32768
     assert config.get_stage1_max_tokens({}) == 32768
     bad = copy.deepcopy(config.DEFAULT_CONFIG)
-    bad["runtime"]["stage1_max_tokens"] = "huge"
+    bad["stage1_max_tokens"] = "huge"
     assert "stage1_max_tokens" in " | ".join(config._validate_config(bad))
     bad2 = copy.deepcopy(config.DEFAULT_CONFIG)
-    bad2["runtime"]["stage1_max_tokens"] = 0
+    bad2["stage1_max_tokens"] = 0
     assert "stage1_max_tokens" in " | ".join(config._validate_config(bad2))
 
 
@@ -245,11 +245,11 @@ def test_planner_passthrough_max_tokens(monkeypatch):
 
     monkeypatch.setattr(dashboard, "chat_completion", KwChat())
     assert dashboard._planner_chat_completion(cfg, msgs) == "ok"
-    assert seen["max_tokens"] == config.DEFAULT_CONFIG["runtime"]["stage1_max_tokens"]
+    assert seen["max_tokens"] == config.DEFAULT_CONFIG["stage1_max_tokens"]
 
     seen.clear()
-    cfg40 = {"roles": cfg["roles"],
-             "runtime": {"chat_timeout_sec": 60, "stage1_max_tokens": 40000}}
+    cfg40 = {"roles": cfg["roles"], "runtime": {"chat_timeout_sec": 60},
+             "stage1_max_tokens": 40000}
     dashboard._planner_chat_completion(cfg40, msgs)
     assert seen["max_tokens"] == 40000
 
@@ -272,6 +272,11 @@ def _legacy_target(tmp_path):
                                                  encoding="utf-8")
     (target / "HARNESS_ARCHITECTURE.md").write_text(_HARNESS_MARKER + "\n",
                                                     encoding="utf-8")
+    # Mirror the real target's ignore list so the post-merge
+    # `git worktree remove` is not blocked by untracked backup/cache dirs.
+    (target / ".gitignore").write_text(
+        ".harness_backups/\n.worktrees/\n.pytest_cache/\n__pycache__/\n",
+        encoding="utf-8")
     return target, legacy
 
 

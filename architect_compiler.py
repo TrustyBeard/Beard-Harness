@@ -94,6 +94,8 @@ _SELECT_FILTER_RE = re.compile(
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)</file>', re.DOTALL)
 _FENCE_RE = re.compile(r"```([A-Za-z0-9_]*)\n(.*?)```", re.DOTALL)
+_MD_FENCE_OPEN_RE = re.compile(r"^```[ \t]*(?:markdown|md)[ \t]*$",
+                               re.IGNORECASE)
 _LANG_ALIASES = {"md": "markdown"}
 
 # Self-upgrade detection + three-tier architecture rule layering
@@ -254,12 +256,27 @@ def _existing_context_block(existing_context):
 
 def build_architecture_prompt(transcript, existing_context=None, layers=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
+    # T48 (§8.2): extending a document whose existing sections differ from
+    # the six mandated ones ("exactly" vs "preserve the existing structure")
+    # is a contradiction the model cannot satisfy - mandate "at least" the
+    # six and let existing sections remain alongside.
+    extending = bool(
+        isinstance(existing_context, dict)
+        and str(existing_context.get("architecture_md") or "").strip())
+    mandate = (
+        "The final document MUST contain at least these six level-2 "
+        "sections (a numeric prefix such as '## 1. Overview' is allowed); "
+        "any additional existing sections may remain and all existing "
+        "content must be preserved:\n"
+        if extending else
+        "The document MUST contain exactly these six level-2 sections, in "
+        "this order (a numeric prefix such as '## 1. Overview' is "
+        "allowed):\n")
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
         "below, produce the project's ARCHITECTURE.md.\n\n"
         f"<transcript>\n{_render_transcript(transcript)}\n</transcript>\n\n"
-        "The document MUST contain exactly these six level-2 sections, in this "
-        "order (a numeric prefix such as '## 1. Overview' is allowed):\n"
+        + mandate +
         f"{sections}\n\n"
         "Rules:\n"
         "- 'Directory Layout' lists every file the project will contain.\n"
@@ -350,6 +367,38 @@ def extract_fenced_block(text, lang):
         if got == want:
             return match.group(2)
     return None
+
+
+def extract_markdown_document(raw):
+    """(document, truncated) for the Stage-1 ```markdown block (T48, §8.2).
+
+    ARCHITECTURE.md documents routinely contain INNER code fences (file
+    trees, JSON examples), so the non-greedy regex extractor would stop at
+    the first inner fence and silently drop every section after it. This
+    line-based extractor takes the first ```markdown/```md opener line and
+    the LAST bare ``` line of the reply as the outer closer (inner fences
+    pair up inside the document). An opener with no bare ``` after it means
+    the reply was cut off: truncated=True and document = opener..EOF. No
+    opener at all -> (None, False).
+    """
+    if not isinstance(raw, str):
+        return None, False
+    lines = raw.split("\n")
+    start = None
+    for index, line in enumerate(lines):
+        if _MD_FENCE_OPEN_RE.match(line):
+            start = index + 1
+            break
+    if start is None:
+        return None, False
+    close = None
+    for index in range(len(lines) - 1, start - 1, -1):
+        if lines[index].strip() == "```":
+            close = index
+            break
+    if close is None:
+        return "\n".join(lines[start:]), True
+    return "\n".join(lines[start:close]), False
 
 
 def extract_fenced_json(text):
@@ -1179,16 +1228,31 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         layers = dict(layers)
         layers["custom"] = custom_architecture
 
-    # Stage 1 - ARCHITECTURE.md
+    # Stage 1 - ARCHITECTURE.md (T48: nested-fence-aware extraction; a
+    # truncated reply never reaches the validator - plain-English guidance
+    # instead of a raw section dump).
     raw = chat(build_architecture_prompt(
         transcript, existing_context=existing_context, layers=layers))
-    arch = extract_fenced_block(raw, "markdown")
+    arch, truncated = extract_markdown_document(raw)
     if arch is None:
         return (False, None,
-                ["stage 1: model reply contains no ```markdown block"], written)
+                ["stage 1: the model's reply did not contain the required "
+                 "```markdown block. Try building again, or simplify the "
+                 "spec so the model can return the whole document in one "
+                 "fenced block."], written)
+    if truncated:
+        return (False, None,
+                ["stage 1: the model's response was cut off before it could "
+                 "finish. Try a smaller spec, or raise the output limit "
+                 "(stage1_max_tokens in harness_config.json, or the model "
+                 "server's -n/--predict setting)."], written)
     arch_errors = validate_architecture_md(arch)
     if arch_errors:
-        return False, None, [f"stage 1: {e}" for e in arch_errors], written
+        return (False, None,
+                [f"stage 1: {e}" for e in arch_errors]
+                + ["stage 1: the document arrived complete but some required "
+                   "sections are missing - try building again, or name the "
+                   "six sections explicitly in the chat."], written)
     (target / "ARCHITECTURE.md").write_text(
         arch.rstrip("\n") + "\n", encoding="utf-8")
     written.append("ARCHITECTURE.md")

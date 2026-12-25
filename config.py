@@ -77,6 +77,10 @@ DEFAULT_CONFIG = {
         "poll_command": ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
     },
     "runtime": {"cmd_timeout_sec": 180, "chat_timeout_sec": 1800},
+    # T48 (§2/§8.2): Stage-1 output-token ceiling. Top-level on purpose:
+    # tests/test_config.py pins the runtime dict shape exactly (seed
+    # constants) and that test is outside this ticket's scope.
+    "stage1_max_tokens": 32768,
     "clipping": {"pytest_head": 1300, "pytest_tail": 1800, "result_head": 1000,
                  "result_tail": 2000, "doc_head": 9000},
     "context": {
@@ -215,6 +219,9 @@ def _validate_config(cfg):
     for key in ("cmd_timeout_sec", "chat_timeout_sec"):
         if not _is_int(rt.get(key)) or rt.get(key, 0) <= 0:
             errs.append(f"runtime.{key} must be an int > 0")
+    if "stage1_max_tokens" in cfg:  # optional (T48); merged defaults carry it
+        if not _is_int(cfg["stage1_max_tokens"]) or cfg["stage1_max_tokens"] < 1:
+            errs.append("stage1_max_tokens must be an int >= 1")
     cl = cfg.get("clipping", {})
     for key in ("pytest_head", "pytest_tail", "result_head", "result_tail", "doc_head"):
         if not _is_int(cl.get(key)) or cl.get(key, 0) <= 0:
@@ -321,6 +328,21 @@ def resolve_endpoint(cfg, role):
         else:
             raise ValueError(f"role '{role}' has neither url nor managed.port")
     return url, r["model"]
+
+
+def get_stage1_max_tokens(cfg):
+    """Output-token ceiling for Stage-1 compiles (T48, §2/§8.2).
+
+    Falls back to 32768 for missing/invalid values so hand-built cfg dicts
+    keep working; dashboard._planner_chat_completion passes it through only
+    when the resolved chat seam accepts a ``max_tokens`` parameter
+    (signature-checked, §11.4 tolerance).
+    """
+    try:
+        value = int(cfg["stage1_max_tokens"])
+    except (KeyError, TypeError, ValueError):
+        return 32768
+    return value if value >= 1 else 32768
 
 
 def validate_manifest(manifest, allow_subticket_suffix=False):

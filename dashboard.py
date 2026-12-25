@@ -838,12 +838,23 @@ def _planner_chat_completion(cfg, messages, role="planner_and_triage"):
     if not callable(_chat):
         raise RuntimeError("chat_completion unavailable")
     default_temp = 0.35 if role == "planner_and_triage" else 0.7
+    extra = {}
+    try:  # T48 (§8.2): signature-checked max_tokens passthrough, same
+        # tolerance pattern as _chat_send_with_role (§11.4); inert until the
+        # chat seam grows a max_tokens parameter (harness follow-up).
+        _params = inspect.signature(_chat).parameters
+        if ("max_tokens" in _params or any(
+                p.kind is p.VAR_KEYWORD for p in _params.values())):
+            extra["max_tokens"] = config.get_stage1_max_tokens(cfg)
+    except (TypeError, ValueError):
+        pass
     return _chat(
         url,
         model,
         messages,
         temperature=_role_temperature(cfg, role, default_temp),
         timeout=_chat_timeout(cfg),
+        **extra,
     )
 
 
