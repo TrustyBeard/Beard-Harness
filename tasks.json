@@ -875,9 +875,24 @@
       "id": "T45",
       "title": "repo hygiene scan: write_guard HYGIENE_* API + check_repo_hygiene + merge 423 gate + /api/hygiene + rule docs",
       "status": "done",
-      "depends_on": ["T44"],
-      "scope_files": ["write_guard.py", "dashboard.py", "BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "tasks.json", "tests/test_write_guard.py", "tests/test_release.py", "tests/test_dashboard_merge.py"],
-      "spec_refs": ["ARCHITECTURE.md §15.4", "HARNESS_ARCHITECTURE.md §8"],
+      "depends_on": [
+        "T44"
+      ],
+      "scope_files": [
+        "write_guard.py",
+        "dashboard.py",
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_write_guard.py",
+        "tests/test_release.py",
+        "tests/test_dashboard_merge.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §15.4",
+        "HARNESS_ARCHITECTURE.md §8"
+      ],
       "notes": "Red-first repo-hygiene scan (ARCHITECTURE.md §15.4, HARNESS_ARCHITECTURE.md §8). write_guard.py gains the single source of truth for raw machine-fact patterns: HYGIENE_HOME_RE, HYGIENE_USERS_RE, HYGIENE_WINDOWS_RE (assembled from fragments so the scanner source stays §6.2-clean), HYGIENE_SECRET_RES (the sk- / ghp_ / AIza token shapes), HYGIENE_GENERIC_NAMES (placeholder names like user or x that never identify a real machine), HYGIENE_PROMPT_KEYWORDS (instructional phrases whose lines are documentation, not fixtures), mask_secret() (prefix + 2 body chars + ***; the raw token never leaves the scanner), and check_repo_hygiene(root=None) -> [(file, line, kind, masked_text)] line-scanning every .py/.md file with venv/cache/worktree/backup directories pruned. dashboard.merge_completed_build runs the scan on the merge target after the §15.1 lock and raises WriteGuardError on any finding, so POST /api/merge answers 423 with masked findings; GET /api/hygiene serves {ok, count, findings} to the Monitor tab; the Finished Builds card gains a Check repo hygiene button (#hygiene-output, checkRepoHygiene(), catalog key check_hygiene in en/de/es). Rule docs: BASE_ARCHITECTURE.md §5, HARNESS_ARCHITECTURE.md §8, ARCHITECTURE.md §15.4. All planted violation fixtures in the tests are constructed at runtime from safe fragments (string concatenation / chr(92)), so no test file ever carries a raw machine-fact literal. Tests (append-only): 7 hygiene API tests in test_write_guard.py, the runtime-artifact-constants gitignore pin + rule-doc coverage in test_release.py, the merge-gate seam test + route/UI wiring test in test_dashboard_merge.py.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_write_guard.py tests/test_release.py tests/test_dashboard_merge.py -q",
       "result": "DONE (red 68db146 -> green). write_guard.py gained the hygiene block: HYGIENE_HOME_RE / HYGIENE_USERS_RE / HYGIENE_WINDOWS_RE (fragment- and chr(92)-assembled, §6.2-clean), HYGIENE_SECRET_RES (sk-/ghp_/AIza shapes), HYGIENE_GENERIC_NAMES, HYGIENE_PROMPT_KEYWORDS, mask_secret() (prefix + 2 body chars + ***), and check_repo_hygiene(root=None) -> [(file, line, kind, masked_text)] line-scanning every .py/.md file with venv/cache/worktree/backup dirs pruned. dashboard.merge_completed_build runs the scan on the merge target after the §15.1 lock and raises WriteGuardError with the first masked finding (POST /api/merge -> 423); GET /api/hygiene serves {ok, count, findings[:50]}; the Finished Builds card gained the Check repo hygiene button (#hygiene-output, checkRepoHygiene(), catalog key check_hygiene in en/de/es). Docs: BASE_ARCHITECTURE.md §5, HARNESS_ARCHITECTURE.md §8, ARCHITECTURE.md §15.4. Note: the first green run caught a chr(92) vs chr(92)*2 Windows-regex escaping bug, fixed before commit; the real-repo scan returns []. Full suite: 720 passed, 0 failed, 0 skipped."
@@ -886,9 +901,22 @@
       "id": "T46",
       "title": "test-fixture hygiene: synthetic fixtures enforced in validate_test_source + repo-wide literal invariant (T45 follow-up)",
       "status": "done",
-      "depends_on": ["T45"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "tasks.json", "architect_compiler.py", "tests/test_architect_compiler.py", "tests/test_invariants.py"],
-      "spec_refs": ["ARCHITECTURE.md §15.4", "ARCHITECTURE.md §8.2"],
+      "depends_on": [
+        "T45"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "tasks.json",
+        "architect_compiler.py",
+        "tests/test_architect_compiler.py",
+        "tests/test_invariants.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §15.4",
+        "ARCHITECTURE.md §8.2"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §15.4 + §8.2), T45 follow-up. architect_compiler gains find_hygiene_literals(src) -> [(lineno, kind, masked_text)]: an AST walk over every string literal of a generated pytest module, inspecting multi-line values per line with the write_guard HYGIENE_* patterns, generic-name set, and prompt-keyword exclusion (single source of truth, no re-derivation); kinds home/users/windows/secret, secrets masked via write_guard.mask_secret. validate_test_source (the stage-3 gate, inherited automatically by expansion waves) gains: (a) raw secret-token rejection - the error masks the token and instructs synthetic construction (e.g. \"sk-\" + \"a\" * 20); (b) synthetic-fixture guidance appended to the existing root-path message (the strict stage-3 root-path rule stays in force on top). The append-only invariant test_test_files_do_not_contain_raw_hygiene_fixtures AST-scans every tests/test_*.py literal (>= 30 files, non-vacuous, scanner self-test), so neither human commits nor expansion waves can ever self-trigger check_repo_hygiene. Docs: BASE_ARCHITECTURE.md §5 bullet, HARNESS_ARCHITECTURE.md §8 bullet, ARCHITECTURE.md §15.4 paragraph plus an §8.2 clause. All planted fixtures in the tests are constructed from safe fragments so no test file ever carries a raw machine-fact literal.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_architect_compiler.py tests/test_invariants.py -q",
       "result": "DONE (red b48b02c -> green). architect_compiler.find_hygiene_literals(src) -> [(lineno, kind, masked_text)]: AST walk over every string literal of a generated pytest module, multi-line values inspected per line with the write_guard HYGIENE_* patterns, generic-name set and prompt-keyword exclusion (kinds home/users/windows/secret; secrets masked via mask_secret). validate_test_source: the root-path error now guides synthetic construction, and raw secret-like literals are rejected with a masked token + concatenation/multiplication guidance; the strict stage-3 root-path rule stays in force on top (ROOT_PATH_RE is strictly broader, so path-kind helper findings are not re-added). The append-only invariant test_test_files_do_not_contain_raw_hygiene_fixtures AST-scans every tests/test_*.py literal (>= 30 files, non-vacuous, with scanner self-test). Docs: BASE_ARCHITECTURE.md §5 bullet, HARNESS_ARCHITECTURE.md §8 bullet, ARCHITECTURE.md §15.4 paragraph + §8.2 clause. Expansion waves inherit the gate automatically via the shared validate_test_source call site. Full suite: 725 passed, 0 failed, 0 skipped."
@@ -897,9 +925,24 @@
       "id": "T47",
       "title": "architect studio chat inspects the target folder: context-aware system prompt + sendChat target_path wiring (T34 follow-up)",
       "status": "done",
-      "depends_on": ["T31", "T34"],
-      "scope_files": ["ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", "tests/test_studio_consensus.py", "tests/test_dashboard_architect.py", "tasks.json"],
-      "spec_refs": ["ARCHITECTURE.md §8.1", "ARCHITECTURE.md §14.4", "HARNESS_ARCHITECTURE.md §9"],
+      "depends_on": [
+        "T31",
+        "T34"
+      ],
+      "scope_files": [
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        "tests/test_studio_consensus.py",
+        "tests/test_dashboard_architect.py",
+        "tasks.json"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §8.1",
+        "ARCHITECTURE.md §14.4",
+        "HARNESS_ARCHITECTURE.md §9"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §8.1 + §14.4), T34 follow-up. Architect Studio chat becomes context-aware: POST /api/architect/chat accepts an optional target_path and sendChat() sends the #compile-target value. architect_compiler.studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP=9000) -> str builds a bounded <workspace_context> block from load_existing_context (ARCHITECTURE.md clipped 4000, _tasks_summary status lines, AST repo map clipped 3000, LESSONS.md clipped 2000) plus _rules_block(_load_architecture_layers(target_dir)); empty string for empty/missing/non-directory targets. dashboard._studio_context_block expands ~ via os.path.expanduser (mirrors architect_compile §14.1) and never raises; architect_chat_send(messages, role=None, target_path=None) appends the block to the system prompt (None/empty keeps the frozen exact-prompt shape); _chat_send_with_role(messages, role, target_path=None) forwards signature-checked (§11.4 tolerance). Empty/missing/non-existent target_path still answers 200 with the prompt unchanged. Docs: §8.1 row + chat-wiring bullet, new §14.4, HARNESS_ARCHITECTURE.md §9.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py tests/test_dashboard_architect.py -q",
       "result": "DONE (red b74ed3e -> green). architect_compiler.studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP=9000) -> str: a bounded <workspace_context> block built from load_existing_context (ARCHITECTURE.md clipped 4000, _tasks_summary status lines, AST repo map clipped 3000, LESSONS.md clipped 2000) + _rules_block(_load_architecture_layers(target_dir)); '' for empty/missing/non-directory targets (T36 target-relative isolation preserved). dashboard._studio_context_block expands ~ via os.path.expanduser (mirrors §14.1) and never raises; architect_chat_send(messages, role=None, target_path=None) appends the block to the system prompt (None/empty keeps the frozen exact-prompt shape); _chat_send_with_role(messages, role, target_path=None) forwards signature-checked (§11.4 tolerance); the /api/architect/chat handler reads target_path with the 400/405/502 shapes untouched; sendChat() sends the #compile-target value. Tests: 6 new in test_studio_consensus (injection, tilde expansion, self-target harness rules, bounded block, empty/missing-path pins) + 2 wiring tests in test_dashboard_architect (sendChat JS, handler forwarding); all planted markers are fragment-safe. Docs: §8.1 row + chat-wiring bullet, new §14.4, HARNESS_ARCHITECTURE.md §9. Full suite: 733 passed, 0 failed, 0 skipped."
@@ -908,9 +951,21 @@
       "id": "T48",
       "title": "stage-1 ARCHITECTURE.md validation: nested-fence extraction + truncation guidance + stage1_max_tokens (Build Project Files fix)",
       "status": "done",
-      "depends_on": ["T13"],
-      "scope_files": ["architect_compiler.py", "dashboard.py", "config.py", "ARCHITECTURE.md", "tasks.json", "tests/test_stage1_validation.py"],
-      "spec_refs": ["ARCHITECTURE.md §8.2", "ARCHITECTURE.md §2"],
+      "depends_on": [
+        "T13"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "dashboard.py",
+        "config.py",
+        "ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_stage1_validation.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §8.2",
+        "ARCHITECTURE.md §2"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §8.2 Stage 1). Root cause: the non-greedy _FENCE_RE cut the Stage-1 model reply at the first INNER code fence, so documents with nested fences (file trees, JSON examples - ubiquitous in real ARCHITECTURE.md files) lost every section after the first inner fence and failed validate_architecture_md with raw 'missing section' dumps. Fixes: architect_compiler.extract_markdown_document(raw) -> (document, truncated) - line-based, first ```markdown/```md opener line to the LAST bare ``` line (inner fences pair inside), unclosed opener => truncated; compile_project Stage 1 uses it and returns plain-English guidance (no-fence / 'cut off' naming stage1_max_tokens + the server -n/--predict lever / missing-sections retry advice) instead of raw validator dumps; build_architecture_prompt extend-mode (existing architecture_md present) says 'at least these six level-2 sections ... existing sections may remain' instead of 'exactly'. config: top-level stage1_max_tokens (default 32768; int >= 1 when present - top-level because the frozen seed-constants test pins the runtime dict shape exactly and test_config.py is outside this ticket's scope) + get_stage1_max_tokens(cfg) with 32768 fallback; dashboard._planner_chat_completion passes max_tokens signature-checked (same §11.4 tolerance pattern as _chat_send_with_role) - harness.chat_completion wire support is a deliberate follow-up (strict scope, D1a). validate_architecture_md stays strict (bare + N./N) prefixes accepted, D3). Continuation preservation (D4, soft): worktree isolation + backup + merge keep the source safe; tests pin legacy-section preservation on success and untouched source on Stage-1 failure. extract_fenced_block json semantics frozen (first-wins) - untouched. Docs: §2 config key + §8.2 item 1.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_stage1_validation.py -q",
       "result": "DONE (red 5a6d1b0 -> green 0889cc3; status flip corrected post-hoc in a manifest-only commit). architect_compiler.extract_markdown_document(raw) -> (document, truncated): line-based nested-fence-aware Stage-1 extraction (first ```markdown/```md opener line to the LAST bare ``` line; unclosed opener => truncated=True) + compile_project Stage 1 plain-English guidance (cut-off reply naming stage1_max_tokens and the server -n/--predict lever; no-fence advice; missing-sections retry advice) instead of raw validator dumps; config: top-level stage1_max_tokens (default 32768, int >= 1 when present) + get_stage1_max_tokens(cfg) fallback; dashboard._planner_chat_completion signature-checked max_tokens passthrough (inert until T49 adds harness.chat_completion wire support); build_architecture_prompt extend-mode 'at least these six level-2 sections' wording; docs §2 + §8.2. Full suite at green: 746 passed, 0 failed, 0 skipped."
@@ -919,9 +974,21 @@
       "id": "T49",
       "title": "failed-compile worktree/branch cleanup + wire-level stage1_max_tokens in chat_completion (T48 follow-up)",
       "status": "done",
-      "depends_on": ["T48"],
-      "scope_files": ["architect_compiler.py", "harness.py", "harness_config.example.json", "ARCHITECTURE.md", "tests/test_stage1_validation.py", "tests/test_harness.py"],
-      "spec_refs": ["ARCHITECTURE.md §8.2", "ARCHITECTURE.md §10.2"],
+      "depends_on": [
+        "T48"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "harness.py",
+        "harness_config.example.json",
+        "ARCHITECTURE.md",
+        "tests/test_stage1_validation.py",
+        "tests/test_harness.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §8.2",
+        "ARCHITECTURE.md §10.2"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §8.2 + §10.2), T48 follow-up (D1a). Two fixes. (1) Failure debris: the backup/compile/commit/merge failure returns in compile_project_continuation never cleaned the prepare_target worktree, so a Stage 1/2/3 failure left .worktrees/agent-compile-* and the agent/compile-* branch behind (the beard-harness-test leftover). New architect_compiler._cleanup_failed_worktree(source, worktree, branch, run_cmd): git worktree remove --force + git worktree prune (untracked backup/cache dirs block a plain remove - same rationale as _expand_cleanup_worktree), then git branch -D only when 'git rev-list --count <branch> --not HEAD' is 0 - a branch carrying committed artifacts survives the failed run for audit/rollback; never raises so cleanup cannot mask the compile error. Wired into all four failure returns; result-dict shape unchanged; success path and expand_architecture_scope untouched. (2) Wire-level ceiling: harness.chat_completion gains optional max_tokens=None - the payload key is added only when set, keeping every other caller's payload byte-identical - which makes the T48 dashboard._planner_chat_completion passthrough live. harness_config.example.json gains top-level stage1_max_tokens: 32768 (mirrors DEFAULT_CONFIG/§2 order: runtime, stage1_max_tokens, clipping). Docs: §8.2 passthrough clause rewritten (live wiring) + §10.2 failure-path cleanup contract. Tests: 5 appended in test_stage1_validation (stage 1/2/3 failure cleanup on real git via _legacy_target, helper branch semantics + boom-safety with a fake run, example-config key) + 2 appended in test_harness (faked urllib seam: payload with max_tokens vs omitted/None unchanged).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_stage1_validation.py tests/test_harness.py -q",
       "result": "DONE (red 9c0aed9 -> green). architect_compiler._cleanup_failed_worktree(source, worktree, branch, run_cmd) wired into all four compile_project_continuation failure returns (backup/compile/commit/merge): git worktree remove --force + git worktree prune, then git branch -D only when 'git rev-list --count <branch> --not HEAD' is 0 (artifact-carrying branches survive for audit/rollback); never raises, in-place mode no-ops. harness.chat_completion gains optional max_tokens=None - payload key added only when set, every other caller's payload byte-identical - making the T48 dashboard._planner_chat_completion passthrough live on the wire. harness_config.example.json mirrors top-level stage1_max_tokens: 32768 (runtime -> stage1_max_tokens -> clipping order). Docs: §8.2 live-wiring clause + §10.2 failure-path cleanup contract. Full suite: 753 passed, 0 failed, 0 skipped."
@@ -930,9 +997,22 @@
       "id": "T50",
       "title": "Cline-style Plan/Act mode toggle + approved plan card + context-reset build handoff (Architect Studio)",
       "status": "done",
-      "depends_on": ["T47"],
-      "scope_files": ["ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", ".gitignore", "tasks.json", "tests/test_studio_plan_mode.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.5", "ARCHITECTURE.md §8.1"],
+      "depends_on": [
+        "T47"
+      ],
+      "scope_files": [
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        ".gitignore",
+        "tasks.json",
+        "tests/test_studio_plan_mode.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.5",
+        "ARCHITECTURE.md §8.1"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §14.5 + §8.1), Cline-style planning discipline for Architect Studio. (1) Toggle: #studio-mode-toggle (.secondary beside Clear Chat, default Plan Mode) flips via toggleStudioMode()/setStudioMode(mode), swapping the data-i18n key studio_mode_plan/studio_mode_act; while Plan Mode the chat stays read-only brainstorming and compileProject() gates Build Project Files behind explicit plan approval (plain-English guidance, no fetch) so nothing compiles mid-brainstorm. (2) Approved Plan Card: #studio-plan-card (hidden until rendered) shows the plain-English goal, planned files/modules, planned red-first test suites, and pre-flight badges (Project Folder value, self-upgrade vs standard build reusing the detect-self probe via selfTargetDetected, ~N-task estimate via estimatePlanTaskCount()); renders on consensus (inside updateConsensusNotice(), frozen renderChat preamble untouched) or via #generate-plan-btn; buttons #revise-plan-btn (.secondary, stays in Plan Mode, history intact) + #approve-plan-btn (.primary). (3) Handoff: approvePlan() snapshots chatHistory (slice), resets via chatHistory.length = 0 (the frozen two-occurrence 'chatHistory = []' integrity pin stays exact), switches to Act Mode, shows #studio-approval-banner, resets the message box; the next POST /api/architect/compile sends the snapshot with approved_plan: true - dashboard.architect_compile distills via architect_compiler.distill_approved_plan (deterministic stdlib line-filter: strips greetings/acks/meta questions + CONSENSUS framing lines, preserves bullets/file paths/signatures/constraints/versions, consensus block verbatim under '## Agreed Specification', '' when nothing concrete => raw-transcript fallback) and best-effort writes the git-ignored .harness_approved_plan.md handoff artifact (APPROVED_PLAN_FILE) into the expanded target before the unchanged continuation routing; unflagged compiles stay byte-identical (T30 verbatim pin); clearChat() also resets the approval state. (4) i18n: 10 new keys in en/de/es (catalog-completeness gate stays green). (5) .gitignore gains .harness_approved_plan.md (explicit T50 scope exception to the §9 bootstrap-file rule, recorded in §9). Docs: §8.1 compile row + handoff bullet, new §14.5, §14.3 reset-rule amendment, §9 list; HARNESS_ARCHITECTURE.md new §10. Tests: tests/test_studio_plan_mode.py (12: toggle DOM, i18n keys x3 languages, card DOM/wiring, consensus->card + frozen preamble, approve snapshot/reset + literal-count pin, compile gate + approved branch + frozen transcript shape, clearChat reset, distill noise/requirements + block verbatim, input shapes + empty degradation, loopback distill + artifact, verbatim pin without flag, gitignore coverage).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_plan_mode.py -q",
       "result": "DONE (red 4732cab -> green flip in this commit). Implemented per ARCHITECTURE.md §14.5: #studio-mode-toggle (default Plan Mode, data-i18n key swap studio_mode_plan/studio_mode_act) + Plan-Mode gate in compileProject (plain-English refusal, no fetch); #studio-plan-card (goal / planned files / planned red-first tests + Project Folder, self-upgrade, ~task-count badges) rendered on consensus (inside updateConsensusNotice, frozen renderChat preamble untouched) or via #generate-plan-btn; approvePlan() snapshot (chatHistory.slice) + reset via chatHistory.length = 0 (frozen two-occurrence 'chatHistory = []' pin exact) + Act Mode switch + #studio-approval-banner; compile posts approved_plan: true -> handler distills via architect_compiler.distill_approved_plan (noise stripped, bullets/paths/signatures/constraints preserved, consensus block verbatim under '## Agreed Specification', '' raw-transcript fallback) + best-effort git-ignored .harness_approved_plan.md artifact before unchanged continuation routing; clearChat resets approval; 10 i18n keys en/de/es; docs §8.1 (row + bullet), §9 list, §14.3 amendment, new §14.5, HARNESS_ARCHITECTURE.md §10. tests/test_studio_plan_mode.py green (12); frozen gates (ui integrity / ux / i18n / consensus) re-run green; trace-covered new compiler lines (zero uncovered in 876-990). Full suite: 765 passed, 0 failed, 0 skipped."
@@ -941,9 +1021,22 @@
       "id": "T51",
       "title": "Sandboxed read-only file-inspection tools + multi-round <read_request> chat loop (Architect Studio)",
       "status": "done",
-      "depends_on": ["T47"],
-      "scope_files": ["ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", "write_guard.py", "tasks.json", "tests/test_studio_file_tools.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.6", "ARCHITECTURE.md §8.1"],
+      "depends_on": [
+        "T47"
+      ],
+      "scope_files": [
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        "write_guard.py",
+        "tasks.json",
+        "tests/test_studio_file_tools.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.6",
+        "ARCHITECTURE.md §8.1"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §14.6 + §8.1), safe sandboxed read-only file access for the Studio brainstormer. (1) Sandbox validator (write_guard.py): safe_workspace_read_path(target_dir, rel_path) resolves strictly inside Path(target_dir).resolve() and raises WriteGuardError for empty/absolute paths, any '..' component, .git/.venv internals, secret-named files (.env, .env.*, *.key, *.pem, harness_config.json via is_sensitive_read_name), or a symlink-followed location outside the target; policy-only - joins no attestation path, GUARDED_* tuples untouched. (2) Readers (architect_compiler.py): read_workspace_slice(target_dir, rel_path, start_line=1, end_line=200) - 1-based inclusive, UTF-8 errors=replace, boa.clip(READ_SLICE_CLIP=(4500,1500)) head+tail; ValueError on malformed range, WriteGuardError on policy refusal/missing file. search_workspace_text(target_dir, pattern, max_hits=20) - literal case-sensitive substring, os.walk(followlinks=False), prunes dot-directories, skips secret-named/symlinked/null-byte-binary/>GREP_MAX_FILE_BYTES(1MiB) files, truncates hit lines to GREP_LINE_CLIP(200), returns 'relpath:lineno: line' strings. (3) Protocol + loop: file_tools_prompt_block() documents <read_request>{\"files\": [\"path:start-end\"], \"grep\": \"symbol\"}</read_request> and joins the system prompt only when target_path is an existing directory (target_path=None keeps the byte-identical frozen system message); extract_read_request parses the first block (malformed/empty -> None, never raises); format_read_result_block executes read-only (per-item failures become inline notes for model self-correction), wraps excerpts in <workspace_read_result> + continue-instruction, clips via boa.clip(READ_RESULT_CLIP=9000, 0). Inside architect_chat_send: up to MAX_CHAT_READ_ROUNDS=3 rounds (<=4 seam calls), each appending the assistant turn + result block as a user turn and re-calling _planner_chat_completion; <read_request> blocks always stripped from the returned reply (no-op when absent, frozen out=='reply' pins hold). (4) Direct-structured-prompt fast path: additive ARCHITECT_SYSTEM_PROMPT clause - a user-pasted complete structured specification (explicit requirements, scope files, milestones) satisfies discovery: verify signatures via the read tools when a folder is active, then immediately emit the consensus-framed spec block so the Approved Plan Card (§14.5) appears at once; all frozen substring + clarifying<OPENING<CLOSING ordering pins survive verbatim. (5) No new routes/ids/HTML/i18n keys (pure backend); route response stays {\"reply\": str}; frozen one-arg seam shape (§11.4) untouched. Tests: tests/test_studio_file_tools.py (19: slice range/clip, traversal/symlink/secrets/.git/.venv/absolute/missing/malformed refusals, search bounds + skip policy + invalid target, parser + formatter units, loop injection/round-cap/grep/refusal-note/bad-entries, target-None backward compat byte-exact, conditional tools prompt, constant clause, route e2e, frozen-pins control).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_file_tools.py -q",
       "result": "T51 shipped red->green: sandboxed read-only file inspection for Architect Studio chat. (1) write_guard.py (L61-107): safe_workspace_read_path + is_sensitive_read_name validator - refuses empty/absolute paths, '..' components, .git/.venv internals, secret names (.env/.env.*/.key/.pem/harness_config.json), and symlink-followed escapes; policy-only, joins no attestation path, GUARDED_* untouched. (2) architect_compiler.py (L883-1079): MAX_CHAT_READ_ROUNDS=3, READ_SLICE_CLIP=(4500,1500), READ_RESULT_CLIP=9000, GREP_LINE_CLIP=200, GREP_MAX_FILE_BYTES=1MiB; read_workspace_slice (1-based inclusive, UTF-8 errors=replace, boa.clip head+tail), search_workspace_text (literal case-sensitive substring, os.walk followlinks=False, prunes dot-directories, skips secret-named/symlinked/null-byte-binary/oversized files, 'relpath:lineno: line' hits), extract_read_request (total parser: malformed/absent/tool-less -> None, garbage entries preserved so the formatter notes them back), format_read_result_block (per-item failure notes for self-correction, <workspace_read_result> + continue-instruction, clipped), file_tools_prompt_block (<file_inspection_tools> protocol text), strip_read_request (byte-identical no-op on untagged text). (3) dashboard.py: _file_tools_block + _resolved_target_dir helpers (L924-949); architect_chat_send appends the tools block only when the target is an existing directory and runs up to 3 inspection rounds (<=4 seam calls) through the frozen _planner_chat_completion seam, always stripping <read_request> from the returned reply (L980-1002); target_path=None keeps the byte-identical frozen system message and single seam call. (4) ARCHITECT_SYSTEM_PROMPT: additive direct-structured-prompt fast-path clause (L58-64) - a pasted complete spec (requirements/scope files/milestones) satisfies discovery and emits the consensus-framed block immediately; every frozen substring + clarifying<OPENING<CLOSING ordering pin survives verbatim. Tests: tests/test_studio_file_tools.py 20/20 (18 red at commit 06005ee + 1 control pin; coverage-driven green extensions: max-hit cap across file boundaries, symlink/no-permission grep skips, parser fallbacks, raising-block degradation). Frozen gates 205 passed (consensus, dashboard_architect, ui_integrity, ux, i18n, write_guard, invariants, architect_compiler, plan_mode); full suite 785 passed 0 failed 0 skipped; trace --count lnotab-verified: 0 uncovered of 196 executable new lines (write_guard 30, architect_compiler 129, dashboard 37). Docs: ARCHITECTURE.md module-table row + 8.1 endpoint row/chat bullet + new 14.6; HARNESS_ARCHITECTURE.md 11. No new routes/ids/HTML/i18n keys; route response stays {\"reply\": str}."
@@ -952,9 +1045,25 @@
       "id": "T52",
       "title": "Upstream-friendly fork blueprint isolation (.git/info/exclude) + opt-in local blueprint publishing (git add -f, never push)",
       "status": "done",
-      "depends_on": ["T45"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", "tasks.json", "tests/test_fork_etiquette.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.7", "ARCHITECTURE.md §8.1", "ARCHITECTURE.md §9", "BASE_ARCHITECTURE.md §6", "HARNESS_ARCHITECTURE.md §12"],
+      "depends_on": [
+        "T45"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        "tasks.json",
+        "tests/test_fork_etiquette.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.7",
+        "ARCHITECTURE.md §8.1",
+        "ARCHITECTURE.md §9",
+        "BASE_ARCHITECTURE.md §6",
+        "HARNESS_ARCHITECTURE.md §12"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §14.7 + §8.1 + §9 + BASE_ARCHITECTURE.md §6 + HARNESS_ARCHITECTURE.md §12): upstream-friendly fork etiquette for external compile targets. (1) configure_local_blueprint_exclude(target_dir, enabled=True, keep_blueprints_local=False) in architect_compiler.py: never alters beard-harness itself (detect_harness_self_target sentinel gate -> 'self-target' no-op); activates only for forks - [remote \"upstream\"] in .git/config auto-detection or keep_blueprints_local=True ('not-a-fork' otherwise); idempotently appends BLUEPRINT_FILES (ARCHITECTURE.md/tasks.json/LESSONS.md) to .git/info/exclude (creates info/ when missing, resolves .git-as-file gitdir: lines - absolute or relative - for linked worktrees, unreadable/garbage gitdir pointers degrade to 'no-git' no-ops, atomic write, pre-existing lines preserved); .gitignore is NEVER modified - the exclude file is local-only so upstream PR diffs stay clean source; every non-activating case is a status-dict no-op that never raises. (2) publish_blueprints_to_branch(target_dir, run_cmd=None): write_guard.check_repo_hygiene(target) runs BEFORE staging - any finding raises WriteGuardError (route maps to 423); git add -f stages only existing blueprint files; git status --porcelain no-op check; git commit -m \"docs: publish validated beard-harness blueprints\" on the ACTIVE branch; NO-PUSH invariant - zero push/remote commands ever, the human worktree-to-main merge gate stays intact; returns commit_workflow_branch-style dicts, never raises for git failures. (3) dashboard seam architect_publish_blueprints(payload) (out of __all__ per the expand-scope precedent) + POST /api/architect/publish-blueprints: 400 missing/invalid target_path (seam ValueError), 423 write_guard_blocked on WriteGuardError, 502 general, 200 dict passthrough (ok=false is a valid 200 per §8.1). (4) Studio: #publish-blueprints-btn (.secondary, data-i18n publish_blueprints) beside #compile-btn in the build card; publishBlueprints() JS reuses #compile-output, showWriteGuardModal on 423, no chatHistory resets; publish_blueprints i18n key added to en/de/es (catalog symmetry pin intact). (5) Docs: BASE_ARCHITECTURE.md new §6 fork etiquette, HARNESS_ARCHITECTURE.md new §12, ARCHITECTURE.md new §14.7 + §8.1 route row/bullet + §9 cross-ref; beard-harness's own .gitignore list unchanged. Tests: tests/test_fork_etiquette.py (24: 7 exclude incl. idempotency/no-trailing-newline-join/.gitignore-invariant/self-target/upstream-detect/gitdir-file-resolution/no-git; 8 publish incl. force-stage/existing-only/NO-PUSH/hygiene-first-raise/invalid-target/no-files/already-committed/git-failure-dicts; 2 seam; 5 route scenarios 400/423/200/400-dir/502-x2; 1 UI+i18n wiring; 1 frozen-pins control). No new DOM ids beyond the button; write_guard.py untouched (GUARDED_* tuples intact).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_fork_etiquette.py -q",
       "result": "DONE (red 496ea9e -> green flip in this commit). Implemented per ARCHITECTURE.md §14.7 + BASE_ARCHITECTURE.md §6 + HARNESS_ARCHITECTURE.md §12. (1) architect_compiler.py (L1080-1209): BLUEPRINT_FILES/PUBLISH_COMMIT_MESSAGE constants; _has_upstream_remote (.git/config [remote \"upstream\"] autodetect); _resolve_gitdir (.git dir or gitdir: file - absolute/relative - unreadable/garbage degrade to None); configure_local_blueprint_exclude (self-target sentinel gate, disabled, not-a-fork, no-git all status-dict no-ops that never raise; idempotent .git/info/exclude append via atomic_write_text - creates info/, preserves pre-existing lines incl. no-trailing-newline joins, broken layouts degrade to error dicts; .gitignore NEVER touched); publish_blueprints_to_branch (target validation; write_guard.check_repo_hygiene runs FIRST - findings raise WriteGuardError before any git call; git add -f stages existing blueprints only; git status --porcelain skips empty commits; git commit -m \"docs: publish validated beard-harness blueprints\" on the ACTIVE branch; NO-PUSH invariant - only add/status/commit ever run; commit_workflow_branch-style dicts, never raises for git failures). (2) dashboard.py: architect_publish_blueprints seam (L1104-1122, out of __all__ per the expand-scope precedent; ValueError on bad shape, delegates to the compiler); POST /api/architect/publish-blueprints route (L3849-3874: 400 missing/invalid target_path, 423 write_guard_blocked, 502 general/invalid-result, 200 dict passthrough); #publish-blueprints-btn (.secondary, beside #compile-btn in the build card) + publishBlueprints() JS (reuses #compile-output, showWriteGuardModal on 423, no chatHistory resets) + publish_blueprints i18n key in en/de/es (symmetry pin exact). (3) Docs: BASE_ARCHITECTURE.md new §6, HARNESS_ARCHITECTURE.md new §12, ARCHITECTURE.md new §14.7 + §8.1 row/bullet + §9 cross-ref. Tests: tests/test_fork_etiquette.py 24/24 green; frozen gates 227 passed; full suite 809 passed (785+24); lnotab-verified trace gate 0 uncovered of 134 executable new lines (compiler 92, dashboard 42); JSON valid; no .cover debris; write_guard.py untouched (GUARDED_* intact)."
@@ -963,9 +1072,28 @@
       "id": "T53",
       "title": "Living Project Vision north-star + first-turn missing-vision onboarding + scope-creep guard + vision-guided auto-expansion (VISION.md)",
       "status": "done",
-      "depends_on": ["T47", "T52"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", ".gitignore", "tasks.json", "tests/test_fork_etiquette.py", "tests/test_vision_scope_guard.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.8", "ARCHITECTURE.md §8.1", "ARCHITECTURE.md §9", "BASE_ARCHITECTURE.md §7", "HARNESS_ARCHITECTURE.md §13"],
+      "depends_on": [
+        "T47",
+        "T52"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        ".gitignore",
+        "tasks.json",
+        "tests/test_fork_etiquette.py",
+        "tests/test_vision_scope_guard.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.8",
+        "ARCHITECTURE.md §8.1",
+        "ARCHITECTURE.md §9",
+        "BASE_ARCHITECTURE.md §7",
+        "HARNESS_ARCHITECTURE.md §13"
+      ],
       "notes": "Red-first (ARCHITECTURE.md §14.8 + §8.1 + §9). Living Project Vision north-star for every compile target. (1) architect_compiler.py: VISION_FILE constant + VISION.md joins BLUEPRINT_FILES (forks hide it via .git/info/exclude; publishing stays an explicit opt-in) + .gitignore entry; load_vision_md / generate_vision_md(project_description, target_dir=None, chat_fn=None) with the four canonical sections (Core Purpose, Target Users & Scale Tier, In-Scope MVP / v1.0 Ship Criteria, Explicit Non-Goals) - chat seam parses the model draft (VERDICT-free) with a deterministic 3-criterion fallback; bootstrap_vision_md never overwrites an existing VISION.md, seeds from README/repo-map, stays deterministic (no chat seam, so the frozen 3-reply continuation iterators stay intact) and never enters `written`; studio_context_block injects the verbatim <missing_vision> onboarding cue plus the <vision_update> protocol clause when absent, and the <project_vision> north-star when present (frozen byte-identical prompt for target_path=None untouched); compile_project_continuation best-effort-bootstraps VISION.md into the source checkout on import. (2) Conversational evolution: architect_chat_send extracts <vision_update>, guarded-atomically writes the target VISION.md (best effort), always strips the tag from the visible reply; evaluate_scope_alignment(request_text, vision_md, chat_fn=None) guards scope creep (VERDICT:/LEAN: chat verdict with a deterministic non-goal heuristic fallback; plain-English delay warning + lean_alternative + requires_override); expand_architecture_scope gains force_override=False - the gate runs BEFORE any side effect (scope_blocked dict), prompts carry <project_vision> + lessons + completed-ticket context, and fully checked v1.0 criteria surface as v1_ready with a ship-now directive. (3) dashboard.py: architect_vision_read/architect_vision_write seams (out of __all__ per precedent) + GET/POST /api/architect/vision (400/423/502 shapes; guarded atomic write); #vision-drawer (Project Vision details drawer: #vision-text/#vision-load-btn/#vision-save-btn/#vision-output + loadVision/saveVision JS) + the scope-blocked override flow in expandProjectScope with an 'Override Vision & Build Anyway' button (force_override passthrough); project_vision/vision_load/vision_save i18n keys in en/de/es. (4) Docs: BASE_ARCHITECTURE.md §7, HARNESS_ARCHITECTURE.md §13, ARCHITECTURE.md §14.8 + §8.1 rows/bullets + §9 list; tests/test_fork_etiquette.py BLUEPRINTS constant gains VISION.md (one-line, landed with the compiler change).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_vision_scope_guard.py -q",
       "result": "DONE (red e7f31e9 -> green flip in this commit). Implemented the Living Project Vision north-star. Compiler (architect_compiler.py): VISION_FILE constant + VISION.md joins BLUEPRINT_FILES (forks hide it via .git/info/exclude; publishing stays opt-in); load_vision_md / generate_vision_md (four canonical sections, chat_fn seam + deterministic 3-criterion fallback) / write_vision_md (guarded atomic write) / bootstrap_vision_md (never overwrites, README/repo-map seed, deterministic) / extract_vision_update / strip_vision_update / vision_ship_criteria / vision_ship_ready / evaluate_scope_alignment (VERDICT/LEAN chat verdict + non-goal heuristic fallback) / _expand_done_tickets; studio_context_block injects the verbatim <missing_vision> cue (absent) or the <project_vision> north-star + <vision_update> protocol (present); compile_project_continuation best-effort-bootstraps VISION.md into the source checkout; expand_architecture_scope gains force_override (scope-creep gate BEFORE any side effect, scope_blocked dict), prompt enrichment (<project_vision> + lessons + completed tickets) and a v1_ready ship-now directive. Dashboard: architect_chat_send writes + strips <vision_update> (best effort, guard refusal still strips); architect_vision_read/write seams; GET/POST /api/architect/vision (400/423/502/200); #vision-drawer + loadVision/saveVision/overrideVisionExpand + the scope_blocked override flow; project_vision/vision_load/vision_save i18n keys (en/de/es). To keep the frozen test_chat_context_block_is_bounded math exact the architecture-context clip was lowered 4000->3950 and the <vision_update> protocol made has-vision-only (user-approved); the verbatim cue fires for every existing dir lacking VISION.md. .gitignore gains VISION.md; tests/test_fork_etiquette.py BLUEPRINTS one-line amendment. Docs: BASE_ARCHITECTURE.md §7, HARNESS_ARCHITECTURE.md §13, ARCHITECTURE.md §14.8 + §8.1 rows/bullet + §14.4 + §9 + §17.1. tests/test_vision_scope_guard.py: 45 tests green. Full suite: 854 passed, zero skips."
@@ -994,27 +1122,56 @@
       "notes": "Red-first (ARCHITECTURE.md §14.9 + §8.1). Model-context-scaled studio_context_block budgets. (1) architect_compiler.py: compute_studio_context_budget(context_window) maps the planner role's optional context_window config onto the block budget - None/non-int/<=32768 -> STUDIO_CONTEXT_CLIP (9000), piecewise linear through 24000 @ 65536, capped 48000 @ >=131072, always int; studio_context_block scales every inner section clip (vision 3000 / architecture 3950 / repo map 3000 / lessons 2000 / _CHAT_RULES_CLIP 3000) by max_chars / STUDIO_CONTEXT_CLIP when max_chars > STUDIO_CONTEXT_CLIP so ARCHITECTURE.md, the tasks-status summary, VISION.md and the rule layers actually expand for large-context models, while the max_chars=9000 default stays byte-identical (frozen test_chat_context_block_is_bounded untouched) and sub-baseline values never scale sections. (2) dashboard.py: _studio_context_block(target_path, cfg=None) reads roles.planner_and_triage.context_window defensively via _planner_context_window (missing/garbage -> None -> baseline); architect_chat_send passes its loaded cfg through. config.py untouched by design: _validate_config tolerates the unknown key and load_config deep-merges user overrides, so a non-int value silently falls back to the 9000 baseline. (3) Docs: ARCHITECTURE.md §14.9 + §8.1 bullet + §14.4 pointer; HARNESS_ARCHITECTURE.md §14. (4) tests/test_studio_context_scaling.py red suite.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_context_scaling.py -q",
       "result": "DONE (red 77dd93a -> green flip in this commit). Implemented model-context-scaled Studio context budgets. (1) architect_compiler.py: compute_studio_context_budget(context_window) - None/non-int/<=32768 -> STUDIO_CONTEXT_CLIP (9000), piecewise linear through 24000 @ 65536, capped 48000 @ >=131072, always int; studio_context_block scales every inner section clip (vision/arch/repo-map/lessons via the new _STUDIO_*_CLIP constants, rules via _CHAT_RULES_CLIP) by max_chars / STUDIO_CONTEXT_CLIP when max_chars exceeds the baseline, so ARCHITECTURE.md, the tasks-status summary, VISION.md and the rule layers actually expand for large-context models; the max_chars=9000 default stays byte-identical (int(x*1.0)==x) and the frozen test_chat_context_block_is_bounded is untouched; sub-baseline values never scale sections. (2) dashboard.py: _planner_context_window(cfg) reads roles.planner_and_triage.context_window defensively (missing/garbage -> None -> baseline); _studio_context_block(target_path, cfg=None) computes max_chars via compute_studio_context_budget (cfg=None best-effort-loads the config; getattr fallback when the budget fn is missing); architect_chat_send passes its loaded cfg through. config.py untouched by design: _validate_config tolerates the unknown key and load_config deep-merges user overrides, so a non-int value silently falls back to the 9000 baseline. (3) Docs: ARCHITECTURE.md §14.9 + §8.1 chat-wiring bullet + §14.4 pointer; HARNESS_ARCHITECTURE.md §14. tests/test_studio_context_scaling.py: 21 tests green. Full suite: 882 passed, zero skips."
-    }
-,
+    },
     {
       "id": "T55",
       "title": "Adaptive scale tier & backend/database decision clause",
       "status": "done",
-      "depends_on": ["T53"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "tasks.json", "tests/test_studio_consensus.py"],
-      "spec_refs": ["BASE_ARCHITECTURE.md §9", "ARCHITECTURE.md §14.11", "HARNESS_ARCHITECTURE.md §16"],
+      "depends_on": [
+        "T53"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "architect_compiler.py",
+        "tasks.json",
+        "tests/test_studio_consensus.py"
+      ],
+      "spec_refs": [
+        "BASE_ARCHITECTURE.md §9",
+        "ARCHITECTURE.md §14.11",
+        "HARNESS_ARCHITECTURE.md §16"
+      ],
       "notes": "TWO-STEP TDD ticket; the RED group appends 10 tests to tests/test_studio_consensus.py (BASE §9 doc 2, SCALE_TIER_RUBRIC constant + fresh/extending injection 4, ARCHITECT_SYSTEM_PROMPT scale discovery + tier recording 3, manifest entry 1) and stays red until the green commit lands. Adaptive scale tier & backend/database decision clause: (1) BASE_ARCHITECTURE.md §9 'Scale tiers & backend selection' defines the three tiers - Tier 1 Local/single-user (<= 100 users): SQLite/atomic JSON, single-process server, minimal dependencies, reject unnecessary distributed infrastructure; Tier 2 Team/early SaaS (100 - 50,000 users): PostgreSQL with migrations and indexes, stateless HTTP workers, background job queues, structured auth/rate-limiting; Tier 3 High-scale/multi-tenant (50,000+ users or high write throughput): stateless horizontal scaling, connection pooling, Redis/worker decoupling, idempotent APIs, read/write separation readiness, explicit schema/partitioning notes - deferring the human-facing scale statement to VISION.md §2. (2) architect_compiler.py: SCALE_TIER_RUBRIC constant injected as a <scale_tier_rubric> block into build_architecture_prompt (fresh and extending alike; echo-not-override rule; unstated scale defaults to Tier 1 with the assumption noted); ARCHITECT_SYSTEM_PROMPT asks a plain-English scale/concurrency question early in discovery (rough user counts confirmed before the plan is locked) and records the tier + backend/database rationale in VISION.md §2, ARCHITECTURE.md §1 (Overview) and §2 (Directory Layout) - all frozen T30/T34 pins preserved (framing verbatim, 'clarifying questions', clarifying < CONSENSUS_OPENING ordering). (3) Docs: HARNESS_ARCHITECTURE.md §16 + ARCHITECTURE.md §14.11. Verify: .venv/bin/python -m pytest tests/test_studio_consensus.py -q; frozen marker suites stay green.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_consensus.py -q",
       "result": "DONE (red a0afe02 -> green flip in this commit). Implemented the adaptive scale tier & backend/database decision clause. (1) BASE_ARCHITECTURE.md §9 'Scale tiers & backend selection': Tier 1 Local/single-user (<= 100 users) - SQLite/atomic JSON, single-process server, minimal dependencies, reject unnecessary distributed infrastructure; Tier 2 Team/early SaaS (100 - 50,000 users) - PostgreSQL with migrations and indexes, stateless HTTP workers, background job queues, structured auth/rate-limiting; Tier 3 High-scale/multi-tenant (50,000+ users or high write throughput) - stateless horizontal scaling, connection pooling, Redis/worker decoupling, idempotent APIs, read/write separation readiness, explicit schema/partitioning notes; the human-facing scale statement defers to VISION.md and the chosen tier + backend/database rationale is recorded in VISION.md §2 (Target Users & Scale Tier) + ARCHITECTURE.md §1 (Overview) / §2 (Directory Layout). (2) architect_compiler.py: SCALE_TIER_RUBRIC constant (three tiers + echo-not-override rule + Tier-1 default for unstated scale + recording instruction) injected as a <scale_tier_rubric> block into build_architecture_prompt for both fresh and extending branches (frozen T48/T56 substrings untouched: 'exactly these six level-2 sections', 'at least these six level-2 sections', the VERBATIM reminder, the output contract, and the layer tags); ARCHITECT_SYSTEM_PROMPT paragraph 1 gains the plain-English scale/concurrency discovery question ('how many people will use it at once'; rough user counts + concurrency confirmed before the plan is locked) and the tier + backend/database recording sentence - all frozen T30/T34 pins preserved (framing lines verbatim, 'clarifying questions', '2-3', the clarifying < CONSENSUS_OPENING ordering, and the scale clause preceding 'ready to lock the plan'). (3) Docs: HARNESS_ARCHITECTURE.md §16 + ARCHITECTURE.md §14.11; §8.1/§14.5 untouched (no new routes or UI). tests/test_studio_consensus.py T55 group: 10 tests green (BASE doc 2, rubric + injection 4, system prompt 3, manifest 1). Full suite: 924 passed, zero failed, zero skipped; scoped stdlib-trace check = 100% of new/changed executable T55 lines."
-    }
-,
+    },
     {
       "id": "T56",
       "title": "Worktree .venv symlink + broken-symlink-safe verify normalization + Stage-1 heading-repair retry + one-click approve->build",
       "status": "done",
-      "depends_on": ["T50", "T52"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "harness.py", "dashboard.py", "tasks.json", "tests/test_worktree_venv_and_oneclick.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.10", "ARCHITECTURE.md §8.1", "ARCHITECTURE.md §14.5", "BASE_ARCHITECTURE.md §8", "HARNESS_ARCHITECTURE.md §15"],
+      "depends_on": [
+        "T50",
+        "T52"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "architect_compiler.py",
+        "harness.py",
+        "dashboard.py",
+        "tasks.json",
+        "tests/test_worktree_venv_and_oneclick.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.10",
+        "ARCHITECTURE.md §8.1",
+        "ARCHITECTURE.md §14.5",
+        "BASE_ARCHITECTURE.md §8",
+        "HARNESS_ARCHITECTURE.md §15"
+      ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_worktree_venv_and_oneclick.py (31 tests: link_venv 7, prepare_target integration 3, harness.setup_worktree 1, normalize_verify_cmd pure+wiring 6, Stage-1 retry 5, prompt+docs 3, endpoint+JS 5, manifest 1) is committed red up front and stays red until this green commit lands. Three live-workflow blockers fixed together: (1) link_venv_into_worktree(source, dest) in architect_compiler.py - best-effort .venv symlink into fresh compile/overnight worktrees (source-gated on .venv/bin/python BEFORE touching dest; dangling symlinks replaced; real venv dirs never clobbered; OSError -> False, never raises), wired into prepare_target (_make_worktree sites) and harness.setup_worktree via lazy import, plus an idempotent '.venv' append to the resolved worktree gitdir's info/exclude (_resolve_gitdir reuse; .gitignore never touched; content/idempotency contract tested, not git status). (2) normalize_verify_cmd(cmd, cwd) - rewrite only when cmd starts with the VERIFY_PREFIX venv interpreter ('.venv/bin/python') AND (cwd/.venv/bin/python) does not exist, swapping in sys.executable; applied at the three rc=127 execution sites (compile_project Stage-3 collect, harness.run_scoped_verify, harness.commit_expansion_red_tests collect). (3) Stage-1 six-section resilience: build_architecture_prompt's extending branch gains a verbatim-headings reminder ('at least these six level-2 sections' pin untouched); compile_project gets a _missing_section_only-gated one-shot heading-repair retry (retry replaces the document only when it validates cleanly; empty/mixed errors never retry); BASE_ARCHITECTURE.md §8 + HARNESS_ARCHITECTURE.md §15 encode the rule. (4) One-click approve->build: dashboard seam architect_approve_plan + POST /api/architect/approve-plan (200 {ok, artifact_written, plan_chars} via distill_approved_plan + best-effort .harness_approved_plan.md; 400 bad shape; 502 seam failure; GET 405 tuple entry) and approveAndBuild() JS chaining compileProject() from approvePlan()'s tail only after the POST succeeds (failure returns early; zero-arg approvePlan/compileProject shapes and the two-occurrence chatHistory pin preserved). Docs: ARCHITECTURE.md §14.10 + §8.1 route row + §14.5 one-click bullet. Verify: .venv/bin/python -m pytest tests/test_worktree_venv_and_oneclick.py -q; frozen marker suites (test_studio_plan_mode, test_stage1_validation, test_harness, test_dashboard_ui_integrity, test_studio_consensus) stay green.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_worktree_venv_and_oneclick.py -q",
       "result": "DONE (red cf467cf -> green flip in this commit). Implemented worktree .venv symlinks, broken-symlink-safe verify normalization, the Stage-1 heading-repair retry, and one-click approve->build. (1) architect_compiler.py: link_venv_into_worktree(source, dest) - best-effort .venv symlink gated on the source .venv/bin/python BEFORE touching dest, dangling symlinks replaced, real venv dirs never clobbered, OSError -> False (never raises), plus an idempotent '.venv' append to the resolved gitdir info/exclude (_exclude_venv_in_worktree, _resolve_gitdir reuse; .gitignore untouched), wired into prepare_target (_prepared_with_venv at both _make_worktree sites) and harness.setup_worktree (lazy import). normalize_verify_cmd(cmd, cwd) - rewrites the .venv/bin/python prefix (VERIFY_PREFIX-derived) to sys.executable ONLY when the cwd has no usable .venv/bin/python (dangling counts as missing), byte-identical otherwise; applied at the three rc=127 sites: compile Stage-3 collect, harness.run_scoped_verify (gated on a repo cwd via (wt/.git).exists() so the frozen FakeRunCmd exact-match scaffolds pass through byte-identical - discovered when 8 test_harness tests broke on the ungated rewrite), and harness.commit_expansion_red_tests collect. Stage-1: _missing_section_only gates a one-shot REPAIR NOTE retry naming the missing headings (replaces the document only when it validates cleanly; a retry seam failure degrades to the original stage-1 errors instead of crashing - pinned by test_stage1_retry_swallows_seam_error, the 32nd test added in the green phase; empty/mixed errors never retry); build_architecture_prompt's extending branch adds the VERBATIM heading reminder (frozen substrings untouched). (2) dashboard.py: architect_approve_plan seam + POST /api/architect/approve-plan (200 {ok, artifact_written, plan_chars} via distill_approved_plan + best-effort .harness_approved_plan.md; 400 bad shape; 502 seam failure; 405 GET tuple entry) and approveAndBuild() JS chaining compileProject() from approvePlan()'s tail only after the POST succeeds (failure returns early; status 'Plan approved - conversational clutter cleared; building project files in isolated worktree...'); zero-arg approvePlan/compileProject pins, onclick pin, and the two-occurrence chatHistory = [] count preserved. (3) Docs: BASE_ARCHITECTURE.md §8 six-section scaffold rule; HARNESS_ARCHITECTURE.md §15; ARCHITECTURE.md §14.10 + §8.1 route row + §14.5 one-click bullet. tests/test_worktree_venv_and_oneclick.py: 32 tests green (31 red-commit tests + the green-phase seam-error test; the run_scoped_verify test refined to the repo-cwd contract after the frozen FakeRunCmd conflict surfaced). Full suite: 914 passed, zero failed, zero skipped; scoped stdlib-trace check = 100% of new/changed executable T56 lines."
@@ -1023,9 +1180,22 @@
       "id": "T57",
       "title": "Studio continuation reliability: section-amendment merge, unfenced Stage-1 tolerance, compact distill handoff, live stage progress",
       "status": "done",
-      "depends_on": ["T50", "T56"],
-      "scope_files": ["ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "architect_compiler.py", "dashboard.py", "tasks.json", "tests/test_studio_continuation_reliability.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.12", "HARNESS_ARCHITECTURE.md §17"],
+      "depends_on": [
+        "T50",
+        "T56"
+      ],
+      "scope_files": [
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        "tasks.json",
+        "tests/test_studio_continuation_reliability.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.12",
+        "HARNESS_ARCHITECTURE.md §17"
+      ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_studio_continuation_reliability.py (24 tests: merge_architecture_amendments 6, extract_architecture_md unfenced tolerance 4, compile_project Stage-1 amendment flow + prompt 6, distill compaction 4, Studio stage-progress JS + compact handoff loopback 3, manifest guard 1) is committed red up front and stays red until the green commit lands. Architect Studio continuation reliability: (1) merge_architecture_amendments(existing_arch_md, stage1_output) merges targeted '## ' section amendments (normalized heading keys; '1. '/'2) ' list prefixes stripped, decimal numbers like '14.12 ' preserved) into a valid existing document - unmatched sections appended, matched sections replaced in place, preamble and untouched sections verbatim; empty or core-section-less existing documents fall back to full replacement. compile_project Stage 1 fires the merge only on missing-sections-only validator failures (content errors and the T56 heading-repair retry path unchanged); extract_architecture_md wraps the frozen extract_markdown_document and tolerates unfenced replies carrying '## ' headings. (2) distill_approved_plan compaction: Requirements capped at 40 lines, >400-char chatter lines dropped, inspection-protocol artifacts stripped - the approved-plan handoff no longer dumps 15k+ chars of reconnaissance chatter into Stage 1. (3) compileProject() JS renders a live stage checklist (Stage 1 Architecture / Stage 2 Task Plan / Stage 3 Red Tests in an isolated worktree) and maps 'stage N' error prefixes to actionable recovery guidance. Docs: ARCHITECTURE.md §14.12 + HARNESS_ARCHITECTURE.md §17. Verify: .venv/bin/python -m pytest tests/test_studio_continuation_reliability.py -q; frozen suites (test_stage1_validation, test_continuation, test_studio_plan_mode, test_dashboard_ui_integrity) stay green.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_continuation_reliability.py -q",
       "result": "DONE (red 46f84bb -> green flip in this commit). Implemented Architect Studio continuation reliability across compiler, dashboard, and docs. (1) architect_compiler.py: merge_architecture_amendments(existing_arch_md, stage1_output) + _section_key/_split_sections/_join_sections - normalized '## ' heading matching (marker and '1. '/'2) ' list prefixes stripped; decimal numbers like '14.12 ' survive because the prefix strip requires whitespace after the delimiter), matched sections replaced in place, unmatched appended, preamble and untouched sections verbatim, empty/core-less existing documents fall back to full replacement; compile_project Stage 1 fires the merge only on missing-sections-only failures (content errors and the T56 REPAIR NOTE retry untouched; the merged document is adopted only when it validates cleanly). extract_architecture_md wraps the frozen extract_markdown_document with an unfenced '## '-heading fallback (prose still degrades to (None, False); both Stage-1 and the retry extraction route through it). build_architecture_prompt's extending branch adds the targeted-amendment guidance (frozen 'at least these six level-2 sections'/'VERBATIM' pins untouched). distill_approved_plan caps: >400-char lines dropped and Requirements limited to 40 lines (_DISTILL_MAX_REQ_LINE_CHARS/_DISTILL_MAX_REQ_LINES) plus a file-inspection protocol noise regex (<read_request>/read_workspace_slice/search_workspace_text/<file_inspection_tools>). (2) dashboard.py compileProject(): live stage checklist (Stage 1 Architecture / Stage 2 Task Plan / Stage 3 Red Tests in an isolated worktree), [ OK ] completion line, and stage N error-prefix -> per-stage Recovery guidance; every frozen JS pin preserved (chatHistory.map, m.role concatenation, .join newline, studioMode plan check, approvedPlanMessages.map, the exactly-two chatHistory = [] occurrences). (3) Docs: ARCHITECTURE.md §14.12 + HARNESS_ARCHITECTURE.md §17. tests/test_studio_continuation_reliability.py: 25 tests green (merge 6, extract 4, compile flow + prompt 7 including the green-phase prose-guidance test that covers the reworded stage-1 None message, distill 4, dashboard JS + loopback 3, manifest 1). Full suite: 949 passed, zero failed, zero skipped; scoped stdlib-trace check = 100% of new/changed executable T57 lines."
@@ -1034,9 +1204,23 @@
       "id": "T58",
       "title": "Vision baseline: BASE_VISION.md guide + format contract, normalize_vision_md drift repair, full 4-section onboarding & seeded-draft confirmation",
       "status": "done",
-      "depends_on": ["T53", "T55"],
-      "scope_files": ["ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "BASE_VISION.md", "architect_compiler.py", "dashboard.py", "tasks.json", "tests/test_vision_baseline.py"],
-      "spec_refs": ["ARCHITECTURE.md §14.13", "HARNESS_ARCHITECTURE.md §18"],
+      "depends_on": [
+        "T53",
+        "T55"
+      ],
+      "scope_files": [
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "BASE_VISION.md",
+        "architect_compiler.py",
+        "dashboard.py",
+        "tasks.json",
+        "tests/test_vision_baseline.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §14.13",
+        "HARNESS_ARCHITECTURE.md §18"
+      ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_vision_baseline.py (24 tests: BASE_VISION.md artifact 5, normalize_vision_md 5, generate_vision_md integration 4, studio_context_block onboarding/confirmation/degradation 7, dashboard vision_update save seam 2, manifest guard 1) is committed red up front and stays red until the green commit lands. Vision baseline: (1) BASE_VISION.md - a committed, human-readable baseline guide + worked example whose Format Contract section mirrors architect_compiler.VISION_FORMAT_GUIDE verbatim (test-enforced doc<->code sync). (2) normalize_vision_md(raw_md) - pure drift repair for small-model output: numbered/deep canonical headings ('## 1. Core Purpose', '### Core Purpose') normalized, checkbox markers ('* [ ]', '-[x]') canonicalized, missing '# Project Vision' title added, body prose never rewritten; returns the rendered canonical document only when all four sections validate with >=1 ship criterion, else None so callers fall back cleanly (never raises). (3) generate_vision_md chat path parses the normalized reply and its prompt carries the format contract; the dashboard <vision_update> save seam normalizes before writing and falls back to the raw payload when unrepairable (frozen T53 save pins preserved). (4) studio_context_block: the verbatim MISSING_VISION_BLOCK stays untouched and is followed by the four-section onboarding guide + format contract; the existing-vision branch carries the format contract plus a seeded-draft confirmation cue whenever bootstrap placeholders are detected. Guidance tails are headroom-aware (_CHAT_TOOLS_RESERVE): they ride only within the frozen bounded-test slack beside the T51 tools block, and a tight workspace degrades to the verbatim T53/T47 shapes. Docs: ARCHITECTURE.md §14.13 + HARNESS_ARCHITECTURE.md §18. Verify: .venv/bin/python -m pytest tests/test_vision_baseline.py -q; frozen suites (test_vision_scope_guard, test_studio_consensus, test_studio_context_scaling, test_studio_plan_mode) stay green.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_vision_baseline.py -q",
       "result": "DONE (red 8e0cad4 -> green in this commit). Implemented the vision baseline end-to-end. (1) architect_compiler.py: VISION_FORMAT_GUIDE (the deterministic format contract: '# Project Vision' title, four verbatim level-2 headings, 3-5 '- [ ]' ship criteria, 2-4 '- ' non-goal bullets) + VISION_ONBOARDING_GUIDE (plain-language four-section onboarding) + SEEDED_VISION_CONFIRM_CUE + _VISION_SEED_MARKERS synced with the fallback/render placeholders; normalize_vision_md(raw_md) - pure drift repair (numbered/deep canonical headings via the T57 _section_key primitives, checkbox markers '* [ ]'/'-[x]' canonicalized with the post-']' remainder preserved verbatim, missing title added) with body prose never rewritten, returning the rendered canonical document only when all four sections validate with >=1 ship criterion else None (never raises); generate_vision_md's chat path parses normalize_vision_md(reply) or reply and its prompt carries the format contract (frozen fallback/malformed pins untouched); studio_context_block keeps MISSING_VISION_BLOCK verbatim and appends onboarding guide + contract in the missing branch, and appends the contract + seeded confirm-or-refine cue (placeholder-detected) after the protocol clause in the existing branch; both guidance tails are headroom-aware (_CHAT_TOOLS_RESERVE = the frozen T51 tools block 724 + joins) so they ride only within the frozen bounded-test slack and a tight workspace degrades to the verbatim T53/T47 shapes (frozen '<project_vision>'/'<missing_vision>' pins and the boa.clip bound untouched; bootstrap_vision_md unchanged). (2) dashboard.py: the <vision_update> save seam writes normalize_vision_md(update) or update - drifted-but-complete payloads are saved canonical, unrepairable payloads fall back to the raw text (frozen T53 save pins preserved). (3) BASE_VISION.md: new committed human guide - plain-language walkthrough of all four sections, the Format Contract block mirroring VISION_FORMAT_GUIDE verbatim (test-enforced sync), a parser-valid worked example (community garden planner), and the multilingual/voice-input direction note. (4) Docs: ARCHITECTURE.md §14.13 + HARNESS_ARCHITECTURE.md §18; the owner's private git-ignored VISION.md written at the repo root per the co-authored four-section content. tests/test_vision_baseline.py: 24 tests green (BASE_VISION.md 5, normalize 5, generate 4, studio context incl. bound degradation 7, save seam 2, manifest 1). Gates: full suite 973 passed / 0 failed / 0 skipped; stdlib-trace check 100% of new/changed executable T58 lines in architect_compiler.py + dashboard.py; check_repo_hygiene() 0."
@@ -1045,9 +1229,24 @@
       "id": "T59",
       "title": "Implicit Product-Needs, Universal Accessibility & Completeness Expander: BASE §10 screen-reader rules, infer_implicit_product_needs, Stage 1-3 injection + plan-lock confirmation, write_guard static UI audit",
       "status": "done",
-      "depends_on": ["T55", "T58"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "write_guard.py", "tasks.json", "tests/test_implicit_product_needs.py"],
-      "spec_refs": ["BASE_ARCHITECTURE.md §10", "ARCHITECTURE.md §14.14", "HARNESS_ARCHITECTURE.md §19"],
+      "depends_on": [
+        "T55",
+        "T58"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "architect_compiler.py",
+        "write_guard.py",
+        "tasks.json",
+        "tests/test_implicit_product_needs.py"
+      ],
+      "spec_refs": [
+        "BASE_ARCHITECTURE.md §10",
+        "ARCHITECTURE.md §14.14",
+        "HARNESS_ARCHITECTURE.md §19"
+      ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_implicit_product_needs.py (29 tests: BASE §10 rules 4, infer_implicit_product_needs 8, Stage 1-3 injection + compile integration 8, static UI audit 6, system-prompt confirmation 2, manifest guard 1) is committed red up front and stays red until the green commit lands. (1) BASE_ARCHITECTURE.md §10 - Universal Accessibility, Screen Readers & Ergonomics base-layer rule: every generated program (GUI/web/PWA/CLI) ships sensible accessibility, natural screen-reader tagging (semantic landmarks, conversational aria-labels like \"High contrast mode, off\", alt/aria-hidden for decorative visuals, aria-live polite), visual comfort (>=16px, high-contrast toggle, non-color cues), motor ergonomics (>=44x44px targets, full keyboard nav, responsive), user-controlled pacing (reduced motion, no forced timers), and CLI ergonomics (--help, plain-English errors, NO_COLOR) - automatically unless the project's VISION.md Explicit Non-Goals exclude it. (2) architect_compiler.infer_implicit_product_needs(goal_text, vision_md, chat_fn) - injectable JSON LLM seam + deterministic archetype fallback across four categories (lifecycle/navigation, end-to-end interactive wiring, state persistence/recovery, universal accessibility), respecting VISION.md Explicit Non-Goals via the scope-guard _vision_section_body precedent; an <implicit_product_needs> block with ticket/red-test enforcement sentences is injected into the Stage 1-3 prompts; compile_project computes the needs once (goal from transcript, vision from the target) and passes them to every builder call; ARCHITECT_SYSTEM_PROMPT gains the plain-English pre-plan-lock confirmation cue between the discovery and consensus paragraphs (frozen framing/ordering pins untouched). (3) write_guard.audit_ui_accessibility_and_wiring(html_text) - pure static audit: unlabelled buttons, img without alt, code-like aria-labels, dead buttons (no click/submit/form wiring), sub-12px font sizes. Docs: ARCHITECTURE.md §14.14 + HARNESS_ARCHITECTURE.md §19. dashboard.py intentionally untouched (Studio is covered via the system prompt + stage prompts).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_implicit_product_needs.py -q",
       "result": "T59 green. BASE_ARCHITECTURE.md §10 (Universal Accessibility, Screen Readers & Ergonomics) appends the base-layer rule: natural screen-reader tagging (semantic landmarks, conversational aria-labels like \"High contrast mode, off\", alt/aria-hidden discipline, aria-live polite), visual comfort (>=16px, high-contrast toggle, non-color cues), motor ergonomics (>=44x44px targets, full keyboard nav, responsive), user-controlled pacing (reduced motion, no forced timers), CLI ergonomics (--help, plain-English errors, NO_COLOR) - automatic unless the project's VISION.md Explicit Non-Goals exclude it. architect_compiler.py: IMPLICIT_NEED_CATEGORIES + deterministic baseline/archetype needs; infer_implicit_product_needs(goal_text, vision_md, chat_fn) with the injectable JSON LLM seam (shape-validated; malformed replies/exceptions degrade to the deterministic archetype fallback) and VISION.md non-goal category exclusion via the _vision_section_body precedent; <implicit_product_needs> blocks + enforcement rules injected into all three stage prompts (builders self-derive when implicit_needs=None); compile_project computes the needs once (transcript goal + target VISION.md) and passes them to all four builder call sites; ARCHITECT_SYSTEM_PROMPT gains the plain-English pre-plan-lock confirmation cue strictly between the discovery and consensus paragraphs (frozen framing/ordering pins untouched). write_guard.py: audit_ui_accessibility_and_wiring - pure static regex audit (unlabelled buttons, img without alt, code-like aria-labels, dead buttons, sub-12px fonts), never raises. Docs: ARCHITECTURE.md §14.14 + HARNESS_ARCHITECTURE.md §19. Gates: scoped 29 passed (green-phase additions: bare-string-turn derivation, repair-prompt coverage); frozen guard sweep 302 passed; full suite 1002 passed / 0 failed / 0 skipped; trace coverage PASS 100% (269 architect_compiler.py + 60 write_guard.py added lines); check_repo_hygiene() []; dashboard.py untouched by design."
@@ -1056,12 +1255,52 @@
       "id": "T60",
       "title": "Visual UX/UI Design, Aesthetic Craft, High-FPS Responsiveness & Resilience/Storage Baseline: BASE §11-§13 rules + universal domain matrix, synthesize_ui_design_spec, Stage 1-3 <ui_design_spec> injection, infer propagation, write_guard coherence/perf/aggregator audits",
       "status": "done",
-      "depends_on": ["T58", "T59"],
-      "scope_files": ["BASE_ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "ARCHITECTURE.md", "architect_compiler.py", "write_guard.py", "tasks.json", "tests/test_ux_design_and_performance.py"],
-      "spec_refs": ["BASE_ARCHITECTURE.md §11-§13", "ARCHITECTURE.md §14.15", "HARNESS_ARCHITECTURE.md §20"],
+      "depends_on": [
+        "T58",
+        "T59"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "architect_compiler.py",
+        "write_guard.py",
+        "tasks.json",
+        "tests/test_ux_design_and_performance.py"
+      ],
+      "spec_refs": [
+        "BASE_ARCHITECTURE.md §11-§13",
+        "ARCHITECTURE.md §14.15",
+        "HARNESS_ARCHITECTURE.md §20"
+      ],
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_ux_design_and_performance.py (~49 tests: BASE §11 rules + universal domain & operational profile matrix 8, §12 performance 4, §13 resilience/storage 5, synthesize_ui_design_spec 8, infer_implicit_product_needs propagation 6, Stage 1-3 <ui_design_spec> injection + compile integration 7, system-prompt visual-style cue 2, write_guard design-coherence/performance/aggregator audits 8, manifest guard 1) is committed red up front and stays red until the green commit lands. (1) BASE_ARCHITECTURE.md §11 (Visual UX/UI Design, Aesthetic Craft & Operational Comfort: 60-30-10 palette tokens, layered depth + 8pt rhythm, Jakob's Law conventions, Fitts's Law reach/spacing/zero-shift, cognitive load + safe defaults, unmistakable selection + forgiving controls, and the universal domain matrix preserving package.json/Cargo.toml/*.csproj/project.godot/pyproject.toml stacks across browser/desktop/TUI, mobile, games, server CLI/DevOps, compliance, data-entry and research profiles), §12 (Performance, High-FPS & Snappy-Feel Responsiveness: <100ms budget, instant shell, in-memory + async persistence, rAF/deltaTime loops, GPU-composited batching/teardown) and §13 (Fault Resilience, Bounded Storage & Local Data Ownership: compact delta/event history, retention caps, atomic writes + corrupted-state recovery, timeouts/offline degradation, local ownership + export/reset). (2) architect_compiler: UI_DESIGN_PRESETS + synthesize_ui_design_spec(goal_text, vision_md, implicit_needs, chat_fn) with headless-CLI/devops/backend/research -> None, domain-tailored fallback, JSON LLM seam and VISION.md non-goal respect; IMPLICIT_NEED_CATEGORIES gains snappy_responsiveness + domain_operational_defaults and the persistence category gains §13 items; <ui_design_spec> blocks injected into all three stage prompts; ARCHITECT_SYSTEM_PROMPT gains the visual-style/snappy pre-lock confirmation cue (frozen pins untouched). (3) write_guard: audit_ui_design_coherence, audit_runtime_performance_patterns (incl. game-engine per-frame churn + blocking sleeps in frame loops) and the audit_generated_ui_and_perf multi-stack aggregator (.html/.htm -> all three audits; .css -> coherence + perf; .js/.ts/.cs/.cpp/.h/.gd/.py -> perf; unknown -> none). Docs: ARCHITECTURE.md §14.15 + HARNESS_ARCHITECTURE.md §20. dashboard.py intentionally untouched (audits ship as public APIs).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_ux_design_and_performance.py -q",
       "result": "T60 green. BASE_ARCHITECTURE.md §11-§13 appended to the base layer: §11 Visual UX/UI Design, Aesthetic Craft & Operational Comfort (60-30-10 :root palette tokens, layered depth + 8pt spatial rhythm, Jakob's Law conventions, Fitts's Law reach/spacing/zero-shift ergonomics, cognitive-load safe defaults, unmistakable selection + forgiving controls, and the universal domain & operational profile matrix preserving package.json/Cargo.toml/*.csproj/project.godot/pyproject.toml stacks across browser/desktop/TUI, mobile, 2D/3D games, server CLI/DevOps, cybersecurity/legal/compliance, high-throughput data entry, and research pipelines), §12 Performance, High-FPS & Snappy-Feel Responsiveness (< 100ms budget, < 16ms first-frame acknowledgment, < 300ms shell, in-memory + async persistence, rAF/deltaTime loops, GPU-composited batching/teardown), §13 Fault Resilience, Bounded Storage & Local Data Ownership (delta/event history, retention caps, atomic writes + corrupted-state recovery, timeout/offline degradation, local ownership + export/reset). architect_compiler.py: UI_DESIGN_PRESETS (game + utility) + synthesize_ui_design_spec(goal_text, vision_md, implicit_needs, chat_fn) with headless CLI/DevOps/backend/research -> None, VISION.md non-goal exclusion, domain-tailored notes, JSON LLM seam (verbatim when well-formed; deterministic preset fallback otherwise), and implicit_needs tailoring; IMPLICIT_NEED_CATEGORIES gains snappy_responsiveness + domain_operational_defaults (seven domain profiles + stack-preservation baseline) and the persistence category gains §13 items; <ui_design_spec> blocks + enforcement rules injected into all three stage prompts (builders self-derive when ui_design_spec=None; compile_project synthesizes once against the target VISION.md and passes it to all four call sites incl. the heading-repair retry); ARCHITECT_SYSTEM_PROMPT gains the visual-style/snappy pre-lock confirmation cue (frozen pins untouched). write_guard.py: audit_ui_design_coherence, audit_runtime_performance_patterns (timer leaks, hardcoded 16ms loops, sync XHR, transition:all / top-left-width-height animations, game-engine per-frame churn, blocking sleeps inside Update/_process/Tick frame loops) and the audit_generated_ui_and_perf multi-stack aggregator (.html/.htm -> all three audits; .css -> coherence + perf; .js/.ts/.cs/.cpp/.h/.gd/.py -> perf; else none) - pure regex, never raises. Docs: ARCHITECTURE.md §14.15 + HARNESS_ARCHITECTURE.md §20. Gates: scoped 49 passed; frozen guard sweep 310 passed; full suite 1051 passed / 0 failed / 0 skipped; trace coverage PASS 100%; check_repo_hygiene() []; dashboard.py untouched by design."
+    },
+    {
+      "id": "T61",
+      "title": "Dashboard cache memoization, GPU TTL cache, import consolidation, stage-builder de-dup, native trace coverage gate, red-first pre-ticket gate, venv-link dedup & manifest status sync",
+      "status": "pending",
+      "depends_on": [
+        "T60"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "architect_compiler.py",
+        "harness.py",
+        "config.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_dashboard_cache_and_coverage_gate.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §1",
+        "ARCHITECTURE.md §7",
+        "HARNESS_ARCHITECTURE.md §14"
+      ],
+      "notes": "TWO-STEP TDD ticket; the RED suite tests/test_dashboard_cache_and_coverage_gate.py (~52 tests: A index_html memoization 3, B GPU TTL cache on runner=None only 7, C lazy _ac import consolidation 3, D _compile_context_blocks builder de-dup 6, E config enforce_line_coverage 3, F native stdlib trace coverage gate + execute_ticket wiring 16, G manifest status sync 3, H mechanical red-first pre-ticket gate 6, I main() venv symlink dedup 2, J docs sync 3). Green: module-level index_html memo (byte-identical output), 5s GPU TTL cache (injected-runner seam untouched), 13 lazy imports + 27 _ac refs consolidated onto the top-level _architect_compiler_module binding, _compile_context_blocks shared by the three stage builders (zero public-signature change), enforce_line_coverage config flag + _line_coverage_gate (real-runner identity guard + injectable coverage_runner seam, 100% of added executable lines via stdlib trace, blocking before commit), _red_first_precheck (real-runner + non-polish_only gated), main() redundant dst_venv symlink removal, ARCHITECTURE.md §7 rewrite + §1 intentional-seam note, HARNESS §14 T54 carry-over closure, 11 historical pendings flipped to done after artifact verification.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_dashboard_cache_and_coverage_gate.py -q"
     }
   ]
 }
