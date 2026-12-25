@@ -87,3 +87,18 @@ weaken them.
   ("Override Vision & Build Anyway") builds it anyway.
 - When every v1.0 ship criterion is checked off, the harness recommends
   shipping v1.0 rather than expanding the scope endlessly.
+
+## 8. Six-Section Scaffold Rule
+
+- Every generated or extended ARCHITECTURE.md keeps all six canonical
+  top-level sections — Overview; Directory Layout; Data & Schema
+  Contracts; Module Boundaries & Exact Function Signatures; Error
+  Handling & Invariants; Testability Rules — verbatim (a numeric
+  prefix such as "## 1." is allowed) alongside any project-specific
+  sections added afterwards. Project rules may extend the document
+  with new sections (§7 onward) but never rename, merge, or drop a
+  canonical heading.
+- The compiler enforces the rule at Stage 1: a reply whose only
+  validator failures are missing canonical headings receives one
+  automatic heading-repair retry (beard-harness ARCHITECTURE.md
+  §14.10) before the compile fails.

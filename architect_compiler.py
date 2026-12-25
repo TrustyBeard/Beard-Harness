@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import config
@@ -283,6 +284,16 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         "The document MUST contain exactly these six level-2 sections, in "
         "this order (a numeric prefix such as '## 1. Overview' is "
         "allowed):\n")
+    # T56 (§14.10): the extending branch additionally reminds the model to
+    # keep every canonical heading VERBATIM - the six-section scaffold rule
+    # (BASE_ARCHITECTURE.md §8) is what the Stage-1 heading-repair retry
+    # polices after the fact.
+    verbatim_rule = (
+        "- Keep EVERY one of the six section headings above VERBATIM "
+        "(exact names; a numeric prefix is allowed) alongside any existing "
+        "project-specific sections - never rename, merge, or drop a "
+        "canonical heading when preserving existing content.\n"
+        if extending else "")
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
         "below, produce the project's ARCHITECTURE.md.\n\n"
@@ -297,6 +308,7 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         "function its exact signature (arguments, annotations, return type).\n"
         "- 'Testability Rules' states the deterministic-testing rules (tmp_path "
         "only, no sleeps, no network).\n"
+        + verbatim_rule +
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
         + _rules_block(layers)
@@ -670,6 +682,14 @@ def _make_worktree(target, run):
             "worktree_path": wt, "branch": branch}
 
 
+def _prepared_with_venv(source, prepared):
+    """T56 (§14.10): best-effort .venv symlink into a freshly created
+    compile worktree; a link failure never fails the prepare itself."""
+    if prepared.get("ok") and prepared.get("mode") == "worktree":
+        link_venv_into_worktree(source, prepared["target"])
+    return prepared
+
+
 def prepare_target(target_dir, run_cmd=None):
     """§10.2/§14.1: every target gets an isolated ``git worktree`` on branch
     agent/compile-<stamp>, leaving the source checkout untouched. ``~`` is
@@ -708,12 +728,12 @@ def prepare_target(target_dir, run_cmd=None):
             return {"ok": False, "error": str(exc)}
         if rc != 0 or out.strip() != "true":
             return {"ok": False, "error": out.strip() or "git rev-parse failed"}
-        return _make_worktree(target, run)
+        return _prepared_with_venv(target, _make_worktree(target, run))
     if rc != 0:
         return {"ok": False, "error": out.strip() or "git rev-parse failed"}
     if out.strip() != "true":
         return {"ok": True, "mode": "in_place", "target": target}
-    return _make_worktree(target, run)
+    return _prepared_with_venv(target, _make_worktree(target, run))
 
 
 def _stamp():
@@ -1594,6 +1614,56 @@ def configure_local_blueprint_exclude(target_dir, enabled=True,
         return {"ok": False, "error": str(exc)}
 
 
+def _exclude_venv_in_worktree(dest_dir):
+    """Idempotently append '.venv' to the worktree's resolved gitdir
+    info/exclude (T56, §14.10) - local-only, .gitignore is never touched.
+    OSError propagates to the caller's best-effort guard."""
+    gitdir = _resolve_gitdir(dest_dir)
+    if gitdir is None:
+        return False
+    exclude = gitdir / "info" / "exclude"
+    existing = exclude.read_text(encoding="utf-8", errors="replace") \
+        if exclude.is_file() else ""
+    present = {ln.strip() for ln in existing.splitlines()}
+    if ".venv" in present:
+        return True
+    (gitdir / "info").mkdir(parents=True, exist_ok=True)
+    chunk = existing if existing.endswith("\n") or not existing \
+        else existing + "\n"
+    atomic_write_text(exclude, chunk + ".venv\n")
+    return True
+
+
+def link_venv_into_worktree(source_dir, dest_dir):
+    """Best-effort .venv symlink from the source checkout into a fresh
+    worktree (T56, §14.10): worktree pytest runs must never die with
+    rc=127 just because the venv only exists in the source checkout.
+
+    Gates on the source's .venv/bin/python BEFORE touching dest; replaces
+    dangling symlinks; never clobbers a real .venv directory; '.venv' is
+    appended idempotently to the worktree's local .git/info/exclude.
+    Returns True on success, False on any failure - never raises.
+    """
+    source_venv = Path(str(source_dir or "")) / ".venv"
+    if not (source_venv / "bin" / "python").exists():
+        return False
+    dest = Path(str(dest_dir or ""))
+    link = dest / ".venv"
+    try:
+        if link.is_symlink():
+            if link.resolve() == source_venv.resolve():
+                _exclude_venv_in_worktree(dest)
+                return True
+            link.unlink()
+        elif link.exists():
+            return True  # a real .venv - never clobber
+        link.symlink_to(source_venv.resolve())
+        _exclude_venv_in_worktree(dest)
+    except OSError:
+        return False
+    return True
+
+
 def publish_blueprints_to_branch(target_dir, run_cmd=None):
     """Force-stage the existing blueprints and commit them LOCALLY on
     the active branch (T52, §14.7) - the explicit opt-in counterpart
@@ -2168,6 +2238,41 @@ def _cmd_timeout(cfg) -> int:
         return 180
 
 
+_VENV_PY = str(config.VERIFY_PREFIX).split()[0]
+
+
+def normalize_verify_cmd(cmd, cwd):
+    """Broken-symlink-safe verify command normalization (T56, §14.10).
+
+    Worktree checkouts do not inherit the source checkout's .venv, so a
+    verify/collect command pinned to '.venv/bin/python ...' dies with
+    rc=127 ("command not found") unless the T56 symlink exists or the
+    prefix is rewritten here. Rewrites ONLY when the command starts with
+    the VERIFY_PREFIX venv interpreter AND the cwd has no usable
+    .venv/bin/python; otherwise returns the command byte-identical.
+    Non-string/empty input passes through unchanged; never raises.
+    """
+    if not isinstance(cmd, str) or not cmd.strip():
+        return cmd
+    if not cmd.startswith(_VENV_PY):
+        return cmd
+    if (Path(str(cwd)) / ".venv" / "bin" / "python").exists():
+        return cmd
+    return sys.executable + cmd[len(_VENV_PY):]
+
+
+_MISSING_SECTION_PREFIX = "missing section '"
+
+
+def _missing_section_only(errors):
+    """True when every Stage 1 validator error is a missing canonical
+    heading (T56, §14.10) - the one-shot heading-repair retry's
+    precondition. Empty sections and other content errors never retry."""
+    return bool(errors) and all(
+        isinstance(e, str) and e.startswith(_MISSING_SECTION_PREFIX)
+        for e in errors)
+
+
 def _collect_command(cfg) -> str:
     try:
         cmd = cfg["verify"]["sanity_collect_cmd"]
@@ -2222,6 +2327,33 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                  "(stage1_max_tokens in harness_config.json, or the model "
                  "server's -n/--predict setting)."], written)
     arch_errors = validate_architecture_md(arch)
+    if _missing_section_only(arch_errors):
+        # T56 (§14.10): one automatic heading-repair retry - name the
+        # exact missing sections and re-ask; the retry replaces the
+        # document only when it validates cleanly. Empty/mixed errors are
+        # content issues and never retry.
+        missing = [e[len(_MISSING_SECTION_PREFIX):-1]
+                   for e in arch_errors
+                   if e.startswith(_MISSING_SECTION_PREFIX)]
+        repair_prompt = (
+            build_architecture_prompt(
+                transcript, existing_context=existing_context, layers=layers)
+            + "\n\nREPAIR NOTE: your previous ARCHITECTURE.md reply was "
+              "missing these required section headings: "
+              + ", ".join(missing)
+              + ". Return the ENTIRE document again with every one of the "
+                "six section headings included verbatim.")
+        try:
+            raw2 = chat(repair_prompt)
+        except Exception:
+            raw2 = None  # best-effort: a seam failure degrades to the
+            # original stage-1 errors instead of crashing the compile.
+        if raw2 is not None:
+            arch2, truncated2 = extract_markdown_document(raw2)
+            if arch2 is not None and not truncated2:
+                retry_errors = validate_architecture_md(arch2)
+                if not retry_errors:
+                    arch, arch_errors = arch2, []
     if arch_errors:
         return (False, None,
                 [f"stage 1: {e}" for e in arch_errors]
@@ -2265,6 +2397,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         stage3_written.append(rel)
     if stage3_written:
         cmd = _collect_command(cfg) + " " + " ".join(sorted(stage3_written))
+        cmd = normalize_verify_cmd(cmd, str(target))
         rc, out = run_cmd(cmd, str(target), timeout)
         if rc != 0:
             for rel in stage3_written:

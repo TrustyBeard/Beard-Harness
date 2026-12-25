@@ -266,7 +266,8 @@ def test_link_venv_exclude_content_and_idempotent(tmp_path):
     dest = _git_repo(tmp_path, name="dest")
     info = dest / ".git" / "info"
     info.mkdir(parents=True, exist_ok=True)
-    (info / "exclude").write_text(".keep\n", encoding="utf-8")
+    # No trailing newline on the seed: exercises the chunk-append branch.
+    (info / "exclude").write_text(".keep", encoding="utf-8")
     assert ac.link_venv_into_worktree(src, dest) is True
     lines = _exclude_lines(dest)
     assert ".keep" in lines and lines.count(".venv") == 1
@@ -287,6 +288,19 @@ def test_prepare_target_links_venv_into_worktree(tmp_path):
     assert (wt / ".venv").is_symlink()
     assert (wt / ".venv").resolve() == venv.resolve()
     assert ".venv" in _exclude_lines(wt)
+    # A non-repo target is initialized first, then worktree-isolated
+    # and linked the same way (the init-then-worktree return path).
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    _seed_source_venv(fresh)
+    out2 = ac.prepare_target(str(fresh))
+    assert out2["ok"] is True and out2["mode"] == "worktree"
+    wt2 = Path(out2["target"])
+    # The bootstrap committed the seeded .venv, so this worktree
+    # checkout carries a real venv copy - the link helper correctly
+    # refuses to clobber it, and the worktree still ends up with a
+    # usable .venv/bin/python either way.
+    assert (wt2 / ".venv" / "bin" / "python").exists()
 
 
 def test_prepare_target_without_source_venv(tmp_path):
@@ -354,19 +368,25 @@ def test_normalize_verify_non_matching_unchanged(tmp_path):
 
 
 def test_run_scoped_verify_normalizes_missing_venv(tmp_path, monkeypatch):
-    captured = {}
+    captured = []
 
     def fake_run(cmd, cwd, shell=False, timeout=180, env=None):
-        captured["cmd"] = cmd
+        captured.append(cmd)
         return 0, "ok"
 
     monkeypatch.setattr(harness, "run_cmd", fake_run)
     wt = tmp_path / "wt"
-    wt.mkdir()
+    (wt / ".git").mkdir(parents=True)  # a repo/worktree cwd
     ticket = {"verify_cmd": ".venv/bin/python -m pytest tests/t.py -q"}
     rc, out = harness.run_scoped_verify(wt, ticket)
     assert rc == 0
-    assert captured["cmd"] == sys.executable + " -m pytest tests/t.py -q"
+    assert captured[-1] == sys.executable + " -m pytest tests/t.py -q"
+    # A plain (non-repo) cwd leaves the command byte-identical - the
+    # frozen FakeRunCmd exact-match scaffolds rely on this passthrough.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    harness.run_scoped_verify(plain, ticket)
+    assert captured[-1] == ".venv/bin/python -m pytest tests/t.py -q"
 
 
 def test_compile_collect_normalizes_missing_venv(tmp_path):
@@ -441,6 +461,20 @@ def test_stage1_mixed_errors_no_retry(tmp_path):
     assert len(calls) == 1  # retry fires only when missing-only
     assert any("missing section" in e for e in errors)
     assert any("empty section" in e for e in errors)
+
+
+def test_stage1_retry_swallows_seam_error(tmp_path):
+    # The retry is best-effort: when the chat seam raises mid-repair (an
+    # exhausted fake, a transport failure), the compile degrades to the
+    # original stage-1 errors instead of crashing.
+    chat, calls = _fenced_chat(
+        [_wrap_md(_arch_doc(skip=("## Testability Rules",)))])
+    ok, manifest, errors, written = ac.compile_project(
+        _T56_CFG, "idea", str(tmp_path / "p"), chat,
+        run_cmd=_ok_run_cmd([]))
+    assert ok is False
+    assert len(calls) == 2  # retry attempted; its chat call raised inside
+    assert errors and errors[0].startswith("stage 1:")
 
 
 # --------------------------------------------------------------------------

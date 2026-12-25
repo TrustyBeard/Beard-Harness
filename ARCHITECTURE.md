@@ -314,6 +314,7 @@ The single page (§5) carries two tabs: **Monitor** (the live execution view) an
 |---|---|---|
 | `POST /api/architect/chat` | `{"messages": [{"role", "content"}], "role"?: str, "target_path"?: str}` | `200 {"reply": str}`; `400` malformed body; `502 {"error"}` on model/transport failure (T47: an empty, missing, or non-directory `target_path` still answers 200; T51: with a directory target the reply may take up to 3 extra server-internal inspection rounds, the response shape is unchanged) |
 | `POST /api/architect/compile` | `{"transcript": [...] or str, "target_path": str, "approved_plan"?: bool}` | `200 {"ok": bool, "errors": [str], "written": [str]}` (`ok=false` is a valid 200 result); `approved_plan: true` distills the transcript first (§14.5); `400` missing fields |
+| `POST /api/architect/approve-plan` | `{"target_path": str, "transcript": str or [...]}` | `200 {ok: true, artifact_written: bool, plan_chars: int}` - server-side approval record (distilled `.harness_approved_plan.md` handoff, §14.10); `400` bad shape; `502` on seam failure; `405` on GET (T56) |
 | `POST /api/architect/queue` | `{"name": str, "path": str, "priority"?: int, "allow_expansion"?: bool, "run_now"?: bool}` | `200 {"queued": true, "projects": int, "duplicate": bool}`; `400` missing name/path |
 | `POST /api/architect/detect-self` | `{"target_path": str}` | `200 {"self_target": bool}`; `400` bad shape; `405` on GET (§13.5) |
 | `POST /api/architect/custom-architecture` | `{"target_path": str, "action"?: "read"\|"write", "content"?: str}` | read: `200 {"ok", "exists", "content", "seed"}`; write: `200 {"ok", "written"}`; `400` bad shape; `405` on GET (§13.4) |
@@ -844,6 +845,7 @@ chatter - into the stateless compile/execute loop.
 - **Approval handoff.** `approvePlan()` snapshots `chatHistory` (`approvedPlanMessages = chatHistory.slice()`), resets the buffer via `chatHistory.length = 0` - NOT the frozen two-occurrence `chatHistory = []` literal (the integrity gate pins that count exactly) - switches to Act Mode, shows `#studio-approval-banner`, and resets the message box to a confirmation bubble. `clearChat()` also clears the approved state (full-reset semantics).
 - **Distilled compile handoff.** The next `POST /api/architect/compile` posts the snapshot with `approved_plan: true`; `architect_compile` distills via `architect_compiler.distill_approved_plan(messages)` - deterministic, stdlib-only: accepts `{role, content}` turns, plain strings, or the `role: content` transcript string; strips greetings/acks/meta questions and the CONSENSUS framing lines; preserves bullets, file paths, signatures, constraints, and versions; keeps a consensus block verbatim under `## Agreed Specification`; returns `''` when nothing concrete remains (the handler then keeps the raw transcript - never worse). The distilled spec is also written, best-effort, to the expanded target's `.harness_approved_plan.md` (`APPROVED_PLAN_FILE`, git-ignored, §9). Unflagged compiles stay byte-identical (T30 verbatim pin).
 - **i18n.** Ten new keys (`studio_mode_plan`, `studio_mode_act`, `generate_plan_summary`, `plan_card_title`, `plan_card_goal`, `plan_card_files`, `plan_card_tests`, `revise_plan`, `approve_plan_reset`, `approval_banner`) exist in en/de/es (catalog-completeness gate stays green); dynamic JS feedback strings stay English-hardcoded like the rest of the frontend.
+- **One-click approve -> build (T56, §14.10).** `approvePlan()` records the approval (frozen zero-arg shape, `approvedPlanMessages` state) and chains `approveAndBuild()`: the approval POSTs `/api/architect/approve-plan` (distilled `.harness_approved_plan.md` handoff artifact) and, only on success, sets the live status banner and starts `compileProject()` automatically - a failure returns early and never builds. The `onclick="approvePlan()"` pin, the zero-arg `compileProject()` seam, and the two-occurrence `chatHistory = []` count are untouched.
 - **Gates.** No new routes (the handoff reuses `/api/architect/compile` and `detect-self`), no ids outside the HTML, and the frozen marker suites (`test_dashboard_ui_integrity.py`, `test_dashboard_ux.py`, `test_i18n_and_analytics.py`, `test_studio_consensus.py`) stay green.
 
 ### 14.6 Sandboxed Studio file-inspection tools (T51)
@@ -997,6 +999,49 @@ window so small local models stay fast while large-context models (Qwen4 at
 - **Proportional section clips.** `studio_context_block(target_dir, max_chars=...)` scales every inner section clip (`_STUDIO_VISION_CLIP` 3000, `_STUDIO_ARCH_CLIP` 3950, `_STUDIO_REPO_MAP_CLIP` 3000, `_STUDIO_LESSONS_CLIP` 2000, `_CHAT_RULES_CLIP` 3000) by `max_chars / STUDIO_CONTEXT_CLIP` when `max_chars > STUDIO_CONTEXT_CLIP`, so ARCHITECTURE.md, the tasks-status summary, VISION.md and the rule layers actually expand; the final `boa.clip(..., max_chars, 0)` still bounds the whole block (`<= max_chars + MIDDLE_SEPARATOR`). At/below the baseline every clip keeps its frozen value - the default output stays byte-identical and the frozen bound test (`tests/test_studio_consensus.py`) stays green. Sub-baseline `max_chars` values never scale sections (upward-only scaling).
 - **Dashboard wiring (§8.1).** `dashboard._studio_context_block(target_path, cfg=None)` reads the planner role's optional `roles.planner_and_triage.context_window` through `_planner_context_window` (defensive: missing/garbage -> `None` -> baseline) and `architect_chat_send` passes its loaded cfg through. `config.py` is untouched by design: `_validate_config` tolerates the unknown key and `load_config` deep-merges user overrides, so a non-int value silently falls back to the 9000 baseline (the safe failure mode). The one-arg call shape survives; only `planner_and_triage` is consulted (single-model mode keeps the baseline).
 - **Bounds.** No new routes, DOM ids, or i18n keys; compile prompts (`_rules_block`, `_existing_context_block`) keep their current clips - only the Studio chat context scales.
+
+### 14.10 Worktree venv, verify normalization & one-click build (T56)
+
+Three live-workflow blockers resolved together: worktree runs that could
+not find a venv (rc=127), Stage-1 replies that dropped canonical section
+headings, and the two-click approve-then-build friction.
+
+- **Worktree `.venv` symlink (`link_venv_into_worktree`).** Fresh compile
+  (`prepare_target` -> `_prepared_with_venv`) and overnight
+  (`harness.setup_worktree`, lazy import) worktrees get a best-effort
+  symlink to the source checkout's `.venv`: gated on the source's
+  `.venv/bin/python` before touching dest, dangling symlinks replaced,
+  real `.venv` directories never clobbered, any `OSError` -> `False`
+  (never raises). `.venv` is appended idempotently to the worktree's
+  resolved gitdir `info/exclude` (`_resolve_gitdir` reuse; local-only,
+  `.gitignore` never touched) so git status stays clean.
+- **Broken-symlink-safe verify normalization (`normalize_verify_cmd`).**
+  Commands starting with the `VERIFY_PREFIX` venv interpreter
+  (`.venv/bin/python`) are rewritten to `sys.executable` only when the
+  working directory has no usable `.venv/bin/python` (a dangling symlink
+  counts as missing); otherwise byte-identical. Applied at the three
+  rc=127 execution sites: compile Stage-3 collect,
+  `harness.run_scoped_verify` (gated on a repo cwd - `(wt/.git).exists()`
+  - so plain non-repo scaffolds pass through byte-identical) and
+  `harness.commit_expansion_red_tests` collect.
+- **Stage-1 heading-repair retry.** When the only validator failures are
+  missing canonical headings (`_missing_section_only`), `compile_project`
+  re-asks once with a REPAIR NOTE naming the exact sections; the retry
+  replaces the document only when it validates cleanly, a seam failure
+  during the retry degrades to the original stage-1 errors, and empty or
+  mixed errors never retry (content issues, not heading drops). The
+  extending prompt branch additionally reminds the model to keep every
+  canonical heading VERBATIM (BASE_ARCHITECTURE.md §8).
+- **One-click approve -> build.** `dashboard.architect_approve_plan`
+  (seam) + `POST /api/architect/approve-plan` (200 `{ok, artifact_written,
+  plan_chars}` / 400 bad shape / 502 seam failure / 405 GET) record the
+  approval server-side; `approveAndBuild()` chains `compileProject()`
+  only after the POST succeeds (§14.5).
+- **Bounds.** No new DOM ids or i18n keys (approveAndBuild rides the
+  existing Approve button); the frozen pins are untouched (zero-arg
+  `approvePlan`/`compileProject`, `onclick="approvePlan()"`,
+  `chatHistory = []` x2, the six-section prompt substrings, and every
+  exact-match FakeRunCmd scaffold).
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 

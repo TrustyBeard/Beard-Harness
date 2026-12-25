@@ -958,6 +958,31 @@ def _write_approved_plan_artifact(target_path, text):
         pass
 
 
+def architect_approve_plan(payload):
+    """Default approve-plan seam (T56, §14.10): record the user's plan
+    approval server-side before the build starts. Distills the snapshot
+    into the clean build spec and best-effort writes the
+    .harness_approved_plan.md handoff artifact, so an approval survives
+    a closed tab. Returns {ok, artifact_written, plan_chars}; raises
+    ValueError on a bad-shape payload (mapped to HTTP 400 by the
+    handler) - anything else propagates (mapped to HTTP 502)."""
+    if (not isinstance(payload, dict)
+            or not str(payload.get("target_path") or "").strip()
+            or not payload.get("transcript")):
+        raise ValueError("target_path and transcript are required")
+    import architect_compiler as _ac
+    target_path = os.path.expanduser(str(payload.get("target_path")).strip())
+    transcript = payload.get("transcript")
+    distilled = _ac.distill_approved_plan(transcript)
+    text = (distilled if isinstance(distilled, str) and distilled.strip()
+            else transcript)
+    _write_approved_plan_artifact(target_path, text)
+    artifact_written = os.path.isfile(
+        os.path.join(target_path, _ac.APPROVED_PLAN_FILE))
+    return {"ok": True, "artifact_written": artifact_written,
+            "plan_chars": len(str(text))}
+
+
 def _file_tools_block(target_path):
     """Bounded file-inspection protocol block for Studio chat (T51, §14.6).
 
@@ -3246,8 +3271,41 @@ function approvePlan() {
   updateConsensusNotice();
   var box = document.getElementById("chat-messages");
   if (box) {
-    box.innerHTML = "<div class=\"msg msg-assistant\"><div class=\"msg-role\">Systems Architect</div>Plan approved - switching to build mode. Press Build Project Files when you are ready.</div>";
+    box.innerHTML = "<div class=\"msg msg-assistant\"><div class=\"msg-role\">Systems Architect</div>Plan approved - building your project files in an isolated worktree now.</div>";
   }
+  approveAndBuild();
+}
+
+async function approveAndBuild() {
+  var out = document.getElementById("compile-output");
+  var target = document.getElementById("compile-target").value.trim();
+  var msgs = approvedPlanMessages.length ? approvedPlanMessages : chatHistory;
+  if (!msgs.length) return;
+  if (!target) {
+    if (out) out.innerHTML = "<span class=\"err-text\">Add a project folder first so the build knows where to write.</span>";
+    return;
+  }
+  var transcript = msgs.map(function (m) {
+    return m.role + ": " + m.content;
+  }).join("\n");
+  try {
+    const resp = await fetch("/api/architect/approve-plan", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target, transcript: transcript})
+    });
+    const data = await resp.json();
+    if (!data || !data.ok) {
+      if (out) out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "The plan could not be approved.") + "</span>";
+      return;
+    }
+  } catch (e) {
+    if (out) out.innerHTML = "<span class=\"err-text\">The plan could not be approved (connection problem): " + esc(String(e)) + "</span>";
+    return;
+  }
+  var banner = document.getElementById("studio-approval-banner");
+  if (banner) banner.textContent = "Plan approved — conversational clutter cleared; building project files in isolated worktree...";
+  compileProject();
 }
 
 function revisePlan() {
@@ -3802,6 +3860,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed, path = self._path()
         if path in ("/api/architect/chat", "/api/architect/compile",
+                    "/api/architect/approve-plan",
                     "/api/architect/queue", "/api/architect/detect-self",
                     "/api/architect/custom-architecture",
                     "/api/architect/expand-scope", "/api/schedule",
@@ -4025,6 +4084,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             else:
                 self._send_json(502, {"error": "invalid compile result", "status": 502})
+            return
+        if path == "/api/architect/approve-plan":
+            payload = self._read_json_body()
+            try:
+                result = architect_approve_plan(payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
             return
         if path == "/api/architect/publish-blueprints":
             payload = self._read_json_body()

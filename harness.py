@@ -260,6 +260,8 @@ def setup_worktree(repo_root):
     rc, out = run_cmd(["git", "worktree", "add", str(wt_dir), "-b", branch], cwd=repo_root)
     if rc != 0:
         raise RuntimeError(f"Failed to create worktree: {out}")
+    import architect_compiler  # lazy: keeps the documented dep order intact
+    architect_compiler.link_venv_into_worktree(repo_root, wt_dir)
     return wt_dir, branch
 
 
@@ -281,8 +283,17 @@ def verify_env(wt_dir):
 
 
 def run_scoped_verify(wt_dir, ticket, timeout=180):
-    """Run the ticket's verify_cmd verbatim inside the worktree's .venv."""
-    return run_cmd(ticket["verify_cmd"], cwd=wt_dir, shell=True,
+    """Run the ticket's verify_cmd inside the worktree, normalized to
+    sys.executable when the cwd is a repo checkout whose venv python is
+    missing (T56, §14.10) so rc=127 'command not found' can never hit
+    scoped verifies. A plain non-repo cwd passes the command through
+    byte-identical (the frozen FakeRunCmd exact-match scaffolds rely
+    on this passthrough)."""
+    cmd = ticket["verify_cmd"]
+    if Path(str(wt_dir)).joinpath(".git").exists():
+        import architect_compiler  # lazy: keeps the documented dep order intact
+        cmd = architect_compiler.normalize_verify_cmd(cmd, wt_dir)
+    return run_cmd(cmd, cwd=wt_dir, shell=True,
                    env=verify_env(wt_dir), timeout=timeout)
 
 
@@ -1504,8 +1515,9 @@ def commit_expansion_red_tests(cfg, wt_dir, round_num, tickets):
         if not errors:
             errors.append("no test files were authored")
         return {"ok": False, "errors": errors, "written": written}
-    rc, out = run_cmd(cfg["verify"]["sanity_collect_cmd"], cwd=wt_dir,
-                      shell=True, env=verify_env(wt_dir), timeout=cto)
+    rc, out = run_cmd(architect_compiler.normalize_verify_cmd(
+        cfg["verify"]["sanity_collect_cmd"], str(wt_dir)), cwd=wt_dir,
+        shell=True, env=verify_env(wt_dir), timeout=cto)
     if rc != 0:
         return {"ok": False,
                 "errors": ["collect-only gate failed: " + boa.clip(out, 0, 500)],

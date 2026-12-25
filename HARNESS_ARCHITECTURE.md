@@ -217,3 +217,26 @@ them.
   baseline, and the one-arg `_studio_context_block` call shape survives -
   no frozen seam pin (§11.4) is touched. Compile prompts keep their
   current clips; only the Studio chat context scales.
+
+## 15. Worktree venv, verify normalization & one-click build (T56)
+
+- Fresh compile/overnight worktrees get a best-effort `.venv` symlink to
+  the source checkout's venv (`link_venv_into_worktree`: gated on the
+  source, dangling symlinks replaced, real venv directories never
+  clobbered) plus an idempotent `.venv` append to the worktree's local
+  `.git/info/exclude` — `.gitignore` is never touched.
+- Verify/collect commands starting with the `.venv/bin/python`
+  interpreter are rewritten to `sys.executable` when the working
+  directory (a repo checkout for scoped verifies) has no usable
+  `.venv/bin/python` (`normalize_verify_cmd`), so worktree pytest runs
+  never die with rc=127; commands with a present venv stay
+  byte-identical.
+- Stage 1 gets one automatic heading-repair retry when the only
+  validator failures are missing canonical sections (six-section
+  scaffold rule, BASE_ARCHITECTURE.md §8); a retry seam failure degrades
+  to the original stage-1 errors.
+- Approving a plan is one click: `approvePlan()` chains
+  `approveAndBuild()`, which POSTs `/api/architect/approve-plan`
+  (distilled `.harness_approved_plan.md` handoff artifact) and only on
+  success sets the live status and starts the build — a failure returns
+  early and never builds.
