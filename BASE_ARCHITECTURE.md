@@ -102,3 +102,24 @@ weaken them.
   validator failures are missing canonical headings receives one
   automatic heading-repair retry (beard-harness ARCHITECTURE.md
   §14.10) before the compile fails.
+
+## 9. Scale tiers & backend selection
+
+- Confirm the scale tier before locking the plan and record the chosen
+  tier plus the backend/database rationale in VISION.md (section 2,
+  Target Users & Scale Tier), ARCHITECTURE.md section 1 (Overview), and
+  section 2 (Directory Layout). The human-facing scale statement defers
+  to VISION.md; the SCALE_TIER_RUBRIC injected into every Stage-1
+  architecture prompt carries the definitions below.
+- **Tier 1 — Local / single-user (<= 100 users):** embedded storage
+  (SQLite or atomic JSON), a single-process server, and minimal
+  dependencies. Reject unnecessary distributed infrastructure.
+- **Tier 2 — Team / early SaaS (100 - 50,000 users):** relational
+  storage (PostgreSQL with migrations and indexes), stateless HTTP
+  workers, background job queues for slow tasks, and structured auth
+  with rate-limiting.
+- **Tier 3 — High-scale / multi-tenant (50,000+ users or high write
+  throughput):** stateless horizontal scaling, connection pooling,
+  caching/queue decoupling (Redis and workers), idempotent APIs,
+  read/write separation readiness, and explicit schema/partitioning
+  notes in ARCHITECTURE.md.

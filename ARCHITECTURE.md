@@ -1043,6 +1043,40 @@ headings, and the two-click approve-then-build friction.
   `chatHistory = []` x2, the six-section prompt substrings, and every
   exact-match FakeRunCmd scaffold).
 
+### 14.11 Adaptive scale tier & backend/database decision clause (T55)
+
+- **Discovery question.** `ARCHITECT_SYSTEM_PROMPT` asks a plain-English
+  scale/concurrency question early in discovery when the scale is not
+  obvious (rough user counts confirmed before the plan is locked) and
+  records the agreed tier plus the backend/database rationale in
+  VISION.md §2 (Target Users & Scale Tier), ARCHITECTURE.md §1
+  (Overview), and §2 (Directory Layout). Every frozen T30/T34 pin
+  survives: the framing lines stay verbatim and `clarifying` still
+  precedes `CONSENSUS_OPENING`.
+- **SCALE_TIER_RUBRIC.** `architect_compiler.SCALE_TIER_RUBRIC` carries
+  the three tiers of BASE_ARCHITECTURE.md §9 (Tier 1 local/single-user
+  <= 100 users: SQLite/atomic JSON, single-process server, minimal
+  dependencies, no unnecessary distributed infrastructure; Tier 2
+  team/early SaaS 100 - 50,000 users: PostgreSQL with migrations and
+  indexes, stateless HTTP workers, background job queues, structured
+  auth/rate-limiting; Tier 3 high-scale/multi-tenant 50,000+ users or
+  high write throughput: stateless horizontal scaling, connection
+  pooling, Redis/worker decoupling, idempotent APIs, read/write
+  separation readiness, explicit schema/partitioning notes) and is
+  injected as a `<scale_tier_rubric>` block into every
+  `build_architecture_prompt` call - fresh and extending alike. An
+  explicitly stated tier is echoed, never overridden by the default;
+  unstated scale defaults to Tier 1 with the assumption noted in the
+  Overview section.
+- **Recording.** The human-facing scale statement defers to VISION.md
+  (BASE_ARCHITECTURE.md §9, HARNESS_ARCHITECTURE.md §16); the
+  compiler-side rubric and the Stage-1 document sections carry the
+  engineering rationale.
+- **Gates.** No new routes, DOM ids, or i18n keys; the frozen suites
+  (test_studio_consensus, test_stage1_validation, test_architect_compiler,
+  test_architecture_layers, test_vision_scope_guard, test_lessons) stay
+  green.
+
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
 ### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)

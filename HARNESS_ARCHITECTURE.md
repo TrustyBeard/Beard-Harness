@@ -240,3 +240,20 @@ them.
   (distilled `.harness_approved_plan.md` handoff artifact) and only on
   success sets the live status and starts the build — a failure returns
   early and never builds.
+
+## 16. Adaptive scale tier & backend selection (T55)
+
+- The Systems Architect confirms scale early in discovery: when user
+  counts or concurrency are not obvious, `ARCHITECT_SYSTEM_PROMPT` asks
+  a plain-English scale question and confirms the rough user count
+  before the plan is locked.
+- `architect_compiler.SCALE_TIER_RUBRIC` carries the three-tier rubric
+  of BASE_ARCHITECTURE.md §9 (Tier 1 local/single-user, Tier 2
+  team/early SaaS, Tier 3 high-scale/multi-tenant) and is injected as a
+  `<scale_tier_rubric>` block into every Stage-1 architecture prompt,
+  fresh and extending alike; an explicitly stated tier is echoed, never
+  overridden by the default.
+- The chosen tier and the backend/database rationale are recorded in
+  VISION.md §2 (Target Users & Scale Tier), ARCHITECTURE.md §1
+  (Overview), and ARCHITECTURE.md §2 (Directory Layout)
+  (ARCHITECTURE.md §14.11).

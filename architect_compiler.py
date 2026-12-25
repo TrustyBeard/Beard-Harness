@@ -38,9 +38,16 @@ ARCHITECT_SYSTEM_PROMPT = (
     "multi-turn discovery dialogue: never jump to a finished "
     "specification on the first turn. Each turn, ask 2-3 concise, "
     "plain-English clarifying questions about what the program should "
-    "do, who uses it, its inputs and outputs, and the preferred tech "
-    "stack and constraints, building incrementally on every answer "
-    "across as many turns as needed. During brainstorming you reply in "
+    "do, who uses it, its inputs and outputs, the preferred tech "
+    "stack and constraints, and - when the scale is not obvious - how "
+    "many people will use it at once (rough user counts and "
+    "concurrency) so the right scale tier can be confirmed before the "
+    "plan is locked, building incrementally on every answer "
+    "across as many turns as needed. When a scale tier is agreed, "
+    "record the chosen tier and the backend/database rationale in "
+    "VISION.md section 2 (Target Users & Scale Tier), ARCHITECTURE.md "
+    "section 1 (Overview), and ARCHITECTURE.md section 2 (Directory "
+    "Layout). During brainstorming you reply in "
     "plain technical prose and avoid jargon unless the user uses it "
     "first.\n"
     "Only when the core requirements reach consensus, or the user "
@@ -266,6 +273,30 @@ def _existing_context_block(existing_context):
             "without clobbering existing tests.\n")
 
 
+# T55 (§14.11): the adaptive scale-tier rubric injected into every Stage-1
+# architecture prompt. Mirrors BASE_ARCHITECTURE.md §9; an explicitly stated
+# tier is echoed, never overridden by the Tier-1 default.
+SCALE_TIER_RUBRIC = (
+    "Scale tiers (BASE_ARCHITECTURE.md section 9): Tier 1 - Local / "
+    "single-user (<= 100 users): embedded storage (SQLite or atomic "
+    "JSON), a single-process server, minimal dependencies; reject "
+    "unnecessary distributed infrastructure. Tier 2 - Team / early "
+    "SaaS (100 - 50,000 users): relational storage (PostgreSQL with "
+    "migrations and indexes), stateless HTTP workers, background job "
+    "queues for slow tasks, structured auth with rate-limiting. "
+    "Tier 3 - High-scale / multi-tenant (50,000+ users or high write "
+    "throughput): stateless horizontal scaling, connection pooling, "
+    "caching/queue decoupling (Redis and workers), idempotent APIs, "
+    "read/write separation readiness, and explicit schema/"
+    "partitioning notes. If the transcript explicitly states user "
+    "counts or scale, echo that tier and its backend/database "
+    "rationale - never override an explicitly stated tier with a "
+    "default. When scale is unstated, default to Tier 1 and note the "
+    "assumption in the Overview section. Record the chosen tier and "
+    "the backend/database rationale in the Overview (section 1) and "
+    "Directory Layout (section 2) sections of the document.")
+
+
 def build_architecture_prompt(transcript, existing_context=None, layers=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
     # T48 (§8.2): extending a document whose existing sections differ from
@@ -311,6 +342,8 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         + verbatim_rule +
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
+        + "<scale_tier_rubric>\n" + SCALE_TIER_RUBRIC
+        + "\n</scale_tier_rubric>\n"
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
