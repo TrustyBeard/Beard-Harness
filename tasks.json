@@ -1327,6 +1327,29 @@
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_studio_reload.py (~12 tests: A injectable _restart_server_fn seam 2, B production-path safety (403 foreign-root refusal, FakeTimer arming at 0.25 s, _exec_self argv shape) 3, C header button/#reload-studio-btn + reloadStudio() 300ms poll + i18n parity + route literal 4, D manifest+docs 3). Green: _restart_server_fn seam + _arm_restart_timer/_exec_self/_restart_target_ok root-guard latch (403 for foreign roots so the frozen loopback probe can never exec pytest), POST /api/server/restart route, header Reload Studio button + reloadStudio() JS (poll /api/state every 300ms then window.location.reload()), reload_studio i18n keys in en/de/es, ARCHITECTURE.md §5 route-table row + read-only-exception bullet, HARNESS_ARCHITECTURE.md §22.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_reload.py -q",
       "result": "T62 green. dashboard.py: POST /api/server/restart route (flat do_POST chain, before the 405 fallback) - the _restart_server_fn seam (default None) is called synchronously and answers 200 {ok:true, restarting:true}; otherwise the _restart_target_ok root guard latches: the timer arms only when server.root_dir resolves to the harness repo root, foreign fixture/test roots get 403 {ok:false, restarting:false, error} (this keeps the frozen loopback probe in test_dashboard_ui_integrity from ever exec-ing pytest); the production path arms _arm_restart_timer: threading.Timer(_RESTART_DELAY_SEC=0.25, _exec_self), daemon, started - the 200 JSON flushes before os.execv(sys.executable, [sys.executable, *sys.argv]) replaces the process in-place on the same port. A globals()['_RESTART_TIMER']=timer assignment replaces a bare global statement (no bytecode -> no trace line event -> it would fail the T61 coverage gate). Header: #reload-studio-btn in a .header-actions flex container with aria-label + data-i18n=reload_studio + onclick=reloadStudio(); scoped .header-actions button CSS mirrors .tabs button; reloadStudio() disables the button, sets \"Reloading Studio...\" on #status-banner, posts the route, polls GET /api/state every 300ms (capped at 100 tries) and then calls window.location.reload(). i18n: reload_studio key added to all three I18N_CATALOG languages (en Reload Studio / de Studio neu laden / es Recargar Studio), key-set parity preserved. Docs: ARCHITECTURE.md section 5 route-table row + read-only-exception bullet + header-action bullet; HARNESS_ARCHITECTURE.md section 22. Gates: scoped 12 passed; frozen sweep 201 passed; full suite 1125 passed / 0 failed / 0 skipped; trace coverage PASS 100% (dashboard.py added executable lines, 0 missing); check_repo_hygiene() []; validate_manifest []."
+    },
+    {
+      "id": "T63",
+      "title": "Stage-3 --collect-only stub guard for brand-new modules + lazy-import prompt rule in build_tests_prompt",
+      "status": "pending",
+      "depends_on": [
+        "T13",
+        "T61"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_stage3_new_module_collect.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §8.2",
+        "ARCHITECTURE.md §14.16",
+        "HARNESS_ARCHITECTURE.md §23"
+      ],
+      "notes": "TWO-STEP TDD ticket; the RED suite tests/test_stage3_new_module_collect.py (8 tests: A lazy-import prompt-rule pins brand-new / <repo_map> / inside the test_*() / --collect-only, B determinism guard, C fake-run stub lifecycle during collect + no disk residue, D real-collect integration via sys.executable -m pytest --collect-only, E unknown-module import still fails Stage 3 with revert + no stub debris, F existing scope file never stubbed or clobbered, G skip branches tests/ + non-.py + target-escaping, H syntax-error path leaves no stub debris). Green: build_tests_prompt gains a 4th rules bullet (import brand-new modules inside the test_*() function, never at module top level, so --collect-only collects cleanly in the Red phase); _brand_new_scope_stubs(manifest, target) creates temporary empty stub files for brand-new non-tests .py scope_files that do not exist on disk and do not escape the target; compile_project Stage 3 wraps the run_cmd collect call in try/finally and unlinks every stub (missing_ok=True) before returning regardless of pass/fail; the existing revert-on-rc!=0 logic stays untouched. Docs: ARCHITECTURE.md §8.2 item 3 amendment + new §14.16; HARNESS_ARCHITECTURE.md §23.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_stage3_new_module_collect.py -q"
     }
   ]
 }
