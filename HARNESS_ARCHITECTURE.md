@@ -386,3 +386,32 @@ them.
 - **Manifest sync.** The eleven historical `pending` tickets (T8-T12,
   T14, T16-T20) shipped long ago; each was verified against its own
   `verify_cmd` suite and flipped to `done` with an evidence note.
+
+## 22. T62 - Reload Studio: one-click in-place process restart
+
+- **Endpoint.** `POST /api/server/restart` (ARCHITECTURE.md §5 table) answers
+  `200 {"ok": true, "restarting": true}` and then replaces the process
+  in-place via `os.execv(sys.executable, [sys.executable, *sys.argv])` so a
+  self-upgraded beard-harness instance reloads its Python process with one
+  click on the same port; `threading.Timer` holds the exec for
+  `_RESTART_DELAY_SEC = 0.25` s so the JSON response flushes cleanly to the
+  browser first.
+- **Root-guard latch.** The timer arms only when `server.root_dir` resolves
+  to the harness repo root (`_restart_target_ok`); foreign fixture/test
+  roots get `403 {"ok": false, "restarting": false}`. This keeps the frozen
+  loopback probe (tests/test_dashboard_ui_integrity.py) from ever exec-ing
+  the pytest process - the probe serves tmp_path roots and only tolerates
+  non-404/405 answers, so the refusal branch is probe-safe by construction.
+- **Test seams.** The module-level `_restart_server_fn` (default `None`)
+  replaces the timer path with a synchronous call when injected;
+  `_exec_self` is exercised with `os.execv` patched, and a recording
+  `_FakeTimer` asserts the 0.25 s / daemon / started arming - the suite
+  (tests/test_studio_reload.py) never spawns a real exec.
+- **Frontend.** The header carries `#reload-studio-btn` (localized via the
+  `reload_studio` key in all three I18N_CATALOG languages; the key sets
+  stay identical per the fork-etiquette pin); `reloadStudio()` disables the
+  button, writes "Reloading Studio..." to `#status-banner`, posts the
+  route, then polls `GET /api/state` every 300 ms (capped at 100 tries)
+  and calls `window.location.reload()` once the restarted server answers.
+- **Docs.** ARCHITECTURE.md §5 gains the route-table row, the read-only
+  exception bullet, and the header-action note.

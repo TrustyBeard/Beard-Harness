@@ -121,6 +121,7 @@ NEXT_STEP_HEADER = "## Next-Step Upgrade & Polish Prompt"
 I18N_CATALOG = {
     "en": {
         "lang_label": "Language",
+        "reload_studio": "Reload Studio",
         "project_name": "Project Name",
         "tab_monitor": "Monitor",
         "tab_architect": "Architect Studio",
@@ -213,6 +214,7 @@ I18N_CATALOG = {
     },
     "de": {
         "lang_label": "Sprache",
+        "reload_studio": "Studio neu laden",
         "project_name": "Projektname",
         "tab_monitor": "Übersicht",
         "tab_architect": "Architekt-Studio",
@@ -305,6 +307,7 @@ I18N_CATALOG = {
     },
     "es": {
         "lang_label": "Idioma",
+        "reload_studio": "Recargar Studio",
         "project_name": "Nombre del proyecto",
         "tab_monitor": "Monitor",
         "tab_architect": "Estudio de Arquitecto",
@@ -1975,6 +1978,20 @@ header {
   color: #0d1117;
   border-color: var(--accent);
 }
+.header-actions { display: flex; align-items: center; margin-left: auto; }
+.header-actions button {
+  background: var(--panel-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.header-actions button:hover { color: var(--text); border-color: var(--accent); }
+.header-actions button:disabled { opacity: 0.55; cursor: default; }
 main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
 .banner {
   background: var(--panel);
@@ -2180,6 +2197,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       <option value="es">Español</option>
     </select>
   </nav>
+  <div class="header-actions">
+    <button id="reload-studio-btn" data-i18n="reload_studio" aria-label="Reload Studio server" onclick="reloadStudio()">Reload Studio</button>
+  </div>
 </header>
 
 <main>
@@ -2584,6 +2604,37 @@ function handleToggle(el) {
   if (el.open) openTicketDetails.add(tid);
   else openTicketDetails.delete(tid);
 }
+async function reloadStudio() {
+  const btn = document.getElementById("reload-studio-btn");
+  if (btn) { btn.disabled = true; }
+  document.getElementById("status-banner").textContent = "Reloading Studio...";
+  try {
+    await fetch("/api/server/restart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    });
+  } catch (e) { /* the server may already be restarting - keep polling */ }
+  let tries = 0;
+  const poll = setInterval(async function () {
+    tries += 1;
+    try {
+      const resp = await fetch("/api/state");
+      if (resp.ok) {
+        clearInterval(poll);
+        window.location.reload();
+        return;
+      }
+    } catch (e) { /* not back up yet */ }
+    if (tries > 100) {
+      clearInterval(poll);
+      if (btn) { btn.disabled = false; }
+      document.getElementById("status-banner").textContent =
+        "Reload timed out - the server did not come back.";
+    }
+  }, 300);
+}
+
 async function loadState() {
   if (renderGuard()) return;
   try {
@@ -4333,6 +4384,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/visual-qa/stop":
             self._send_json(200, visual_qa_stop())
             return
+        if path == "/api/server/restart":
+            seam = _restart_server_fn
+            if seam is not None:
+                seam()
+                self._send_json(200, {"ok": True, "restarting": True})
+                return
+            if not _restart_target_ok(self.server):
+                self._send_json(403, {"ok": False, "restarting": False,
+                                      "error": "restart allowed only for the harness server root",
+                                      "status": 403})
+                return
+            _arm_restart_timer()
+            self._send_json(200, {"ok": True, "restarting": True})
+            return
         self._send_json(405, {
             "error": "method not allowed",
             "method": self.command,
@@ -4354,6 +4419,44 @@ class DashboardHandler(BaseHTTPRequestHandler):
     do_PATCH = _non_get
     do_HEAD = _non_get
     do_OPTIONS = _non_get
+
+
+# ---------------------------------------------------------------------------
+# T62: Reload Studio - in-place process restart
+# ---------------------------------------------------------------------------
+# A self-upgraded beard-harness instance reloads its Python process with one
+# click: the route answers 200 first, then a 0.25 s daemon timer replaces the
+# process via os.execv so the JSON response flushes cleanly to the browser.
+# The root guard refuses to arm the timer for foreign fixture/test servers
+# (the frozen loopback probe serves tmp_path roots), and tests inject
+# _restart_server_fn to observe the seam without ever exec-ing.
+
+_restart_server_fn = None   # test seam: synchronous callable replaces the timer path
+_RESTART_DELAY_SEC = 0.25   # seconds between the 200 response and the exec
+_RESTART_TIMER = None       # the armed timer (tests inspect it)
+_HARNESS_ROOT = Path(__file__).resolve().parent
+
+
+def _restart_target_ok(server):
+    """True only when this server serves the harness repo root itself."""
+    root = getattr(server, "root_dir", None)
+    return root is not None and Path(root).resolve() == _HARNESS_ROOT
+
+
+def _exec_self():
+    """Replace the process in-place with the same interpreter + argv."""
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+def _arm_restart_timer():
+    timer = threading.Timer(_RESTART_DELAY_SEC, _exec_self)
+    timer.daemon = True
+    timer.start()
+    # Traced assignment: a bare `global _RESTART_TIMER` statement emits no
+    # bytecode and so never fires a trace line event (the T61 coverage gate
+    # would count it as an uncovered executable line).
+    globals()["_RESTART_TIMER"] = timer
+    return timer
 
 
 # ---------------------------------------------------------------------------
