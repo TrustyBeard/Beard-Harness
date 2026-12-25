@@ -124,7 +124,9 @@ def test_exclude_disabled_is_noop(tmp_path):
 def test_exclude_never_touches_self_target(tmp_path):
     root = tmp_path / "harness-like"
     root.mkdir()
-    (root / "boa.py").write_text("X = 1\n", encoding="utf-8")  # sentinel
+    # T64 (§14.17): all three sentinels mark a self-target.
+    for name in ("boa.py", "architect_compiler.py", "server_ctl.py"):
+        (root / name).write_text("X = 1\n", encoding="utf-8")
     (root / ".git").mkdir()
     out = ac.configure_local_blueprint_exclude(
         str(root), keep_blueprints_local=True)

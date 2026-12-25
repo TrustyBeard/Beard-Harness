@@ -31,3 +31,17 @@ def _hermetic_write_guard(monkeypatch):
 
     monkeypatch.setattr(write_guard, "_run_subprocess", _fake_runner)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_thermal_guard(monkeypatch):
+    """T64 (§14.17): keep every unit test strictly zero-sleep on a hot GPU -
+    the dashboard's module-level thermal_guard seam is a no-op here unless a
+    test deliberately monkeypatches it (the T64 suite injects recorders and
+    exercises harness.thermal_guard directly)."""
+    try:
+        import dashboard
+    except ImportError:  # pragma: no cover - dashboard absent
+        return
+    monkeypatch.setattr(dashboard, "thermal_guard", lambda cfg: None,
+                        raising=False)

@@ -162,7 +162,9 @@ def test_architect_compile_expands_tilde(monkeypatch):
 
 
 def test_architect_detect_self_expands_tilde(tmp_path, monkeypatch):
-    (tmp_path / "boa.py").write_text("# sentinel")
+    # T64 (§14.17): all three sentinels mark a self-target.
+    for name in ("boa.py", "architect_compiler.py", "server_ctl.py"):
+        (tmp_path / name).write_text("# sentinel", encoding="utf-8")
     monkeypatch.setattr(
         os.path, "expanduser",
         lambda p: str(tmp_path) + p[1:] if p.startswith("~") else p)

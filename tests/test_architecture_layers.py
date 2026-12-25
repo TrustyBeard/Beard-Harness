@@ -107,7 +107,14 @@ def test_detect_harness_self_target_repo_root():
 def test_detect_harness_self_target_sentinels_and_name(tmp_path):
     assert ac.detect_harness_self_target(str(tmp_path)) is False
     assert ac.detect_harness_self_target(str(tmp_path / "missing")) is False
+    # T64 (§14.17): ALL three sentinels are required - a project that
+    # shares a single helper module name is never a self-target.
     (tmp_path / "boa.py").write_text("# sentinel\n", encoding="utf-8")
+    assert ac.detect_harness_self_target(str(tmp_path)) is False
+    (tmp_path / "architect_compiler.py").write_text("# sentinel\n",
+                                                    encoding="utf-8")
+    assert ac.detect_harness_self_target(str(tmp_path)) is False
+    (tmp_path / "server_ctl.py").write_text("# sentinel\n", encoding="utf-8")
     assert ac.detect_harness_self_target(str(tmp_path)) is True
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -234,7 +241,9 @@ def test_compile_project_injects_layers_by_target(tmp_path):
 
 
 def test_compile_project_self_target_activates_harness_rules(tmp_path):
-    (tmp_path / "boa.py").write_text("# sentinel\n", encoding="utf-8")
+    # T64 (§14.17): the self-target sentinel gate needs all three files.
+    for name in ("boa.py", "architect_compiler.py", "server_ctl.py"):
+        (tmp_path / name).write_text("# sentinel\n", encoding="utf-8")
     seen = []
     ok, _m, errors, _w = ac.compile_project(
         _LAYER_CFG, "idea", str(tmp_path), _chat_recorder(seen),

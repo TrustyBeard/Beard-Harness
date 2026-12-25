@@ -260,7 +260,9 @@ def test_chat_self_target_includes_harness_rules(monkeypatch, base_url,
                                                  tmp_path):
     recorded = _record_chat(monkeypatch)
     proj = _seed_t47_project(tmp_path / "selftarget")
-    (proj / "boa.py").write_text("", encoding="utf-8")  # harness sentinel
+    # T64 (§14.17): all three sentinels mark a self-target.
+    for name in ("boa.py", "architect_compiler.py", "server_ctl.py"):
+        (proj / name).write_text("", encoding="utf-8")
     status, _body = _request("POST", base_url + "/api/architect/chat",
                              {"messages": [{"role": "user", "content": "hi"}],
                               "target_path": str(proj)})
