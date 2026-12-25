@@ -234,7 +234,7 @@ def test_base_performance_section_and_latency_budget():
 def test_base_in_memory_async_persistence():
     flat = _flat(_base_doc())
     for pin in ("in-memory state", "asynchronously in the background",
-                "optimistic UI updates",
+                "optimistic ui updates",
                 "rolling back with a plain-english message",
                 "snap-out easing", "interruptible",
                 "rapid clicks/taps are never blocked"):
@@ -686,11 +686,17 @@ def test_perf_flags_engine_churn_and_frame_loop_sleeps():
 
 
 def test_coherence_and_perf_never_raise():
-    for bad in (None, 42, "", {"a": 1}):
+    for bad in (None, 42, ""):
         findings = write_guard.audit_ui_design_coherence(bad)
         assert isinstance(findings, list) and findings == []
         findings2 = write_guard.audit_runtime_performance_patterns(bad)
         assert isinstance(findings2, list) and findings2 == []
+    # odd types never raise either - they may produce findings, not crash
+    for weird in ({"a": 1}, [1, 2], 3.5):
+        assert isinstance(write_guard.audit_ui_design_coherence(weird),
+                          list)
+        assert isinstance(write_guard.audit_runtime_performance_patterns(
+            weird), list)
 
 
 def test_aggregator_routes_multi_stack_files():

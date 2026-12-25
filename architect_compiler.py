@@ -60,6 +60,14 @@ ARCHITECT_SYSTEM_PROMPT = (
     "defaults with the user in one or two plain-English sentences, "
     "dropping anything the project's VISION.md Explicit Non-Goals "
     "exclude.\n"
+    "Also infer the visual style and snappy-feel defaults for anything "
+    "the user will see - a cohesive 60-30-10 palette with calm, glare-"
+    "free colors, tactile depth, familiar layout conventions, a "
+    "sub-100ms interaction budget, and the domain operational defaults "
+    "of BASE_ARCHITECTURE.md sections 11 through 13 - and confirm the "
+    "chosen visual style in the same plain-English pre-lock "
+    "confirmation, dropping anything the project's VISION.md Explicit "
+    "Non-Goals exclude.\n"
     "Only when the core requirements reach consensus, or the user "
     "signals they are ready to lock the plan, output a structured, "
     "type-safe engineering prompt in the exact ARCHITECTURE "
@@ -292,6 +300,8 @@ IMPLICIT_NEED_CATEGORIES = (
     "end_to_end_interactive_wiring",
     "state_persistence_and_recovery",
     "universal_accessibility",
+    "snappy_responsiveness",
+    "domain_operational_defaults",
 )
 
 _IMPLICIT_BASE_NEEDS = {
@@ -317,6 +327,23 @@ _IMPLICIT_BASE_NEEDS = {
         "data.",
         "Invalid input and dead-end states are handled gracefully with "
         "plain-English messages, never crashes.",
+        # T60 (§14.15 / BASE §13): bounded storage & resilience items.
+        "Record revision/undo history as compact action events or "
+        "state deltas - never duplicate full multi-MB documents on "
+        "every edit.",
+        "Bound retention for logs, undo stacks, and rolling .bak "
+        "backups so background saves never cause runaway storage "
+        "growth.",
+        "Persist local JSON/config/save files atomically (temp + "
+        "rename with .bak) and fall back to valid defaults with a "
+        "plain-English notice when a save file is corrupted or "
+        "missing.",
+        "Handle network timeouts, busy ports, and missing services "
+        "with bounded timeouts and a plain-English retry - never raw "
+        "stack traces or silent hangs.",
+        "Keep user data local with zero hidden telemetry, and offer "
+        "one-click Export/Backup plus a Safe Reset whenever the app "
+        "stores user progress.",
     ),
     "universal_accessibility": (
         "Semantic HTML landmarks and logical heading order (<main>, "
@@ -337,6 +364,31 @@ _IMPLICIT_BASE_NEEDS = {
         "Terminal apps: clear --help, plain-English error messages, and "
         "NO_COLOR support.",
     ),
+    # T60 (§14.15 / BASE §12): snappy-feel responsiveness baseline.
+    "snappy_responsiveness": (
+        "Routine local actions complete in < 100ms, with < 16ms "
+        "first-frame visual acknowledgment on pointerdown/keydown.",
+        "Render the usable UI shell immediately (< 300ms local first "
+        "paint) before any background scan or network check.",
+        "Drive real-time animation/game loops with "
+        "requestAnimationFrame and clamped delta-time, never "
+        "hardcoded setInterval(..., 16) frame assumptions.",
+        "Serve reads from in-memory state and persist asynchronously "
+        "in the background with optimistic UI updates.",
+        "Debounce rapid search/filter/resize handlers (150ms-250ms), "
+        "animate only transform/opacity, and pair every timer, "
+        "listener, or frame with explicit teardown cleanup.",
+    ),
+    # T60 (§14.15 / BASE §11): universal domain & operational profile
+    # matrix - the stack-preservation and out-of-the-box baselines apply
+    # to every goal; domain tuples below add profile-specific defaults.
+    "domain_operational_defaults": (
+        "Preserve the user's stack (package.json, Cargo.toml, "
+        "*.csproj, project.godot, pyproject.toml) - never migrate a "
+        "working language or framework.",
+        "Work out of the box on first launch with sensible domain "
+        "defaults - no configuration required to try it.",
+    ),
 }
 
 # Archetype additions keyed by goal-text keyword hits (deterministic
@@ -355,6 +407,48 @@ _IMPLICIT_ARCHETYPE_NEEDS = (
      "end_to_end_interactive_wiring",
      "Form fields validate input immediately and show plain-English "
      "guidance."),
+    # T60 (§14.15 / BASE §11): universal domain & operational profile
+    # matrix - domain-tailored defaults keyed by goal-text keyword hits.
+    (("desktop", "browser", "gui", "html", "web app", "tui", "curses",
+      "tkinter"),
+     "domain_operational_defaults",
+     "Zero-build HTML5/CSS/ES modules or zero-dependency Python "
+     "(tkinter/curses) with DPI/resize handling, non-blocking worker "
+     "threads, and standard OS shortcuts."),
+     (("mobile", "phone", "android", "ios", "thumb"),
+      "domain_operational_defaults",
+      "Thumb-zone bottom controls (>= 48x48px targets), safe-area "
+      "insets, offline-first cache with safe reconnect sync, and "
+      "portrait/landscape responsiveness."),
+     (("game", "puzzle", "arcade", "tile", "card", "board", "unity",
+       "unreal", "godot"),
+      "domain_operational_defaults",
+      "Browser Canvas/WebGL or idiomatic engine (Unity C#, Unreal "
+      "C++, Godot GDScript) with decoupled deltaTime loops, < 16ms "
+      "zero-windup input feedback, and clean pause/save/restart "
+      "flow."),
+     (("devops", "automation", "daemon", "cron", "backend",
+       "server script"),
+      "domain_operational_defaults",
+      "Idempotent re-runs, --dry-run safety, non-TTY --yes mode, "
+      "--json structured output, secret redaction in logs, and clean "
+      "exit codes."),
+     (("compliance", "legal", "audit", "cybersecurity", "security",
+       "regulated"),
+      "domain_operational_defaults",
+      "Strict input sanitization, zero hardcoded secrets, append-only "
+      "timestamped audit trails, source/citation traceability, and "
+      "human confirmation before irreversible actions."),
+     (("data entry", "csv", "bulk", "spreadsheet", "checkout", "forms"),
+      "domain_operational_defaults",
+      "Keyboard-only tab/Enter flow without mouse traps, instant "
+      "inline validation, auto-saved drafts, duplicate warnings, and "
+      "CSV/JSON bulk import/export."),
+     (("research", "data pipeline", "dataset", "analysis", "notebook"),
+      "domain_operational_defaults",
+      "Deterministic seeded runs (seed + input/config provenance "
+      "saved with outputs), chunked/streaming processing for large "
+      "datasets, and open-format exports."),
 )
 
 # A VISION.md Explicit Non-Goal mentioning any trigger word empties that
@@ -369,6 +463,10 @@ _IMPLICIT_NON_GOAL_TRIGGERS = {
     "universal_accessibility": (
         "accessib", "screen reader", "screen-reader", "aria", "contrast",
         "ergonom", "wcag", "reduced motion", "alt text"),
+    # T60 (§14.15): domain_operational_defaults intentionally has no
+    # triggers - operational defaults survive every non-goal scope.
+    "snappy_responsiveness": (
+        "performance", "latency", "fps", "snappy", "frame rate"),
 }
 
 
@@ -482,6 +580,231 @@ def _implicit_needs_block(needs):
             "</implicit_product_needs>\n")
 
 
+# T60 (§14.15): visual UX/UI design spec synthesis. synthesize_ui_design_spec
+# tailors UI_DESIGN_PRESETS per goal, honors VISION.md Explicit Non-Goals,
+# and degrades malformed LLM-seam replies to the deterministic preset.
+# Headless programs (pure CLI/DevOps/backend/research scripts with no
+# visual surface) get None - infer_implicit_product_needs still enforces
+# their operational defaults.
+_UI_GAME_KEYWORDS = ("game", "puzzle", "arcade", "tile", "card", "board")
+
+_UI_HEADLESS_RE = re.compile(
+    r"\bcli\b|command[- ]line|\bterminal\b|\bshell\b|\bheadless\b|"
+    r"\bbackend\b|\bdevops\b|\bdaemon\b|\bcron\b|\bresearch\b|"
+    r"data pipelines?\b")
+
+# A VISION.md Explicit Non-Goal mentioning any of these rejects the whole
+# visual design spec (the program stays functional, just undesigned).
+_UI_NON_GOAL_TRIGGERS = (
+    "visual design", "ui design", "design system", "theme", "aesthetic",
+    "palette", "visual style",
+)
+
+# Domain-tailored operational notes appended to the preset's ergonomic
+# controls (deterministic; keyed by goal-text keyword hits).
+_UI_DOMAIN_NOTES = (
+    (("mobile", "phone", "android", "ios"),
+     "Thumb-zone bottom controls with >= 48x48px targets and safe-area "
+     "insets; portrait/landscape responsive layout."),
+    (("desktop", "browser", "gui", "web app", "html", "tui", "curses",
+      "tkinter"),
+     "Zero-build HTML5/CSS/ES modules or zero-dependency Python "
+     "(tkinter/curses) with DPI/resize handling, non-blocking worker "
+     "threads, and standard OS shortcuts."),
+    (("data entry", "csv", "bulk", "spreadsheet"),
+     "Keyboard-only tab/Enter flow without mouse traps, instant inline "
+     "validation, auto-saved drafts, duplicate warnings, and CSV/JSON "
+     "bulk import/export."),
+    (("compliance", "legal", "audit", "cybersecurity", "regulated"),
+     "Strict input sanitization, zero hardcoded secrets, append-only "
+     "timestamped audit trail, and human confirmation before "
+     "irreversible actions."),
+)
+
+
+# Deterministic domain presets (T60, BASE §11): the game preset carries
+# tactile low-glare board aesthetics; the utility preset is the calm
+# structured card workspace default for every other visual domain
+# (desktop GUI, TUI, mobile, data entry, compliance tooling).
+UI_DESIGN_PRESETS = {
+    "game": {
+        "palette_tokens": {
+            "--bg": "deep calm canvas, 60% of the visual weight",
+            "--surface": "elevated board panels, 30%",
+            "--surface-elevated": "raised tiles and dialogs",
+            "--text": "warm off-white, never pure-white glare",
+            "--muted": "soft secondary ink for hints and scores",
+            "--accent": "warm amber for interactive tiles (10%)",
+            "--border": "hairline tile seams",
+            "--radius": "8px-14px tactile scale",
+            "--shadow": "soft layered depth, low glare",
+        },
+        "typography_scale": [
+            ">= 16px readable base size",
+            "chunky display numerals for scores and timers",
+            "no sub-12px labels anywhere",
+        ],
+        "layout_architecture": [
+            "clear top header with score and game state",
+            "board workspace centered in the easy reach zone",
+            "pause and settings tucked into corner controls",
+            "dialogs: Cancel on the left, primary action on the right",
+        ],
+        "ergonomic_controls": [
+            "tactile low-glare board elevation with hairline seams",
+            "< 16ms zero-windup input feedback on every tile",
+            ">= 44x44px spaced targets with 8px minimum gaps",
+            "clean pause/save/restart flow reachable from anywhere",
+        ],
+        "anti_clutter_notes": [
+            "one primary action per screen",
+            "preserve the existing stack (package.json, Cargo.toml, "
+            "*.csproj, project.godot, pyproject.toml)",
+            "progressive disclosure for advanced settings",
+        ],
+    },
+    "utility": {
+        "palette_tokens": {
+            "--bg": "calm neutral canvas, 60% of the visual weight",
+            "--surface": "structured card surfaces, 30%",
+            "--surface-elevated": "raised dialogs and popovers",
+            "--text": "soft near-black, never pure-black glare",
+            "--muted": "quiet secondary ink for metadata",
+            "--accent": "single primary accent for primary actions (10%)",
+            "--border": "hairline card borders",
+            "--radius": "8px-14px calm scale",
+            "--shadow": "subtle layered elevation",
+        },
+        "typography_scale": [
+            ">= 16px readable base size",
+            "55-75ch prose measure with >= 16px card padding",
+            "one display weight for titles, one for body",
+        ],
+        "layout_architecture": [
+            "clear top header/title",
+            "structured main workspace",
+            "consistent navigation placement",
+            "visible plain-English labels paired with any icon",
+        ],
+        "ergonomic_controls": [
+            "primary actions in the easy reach zone",
+            "8px minimum spacing between adjacent controls",
+            "destructive actions separated from primary actions",
+            "visible focus styling on every interactive control",
+        ],
+        "anti_clutter_notes": [
+            "one clear primary action per view or card",
+            "works out of the box with sensible defaults",
+            "a brief dismissible 1-sentence inline cue on first launch",
+            "preserve the existing stack (package.json, Cargo.toml, "
+            "*.csproj, project.godot, pyproject.toml)",
+        ],
+    },
+}
+
+
+def synthesize_ui_design_spec(goal_text, vision_md="", implicit_needs=None,
+                              chat_fn=None):
+    """Visual design spec for anything the user will see (T60, §14.15).
+
+    Headless programs (pure CLI/DevOps/backend/research scripts with no
+    visual surface) and projects whose VISION.md Explicit Non-Goals
+    reject visual design return None. Visual goals get a domain-tailored
+    spec built from UI_DESIGN_PRESETS; chat_fn(prompt) -> str is the
+    optional LLM seam - a well-formed JSON reply (palette_tokens object
+    plus four list fields) is used verbatim, malformed replies and
+    exceptions degrade to the deterministic preset. implicit_needs only
+    tailors the fallback spec (accessibility / snappy-feel notes).
+    """
+    goal = str(goal_text or "").lower()
+    if _UI_HEADLESS_RE.search(goal):
+        return None
+    body = _vision_section_body(vision_md,
+                                "Explicit Non-Goals (Scope Boundaries)")
+    body = str(body or "").lower()
+    if any(trigger in body for trigger in _UI_NON_GOAL_TRIGGERS):
+        return None
+    preset = None
+    if any(keyword in goal for keyword in _UI_GAME_KEYWORDS):
+        preset = UI_DESIGN_PRESETS["game"]
+    if preset is None:
+        preset = UI_DESIGN_PRESETS["utility"]
+    if chat_fn is not None and callable(chat_fn):
+        try:
+            prompt = (
+                "Create a visual design spec for this project - palette "
+                "tokens (60-30-10), typography scale, layout "
+                "architecture, ergonomic controls, and anti-clutter "
+                "notes - so the UI looks cohesive and feels snappy. "
+                "Goal:\n" + str(goal_text or "")
+                + "\nReturn ONE json object with keys: palette_tokens "
+                "(object of token: value), typography_scale, "
+                "layout_architecture, ergonomic_controls, and "
+                "anti_clutter_notes (each a list of short strings).")
+            data = json.loads(str(chat_fn(prompt) or ""))
+            if (isinstance(data, dict)
+                    and isinstance(data.get("palette_tokens"), dict)
+                    and all(isinstance(data.get(key), list)
+                            and all(isinstance(i, str) for i in data[key])
+                            for key in ("typography_scale",
+                                        "layout_architecture",
+                                        "ergonomic_controls",
+                                        "anti_clutter_notes"))):
+                return data
+        except Exception:
+            pass  # a seam failure degrades to the deterministic preset.
+    spec = {
+        "palette_tokens": dict(preset["palette_tokens"]),
+        "typography_scale": list(preset["typography_scale"]),
+        "layout_architecture": list(preset["layout_architecture"]),
+        "ergonomic_controls": list(preset["ergonomic_controls"]),
+        "anti_clutter_notes": list(preset["anti_clutter_notes"]),
+    }
+    for keywords, note in _UI_DOMAIN_NOTES:
+        if any(keyword in goal for keyword in keywords):
+            spec["ergonomic_controls"].append(note)
+    if isinstance(implicit_needs, dict):
+        if implicit_needs.get("universal_accessibility"):
+            spec["ergonomic_controls"].append(
+                "Accessibility baseline respected: conversational "
+                "labels, focus-visible styling, reduced-motion "
+                "transitions.")
+        if implicit_needs.get("snappy_responsiveness"):
+            spec["ergonomic_controls"].append(
+                "Snappy-feel defaults: < 100ms interaction budget, "
+                "interruptible transitions, GPU-composited motion.")
+    return spec
+
+
+def _ui_design_spec_block(spec):
+    """<ui_design_spec> prompt block ('' for None/empty specs).
+
+    Palette tokens render as '- --token: value' lines; the four list
+    fields render as '  - item' lines under plain-English labels.
+    """
+    if not isinstance(spec, dict) or not spec:
+        return ""
+    lines = ["<ui_design_spec>",
+             "Visual design spec for this project - follow it "
+             "(BASE_ARCHITECTURE.md sections 11-13):"]
+    tokens = spec.get("palette_tokens")
+    if isinstance(tokens, dict) and tokens:
+        lines.append("palette tokens:")
+        lines.extend("  - " + str(k) + ": " + str(v)
+                     for k, v in tokens.items())
+    for key, label in (("typography_scale", "typography scale:"),
+                       ("layout_architecture", "layout architecture:"),
+                       ("ergonomic_controls", "ergonomic controls:"),
+                       ("anti_clutter_notes", "anti-clutter notes:")):
+        items = [i for i in (spec.get(key) or [])
+                 if isinstance(i, str) and i.strip()]
+        if items:
+            lines.append(label)
+            lines.extend("  - " + i for i in items)
+    lines.append("</ui_design_spec>")
+    return "\n".join(lines) + "\n"
+
+
 # T55 (§14.11): the adaptive scale-tier rubric injected into every Stage-1
 # architecture prompt. Mirrors BASE_ARCHITECTURE.md §9; an explicitly stated
 # tier is echoed, never overridden by the Tier-1 default.
@@ -507,7 +830,7 @@ SCALE_TIER_RUBRIC = (
 
 
 def build_architecture_prompt(transcript, existing_context=None, layers=None,
-                              implicit_needs=None) -> str:
+                              implicit_needs=None, ui_design_spec=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
     # T48 (§8.2): extending a document whose existing sections differ from
     # the six mandated ones ("exactly" vs "preserve the existing structure")
@@ -561,6 +884,20 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
             "lifecycle controls in the Overview, wired interactions and "
             "the accessibility/screen-reader baseline in Module "
             "Boundaries & Exact Function Signatures.\n")
+    # T60 (§14.15): the visual design spec rides the Stage-1 prompt so the
+    # palette, layout, and ergonomics land in the document itself.
+    if ui_design_spec is None:
+        ui_design_spec = synthesize_ui_design_spec(
+            _transcript_goal_text(transcript),
+            implicit_needs=implicit_needs)
+    ui_block = _ui_design_spec_block(ui_design_spec)
+    ui_rule = ""
+    if ui_block:
+        ui_rule = (
+            "- Design for the <ui_design_spec>: its palette tokens, "
+            "layout architecture, and ergonomic controls land in the "
+            "Overview, Module Boundaries & Exact Function Signatures, "
+            "and Testability Rules sections.\n")
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
         "below, produce the project's ARCHITECTURE.md.\n\n"
@@ -578,7 +915,7 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
         + verbatim_rule + amendment_rule +
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
-        + needs_block + needs_rule
+        + needs_block + needs_rule + ui_block + ui_rule
         + "<scale_tier_rubric>\n" + SCALE_TIER_RUBRIC
         + "\n</scale_tier_rubric>\n"
         + _rules_block(layers)
@@ -587,7 +924,8 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
 
 
 def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
-                       layers=None, implicit_needs=None) -> str:
+                       layers=None, implicit_needs=None,
+                       ui_design_spec=None) -> str:
     # T59 (§14.14): every implicit-needs category gets at least one ticket.
     if implicit_needs is None:
         implicit_needs = infer_implicit_product_needs(
@@ -598,8 +936,21 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         needs_rule = (
             "- Include at least one ticket per <implicit_product_needs> "
             "category (lifecycle/navigation, interactive wiring, "
-            "persistence/recovery, accessibility), each with verify_cmd "
-            "tests covering it.\n")
+            "persistence/recovery, accessibility, snappy responsiveness, "
+            "domain defaults), each with verify_cmd tests covering it.\n")
+    # T60 (§14.15): design tokens and the §12 performance budget get a
+    # dedicated polish ticket.
+    if ui_design_spec is None:
+        ui_design_spec = synthesize_ui_design_spec(
+            _transcript_goal_text(transcript),
+            implicit_needs=implicit_needs)
+    ui_block = _ui_design_spec_block(ui_design_spec)
+    ui_rule = ""
+    if ui_block:
+        ui_rule = (
+            "- Give the <ui_design_spec> tokens and the "
+            "BASE_ARCHITECTURE.md section 12 performance budget at least "
+            "one dedicated polish ticket.\n")
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md below (and "
         "the transcript for context), produce the project's tasks.json ticket "
@@ -623,14 +974,15 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
         "implements.\n"
-        + needs_block + needs_rule
+        + needs_block + needs_rule + ui_block + ui_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
 
 
 def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
-                       layers=None, implicit_needs=None) -> str:
+                       layers=None, implicit_needs=None,
+                       ui_design_spec=None) -> str:
     tickets = manifest.get("tickets", []) if isinstance(manifest, dict) else []
     lines = []
     for ticket in tickets:
@@ -656,6 +1008,20 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
             "exists: controls respond to input with feedback, lifecycle "
             "flows work, and the accessibility markup (landmarks, natural "
             "labels, alt, aria-live) is asserted.\n")
+    # T60 (§14.15): red-test the design spec - tokens, focus styling and
+    # the §12 loop/persistence patterns are asserted before any
+    # implementation code exists.
+    if ui_design_spec is None:
+        ui_design_spec = synthesize_ui_design_spec(
+            str(architecture_md or ""), implicit_needs=implicit_needs)
+    ui_block = _ui_design_spec_block(ui_design_spec)
+    ui_rule = ""
+    if ui_block:
+        ui_rule = (
+            "- Red-test the <ui_design_spec>: assert design tokens, "
+            "focus styling, and the BASE_ARCHITECTURE.md section 12 loop "
+            "and persistence patterns before any implementation code "
+            "exists.\n")
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md contracts and "
         "the ticket manifest below, write the COMPLETE deterministic pytest "
@@ -672,7 +1038,7 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
         "the pytest tmp_path fixture.\n"
         "- Each module imports its target module cleanly and is fully "
         "deterministic.\n"
-        + needs_block + needs_rule
+        + needs_block + needs_rule + ui_block + ui_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
@@ -2846,13 +3212,19 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # categories.
     implicit_needs = infer_implicit_product_needs(
         _transcript_goal_text(transcript), load_vision_md(target_dir))
+    # T60 (§14.15): the visual design spec is synthesized once (transcript
+    # goal + target VISION.md non-goals) and rides all three stages;
+    # headless or non-visual projects get an empty spec (no block).
+    ui_design_spec = synthesize_ui_design_spec(
+        _transcript_goal_text(transcript), load_vision_md(target_dir),
+        implicit_needs=implicit_needs) or {}
 
     # Stage 1 - ARCHITECTURE.md (T48: nested-fence-aware extraction; a
     # truncated reply never reaches the validator - plain-English guidance
     # instead of a raw section dump).
     raw = chat(build_architecture_prompt(
         transcript, existing_context=existing_context, layers=layers,
-        implicit_needs=implicit_needs))
+        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec))
     arch, truncated = extract_architecture_md(raw)
     existing_md = ""
     if isinstance(existing_context, dict):
@@ -2890,7 +3262,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         repair_prompt = (
             build_architecture_prompt(
                 transcript, existing_context=existing_context,
-                layers=layers, implicit_needs=implicit_needs)
+                layers=layers, implicit_needs=implicit_needs,
+                ui_design_spec=ui_design_spec)
             + "\n\nREPAIR NOTE: your previous ARCHITECTURE.md reply was "
               "missing these required section headings: "
               + ", ".join(missing)
@@ -2920,7 +3293,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # Stage 2 - tasks.json
     raw = chat(build_tasks_prompt(
         arch, transcript, existing_context=existing_context,
-        layers=layers, implicit_needs=implicit_needs))
+        layers=layers, implicit_needs=implicit_needs,
+        ui_design_spec=ui_design_spec))
     manifest = extract_fenced_json(raw)
     if manifest is None:
         return (False, None,
@@ -2934,7 +3308,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
     raw = chat(build_tests_prompt(
         arch, manifest, existing_context=existing_context, layers=layers,
-        implicit_needs=implicit_needs))
+        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec))
     blocks = extract_file_blocks(raw)
     if not blocks:
         return (False, manifest,

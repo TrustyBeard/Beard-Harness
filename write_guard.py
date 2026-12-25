@@ -439,3 +439,149 @@ def audit_ui_accessibility_and_wiring(html_text):
         if float(match.group(1)) < 12:
             findings.append("font-size below 12px: " + match.group(1) + "px")
     return findings
+
+
+# T60 (§14.15): static design-coherence and performance audits for
+# generated projects. Pure regex heuristics over the file text - they
+# never raise and never mutate; audit_generated_ui_and_perf routes
+# generated files to the right audits by extension.
+
+_AUDIT_CSS_SIGNAL_RE = re.compile(r"\{[^}]*:")
+_AUDIT_ROOT_RE = re.compile(r":root\b", re.IGNORECASE)
+_AUDIT_FOCUS_RE = re.compile(r":focus\b", re.IGNORECASE)
+_AUDIT_INTERACTIVE_RE = re.compile(r"<button\b|<input\b|<a\s", re.IGNORECASE)
+_AUDIT_INLINE_STYLE_RE = re.compile(r"\bstyle\s*=\s*[\"']", re.IGNORECASE)
+_AUDIT_DOC_SHELL_RE = re.compile(r"<html\b|<!doctype", re.IGNORECASE)
+_AUDIT_VIEWPORT_RE = re.compile(
+    r"<meta[^>]+name\s*=\s*[\"']viewport", re.IGNORECASE)
+_AUDIT_CURLY_LEAK_RE = re.compile(r"\{\{\s*[\w.\-]+\s*\}\}")
+_AUDIT_UNDEFINED_RE = re.compile(r"\bundefined\b|\bNaN\b", re.IGNORECASE)
+_AUDIT_SET_INTERVAL_RE = re.compile(r"\bsetInterval\s*\(")
+_AUDIT_CLEAR_INTERVAL_RE = re.compile(r"\bclearInterval\s*\(")
+_AUDIT_HARD_LOOP_RE = re.compile(r"\bsetInterval\s*\([^;\n]*,\s*1[67]\s*\)")
+_AUDIT_SYNC_XHR_RE = re.compile(
+    r"\.open\s*\(\s*[\"'][A-Z]+[\"']\s*,[^)]*,\s*false\s*\)",
+    re.IGNORECASE)
+_AUDIT_TRANSITION_ALL_RE = re.compile(r"transition\s*:\s*all\b",
+                                      re.IGNORECASE)
+_AUDIT_LAYOUT_ANIM_RE = re.compile(
+    r"(transition|animation)[^;{}]*\b(top|left|width|height)\b",
+    re.IGNORECASE)
+_AUDIT_FRAME_LOOP_RE = re.compile(r"\b(Update|_process|Tick)\s*\(")
+_AUDIT_CHURN_PATTERNS = (
+    (re.compile(r"\bGameObject\.Find\s*\("), "GameObject.Find"),
+    (re.compile(r"\bFindObjectOfType\s*\("), "FindObjectOfType"),
+    (re.compile(r"\bGetComponent\s*[<(]"), "GetComponent"),
+    (re.compile(r"\bget_node\s*\("), "get_node("),
+    (re.compile(r"\bGetAllActorsOfClass\s*\("), "GetAllActorsOfClass"),
+)
+_AUDIT_SLEEP_NAMES = (
+    (re.compile(r"\bThread\.Sleep\s*\("), "Thread.Sleep"),
+    (re.compile(r"\bOS\.delay_msec\s*\("), "OS.delay_msec"),
+    (re.compile(r"\bFPlatformProcess::Sleep\s*\("),
+     "FPlatformProcess::Sleep"),
+)
+
+
+def audit_ui_design_coherence(content):
+    """Static design-coherence findings for one generated UI file (T60).
+
+    Pure regex heuristics (never raises, never mutates): missing :root
+    design tokens when CSS-like content is present, missing :focus
+    styling when interactive markup is present, inline style="..."
+    sprawl (> 10 attributes), a missing viewport meta in document
+    shells, and unrendered template leaks ({{ token }} everywhere;
+    undefined/NaN only inside markup-like text). Returns a list of
+    plain-English finding strings; a clean file returns [].
+    """
+    text = str(content or "")
+    findings = []
+    if (_AUDIT_CSS_SIGNAL_RE.search(text)
+            and not _AUDIT_ROOT_RE.search(text)):
+        findings.append("missing :root CSS design tokens (60-30-10 "
+                        "palette variables)")
+    if (_AUDIT_INTERACTIVE_RE.search(text)
+            and not _AUDIT_FOCUS_RE.search(text)):
+        findings.append("missing :focus/:focus-visible keyboard focus "
+                        "styling for interactive controls")
+    inline = _AUDIT_INLINE_STYLE_RE.findall(text)
+    if len(inline) > 10:
+        findings.append("inline style sprawl: " + str(len(inline))
+                        + " style attributes - move them into CSS "
+                          "classes")
+    if (_AUDIT_DOC_SHELL_RE.search(text)
+            and not _AUDIT_VIEWPORT_RE.search(text)):
+        findings.append("missing <meta name=\"viewport\"> responsive "
+                        "declaration")
+    if _AUDIT_CURLY_LEAK_RE.search(text):
+        findings.append("unrendered template leak: {{ token }} "
+                        "placeholder in output")
+    if "<" in text and _AUDIT_UNDEFINED_RE.search(text):
+        findings.append("template leak: undefined/NaN value rendered "
+                        "in markup")
+    return findings
+
+
+def audit_runtime_performance_patterns(content):
+    """Static performance findings for generated UI/game/runtime files.
+
+    Pure regex heuristics (never raises): setInterval without
+    clearInterval, hardcoded 16/17ms loop assumptions, synchronous
+    XMLHttpRequest, transition: all and top/left/width/height
+    animations, game-engine per-frame scene-lookup churn (GameObject.
+    Find, FindObjectOfType, GetComponent, get_node(,
+    GetAllActorsOfClass), and blocking sleeps (Thread.Sleep,
+    OS.delay_msec, FPlatformProcess::Sleep) co-occurring with a frame
+    loop (Update/_process/Tick) in the same file. Returns plain-English
+    finding strings; a clean file returns [].
+    """
+    text = str(content or "")
+    findings = []
+    if (_AUDIT_SET_INTERVAL_RE.search(text)
+            and not _AUDIT_CLEAR_INTERVAL_RE.search(text)):
+        findings.append("setInterval without clearInterval - timer "
+                        "leak")
+    if _AUDIT_HARD_LOOP_RE.search(text):
+        findings.append("hardcoded setInterval(..., 16) frame "
+                        "assumption - use requestAnimationFrame")
+    if _AUDIT_SYNC_XHR_RE.search(text):
+        findings.append("synchronous XMLHttpRequest blocks the main "
+                        "thread")
+    if _AUDIT_TRANSITION_ALL_RE.search(text):
+        findings.append("transition: all animates non-composited "
+                        "properties")
+    if _AUDIT_LAYOUT_ANIM_RE.search(text):
+        findings.append("animating top/left/width/height triggers "
+                        "layout thrash - use transform/opacity")
+    for pattern, name in _AUDIT_CHURN_PATTERNS:
+        if pattern.search(text):
+            findings.append("per-frame scene lookup churn: " + name)
+    if _AUDIT_FRAME_LOOP_RE.search(text):
+        for pattern, name in _AUDIT_SLEEP_NAMES:
+            if pattern.search(text):
+                findings.append("blocking sleep " + name
+                                + " inside a frame loop")
+    return findings
+
+
+def audit_generated_ui_and_perf(content, filename=""):
+    """Route one generated file to the right static audits (T60).
+
+    .html/.htm single-file apps and PWAs embed <script>/<style>, so
+    they run through ALL THREE audits (accessibility wiring, design
+    coherence, performance); .css runs coherence + performance;
+    .js/.ts and game-engine/runtime sources (.cs/.cpp/.h/.gd/.py) run
+    the performance patterns; anything else gets no audits ([]).
+    """
+    name = str(filename or "").lower()
+    findings = []
+    if name.endswith((".html", ".htm")):
+        findings += audit_ui_accessibility_and_wiring(content)
+        findings += audit_ui_design_coherence(content)
+        findings += audit_runtime_performance_patterns(content)
+    elif name.endswith(".css"):
+        findings += audit_ui_design_coherence(content)
+        findings += audit_runtime_performance_patterns(content)
+    elif name.endswith((".js", ".ts", ".cs", ".cpp", ".h", ".gd", ".py")):
+        findings += audit_runtime_performance_patterns(content)
+    return findings

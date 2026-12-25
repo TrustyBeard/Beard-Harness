@@ -157,3 +157,141 @@ weaken them.
   buttons, `<img>` tags without `alt`, code-like `aria-label` values,
   dead buttons without click/submit/form wiring, and sub-12px font
   sizes in generated UI files.
+
+## 11. Visual UX/UI Design, Aesthetic Craft & Operational Comfort
+
+- Every visual app - web/PWA, desktop GUI, mobile, TUI, or game - looks
+  cohesive, tactile, and visually appealing while staying effortless to
+  operate, even when the user never describes layout or design in
+  technical terms.
+- **60-30-10 color harmony & eye-comfort palette:** define CSS custom
+  properties (`:root` tokens for `--bg`, `--surface`, `--surface-elevated`,
+  `--text`, `--muted`, `--accent`, `--border`, `--radius`, `--shadow`) in
+  a 60-30-10 balance - 60% calm neutral canvas, 30% elevated card
+  surfaces, 10% single primary accent reserved for primary actions and
+  active selections - avoiding harsh pure-black/pure-white glare by
+  default, with an optional calm/eye-comfort theme toggle.
+- **Layered depth, 8pt spatial rhythm & tactile polish:** subtle
+  multi-layer surface elevation (`box-shadow` + hairline borders +
+  `8px`-`14px` radius scale), an **8pt spacing scale**
+  (`4px, 8px, 16px, 24px, 32px, 48px`) with optical center alignment
+  (`inline-flex; align-items: center`) for icons and labels, and smooth
+  `150ms`-`200ms` hover/press/selection micro-transitions (automatically
+  disabled under `prefers-reduced-motion`).
+- **Familiar mental models & anti-"mystery-meat" affordances (Jakob's
+  Law):** universally recognizable layout patterns (clear top
+  header/title, structured main workspace, consistent navigation
+  placement), visible plain-English labels paired with any icon rather
+  than unlabeled mystery icons, and consistent dialog button ordering
+  (`Cancel` on the left, primary action on the right).
+- **Ergonomic reach, spacing & zero layout shift (Fitts's Law):**
+  primary actions in easy reach zones (center/lower viewport on
+  tablet/touch, clear primary focal area on desktop), at least `8px`
+  spacing between adjacent interactive controls so users never mis-tap,
+  reserved space for dynamic banners/media so buttons never jump
+  mid-click (zero layout shift), and destructive actions (`Reset`,
+  `Delete`, `Clear`) visually separated from primary actions.
+- **Low cognitive load, safe defaults & zero-manual first launch:**
+  works out of the box with sensible defaults on first launch, one clear
+  primary action per view/card, prose constrained to `55-75ch` with
+  >= 16px card padding, progressive disclosure (drawers/collapsibles)
+  for secondary settings, a brief dismissible 1-sentence inline cue on
+  first launch rather than multi-step modal tutorials, and well-composed
+  empty, loading, and inline plain-English error/recovery states that
+  never wipe user input on error.
+- **Unmistakable selection & forgiving controls:** the active tab, mode,
+  or selected item highlighted with both color and structural cues
+  (`border`, badge, `aria-current`, `aria-pressed`); standard
+  non-conflicting shortcuts (`Ctrl/Cmd+Z` undo, `Escape`
+  close/deselect, `Enter` confirm) that never override standard
+  browser/OS hotkeys; effortless undo or safe recovery without losing
+  user progress.
+- **Universal domain & operational profile matrix:** preserve the
+  user's stack (package.json, Cargo.toml, *.csproj, project.godot,
+  pyproject.toml) and apply domain-tailored operational defaults
+  automatically:
+  - **Browser/Desktop GUI/TUI:** zero-build HTML5/CSS/ES modules with
+    the 60-30-10 tokens, or zero-dependency Python (tkinter/curses)
+    with DPI/resize handling, non-blocking worker threads, and standard
+    OS shortcuts.
+  - **Mobile/phone apps:** thumb-zone bottom controls (`>= 48x48px`
+    targets), safe-area insets, offline-first cache with safe reconnect
+    sync, and portrait/landscape responsiveness.
+  - **2D/3D games:** browser Canvas/WebGL or idiomatic Unity C# /
+    Unreal C++ / Godot GDScript with decoupled deltaTime loops,
+    < 16ms zero-windup input feedback, and clean pause/save/restart
+    flow.
+  - **Server CLI/DevOps & automation:** idempotent re-runs, `--dry-run`
+    safety, non-TTY `--yes` mode, --json structured output, secret
+    redaction in logs, and clean exit codes.
+  - **Cybersecurity, legal & regulated workflows:** strict input
+    sanitization, zero hardcoded secrets, append-only timestamped audit
+    trails, source/citation traceability, and human confirmation before
+    irreversible actions.
+  - **High-throughput data entry:** keyboard-only tab/Enter flow without
+    mouse traps, instant inline validation, auto-saved drafts, duplicate
+    warnings, and `CSV`/`JSON` bulk import/export.
+  - **Research & data pipelines:** deterministic seeded runs (seed +
+    input/config provenance saved with outputs), chunked/streaming
+    processing for large datasets, and open-format exports.
+- The build polices this statically: `write_guard.audit_generated_ui_and_perf`
+  routes generated files through the accessibility, design-coherence,
+  and performance audits below.
+
+## 12. Performance, High-FPS & Snappy-Feel Responsiveness
+
+- Every generated program - game, web/PWA, desktop GUI, mobile, or CLI -
+  feels instantaneous, runs smoothly at native refresh rates, and never
+  makes the user wait seconds for routine operations.
+- **Sub-100ms interaction budget & instant shell launch:** every routine
+  local action (button click, tab switch, filter, game move) completes
+  in `< 100ms`, with < 16ms first-frame visual acknowledgment on
+  `pointerdown`/`keydown`; render the usable UI shell immediately
+  (< 300ms local first paint) before running background scans or
+  network checks.
+- **In-memory state + asynchronous background persistence:** serve reads
+  and UI transitions directly from in-memory state instead of blocking
+  on disk/DB round-trips, persist changes asynchronously in the
+  background with optimistic UI updates (rolling back with a
+  plain-English message only on error), replace sluggish animation
+  windups with crisp snap-out easing (`80ms`-`140ms`), and keep
+  transitions interruptible so rapid clicks/taps are never blocked.
+- **High-FPS decoupled game & animation loops:** drive real-time
+  rendering with `requestAnimationFrame` for high-refresh displays
+  (`60Hz`, `120Hz`, `144Hz+`) using clamped delta-time (`dt`) /
+  fixed-timestep logic updates - never hardcoded `setInterval(..., 16)`
+  frame assumptions - keeping per-frame allocations and DOM queries out
+  of hot loops to avoid GC stutters, and buffering rapid sequential
+  inputs.
+- **GPU-composited rendering, bounded lists & clean teardown:** batch
+  DOM updates instead of mutating inside loops; animate only
+  GPU-composited properties (`transform`, `opacity`); debounce rapid
+  search/filter/resize handlers (`150ms`-`250ms`); paginate or cap
+  large rendered lists (`<= 200` visible items); pair every
+  timer/listener/animation frame/handle with explicit cleanup on
+  teardown; and eliminate N+1 query/file-read loops.
+
+## 13. Fault Resilience, Bounded Storage & Local Data Ownership
+
+- Every generated program protects user work without runaway disk bloat.
+- **Compact formats, delta/event history & on-demand exports:** store
+  canonical state in lightweight structured formats (SQLite or compact
+  JSON/Markdown per Tier 1/2), record revision/undo history as compact
+  action events or state deltas instead of duplicating full multi-MB
+  files/PDFs/Word documents on every edit, and generate heavy export
+  documents on demand.
+- **Retention caps & automatic pruning:** enforce bounded retention
+  windows on logs, undo stacks, and rolling `.bak` backups so background
+  saves never cause runaway storage growth.
+- **Atomic writes & corrupted-state recovery:** persist local
+  JSON/config/save files atomically (write temp + rename with `.bak`
+  backup) and fall back cleanly to valid defaults with a plain-English
+  notice when a save file is corrupted or missing.
+- **Graceful timeouts & offline degradation:** handle network timeouts,
+  busy ports, and missing external services with bounded timeouts and a
+  clear plain-English retry option - never crashing with raw stack
+  traces or hanging silently.
+- **Local data ownership & one-click export/reset:** keep user data
+  local with zero hidden telemetry, and provide a plain-English
+  Export/Backup and Safe Reset option whenever the app stores user
+  progress or records.

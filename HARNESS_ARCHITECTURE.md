@@ -320,3 +320,29 @@ them.
 - **Static audit.** `write_guard.audit_ui_accessibility_and_wiring`
   polices generated UI text for unlabelled buttons, missing `alt`,
   code-like `aria-label`s, dead buttons, and sub-12px fonts.
+
+## 20. T60 - Visual UX/UI Design, Aesthetic Craft, High-FPS Responsiveness & Resilience/Storage Baseline
+
+- **BASE_ARCHITECTURE.md §11-§13.** §11: 60-30-10 palette tokens, layered
+  depth + 8pt rhythm, Jakob's Law conventions, Fitts's Law ergonomics,
+  cognitive-load safe defaults, forgiving controls, and the universal
+  domain & operational profile matrix (web/desktop/TUI, mobile, games,
+  CLI/DevOps, compliance, data entry, research). §12: < 100ms budgets,
+  instant shell, in-memory + async persistence, rAF/deltaTime loops,
+  GPU-composited batching/teardown. §13: compact delta/event history,
+  retention caps, atomic writes + recovery, timeout degradation, local
+  ownership + export/reset.
+- **synthesize_ui_design_spec.** game/utility presets + domain-tailored
+  notes; headless and non-goal projects get None; the JSON LLM seam is
+  verbatim when well-formed, the deterministic preset fallback otherwise.
+- **infer_implicit_product_needs.** New snappy_responsiveness +
+  domain_operational_defaults categories; the persistence category gains
+  §13 items; domain profiles are keyed by goal-text keywords.
+- **Stage prompts.** `<ui_design_spec>` blocks ride Stage 1-3 with
+  enforcement rules; compile_project synthesizes once against the target
+  VISION.md; the system prompt confirms visual style + snappy defaults
+  before locking the plan.
+- **Static audits.** `write_guard.audit_ui_design_coherence`,
+  `audit_runtime_performance_patterns` (incl. engine churn + frame-loop
+  sleeps), and the `audit_generated_ui_and_perf` multi-stack aggregator
+  ship as public APIs (no runtime call site this ticket).

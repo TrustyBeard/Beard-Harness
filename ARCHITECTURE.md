@@ -1193,6 +1193,53 @@ headings, and the two-click approve-then-build friction.
   site this ticket (dashboard.py intentionally untouched); prompt-level
   enforcement keeps the frozen validators unchanged.
 
+### 14.15 Visual UX/UI Design, Aesthetic Craft, High-FPS Responsiveness & Resilience/Storage Baseline (Ticket T60)
+
+Every compiled project ships visual design, snappy-feel performance, and
+bounded-storage resilience defaults even when the user never mentions them.
+
+- **BASE_ARCHITECTURE.md §11-§13 (base layer).** §11 mandates the 60-30-10
+  palette (`:root` tokens), layered depth + 8pt spatial rhythm, Jakob's Law
+  conventions, Fitts's Law reach/spacing/zero-shift ergonomics, cognitive-load
+  safe defaults, unmistakable selection + forgiving controls, and the
+  universal domain & operational profile matrix (browser/desktop/TUI,
+  mobile, games, server CLI/DevOps, compliance, data entry, research -
+  preserving package.json/Cargo.toml/*.csproj/project.godot/pyproject.toml
+  stacks). §12 mandates the < 100ms interaction budget, instant shell
+  launch, in-memory + async persistence, rAF/deltaTime high-FPS loops, and
+  GPU-composited batching/teardown. §13 mandates compact delta/event
+  history, retention caps, atomic writes + corrupted-state recovery,
+  timeout/offline degradation, and local data ownership with export/reset.
+- **synthesize_ui_design_spec (architect_compiler.py).** Deterministic
+  UI_DESIGN_PRESETS (game: tactile low-glare board aesthetics; utility: calm
+  structured card workspace) plus domain-tailored operational notes;
+  headless CLI/DevOps/backend/research goals and VISION.md Explicit
+  Non-Goals (visual design / ui design / design system / theme / aesthetic /
+  palette / visual style) return None; the chat_fn JSON seam is used
+  verbatim when well-formed and degrades to the deterministic preset
+  otherwise; implicit_needs tailors accessibility / snappy-feel notes only.
+- **infer_implicit_product_needs extension.** IMPLICIT_NEED_CATEGORIES gains
+  snappy_responsiveness (§12 items) and domain_operational_defaults (§11
+  matrix: stack-preservation + out-of-the-box baselines for every goal, plus
+  seven domain-tailored profiles); state_persistence_and_recovery gains the
+  §13 bounded-storage/resilience items.
+- **Stage 1-3 injection.** compile_project synthesizes the spec once
+  (transcript goal + target VISION.md) and passes it to all four builder
+  call sites; builders self-derive when ui_design_spec=None. Each stage
+  gains an enforcement rule (design for the spec / at least one dedicated
+  polish ticket / red-test tokens, focus styling, and §12 patterns).
+  ARCHITECT_SYSTEM_PROMPT gains the visual-style/snappy pre-lock
+  confirmation cue (frozen framing pins untouched).
+- **write_guard audits.** audit_ui_design_coherence (:root tokens, focus
+  styling, inline-style sprawl, viewport meta, template leaks),
+  audit_runtime_performance_patterns (timer leaks, hardcoded 16ms loops,
+  sync XHR, transition:all / top-left-width-height animations, game-engine
+  per-frame churn, blocking sleeps inside frame loops), and
+  audit_generated_ui_and_perf routing (.html/.htm -> all three audits;
+  .css -> coherence + perf; .js/.ts/.cs/.cpp/.h/.gd/.py -> perf; anything
+  else -> none). Pure regex, never raises; public APIs with no runtime call
+  site this ticket (dashboard.py intentionally untouched).
+
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
 ### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)
