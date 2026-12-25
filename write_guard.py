@@ -379,3 +379,63 @@ def check_repo_hygiene(root=None):
                 for kind, masked in _hygiene_scan_line(line):
                     findings.append((str(rel), line_no, kind, masked))
     return findings
+
+
+# ---------------------------------------------------------------------------
+# T59 (§14.14): static UI accessibility & wiring audit. Pure regex
+# heuristics over generated HTML/UI text - no parsing, no IO, never raises.
+# Findings are returned in document order; an empty list means clean.
+_AUDIT_IMG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_AUDIT_ALT_RE = re.compile(r"\balt\s*=", re.IGNORECASE)
+_AUDIT_BUTTON_OPEN_RE = re.compile(r"<button\b[^>]*>", re.IGNORECASE)
+_AUDIT_BUTTON_CLOSE_RE = re.compile(r"</button\s*>", re.IGNORECASE)
+_AUDIT_ARIA_LABEL_RE = re.compile(
+    r"aria-label\s*=\s*\"([^\"]*)\"|aria-label\s*=\s*'([^']*)'",
+    re.IGNORECASE)
+_AUDIT_FONT_RE = re.compile(
+    r"font-size\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE)
+_AUDIT_CODE_LABEL_RE = re.compile(r"[a-z0-9]_[A-Za-z0-9]|[a-z][A-Z]")
+_AUDIT_SHOUTY_RE = re.compile(r"^[A-Z0-9_]{2,}$")
+
+
+def audit_ui_accessibility_and_wiring(html_text):
+    """[str] static accessibility/wiring findings in generated UI text.
+
+    Flags (BASE_ARCHITECTURE.md §10; heuristics by design): <img> without
+    any alt attribute; <button> with neither aria-label/aria-labelledby
+    nor visible text; aria-label values that read like code (snake_case,
+    camelCase, SCREAMING_SNAKE); dead buttons with no onclick,
+    data-action, form association or submit type; and any font-size
+    below 12px. Pure function - never raises, non-strings degrade to no
+    findings.
+    """
+    text = str(html_text or "")
+    findings = []
+    for match in _AUDIT_IMG_RE.finditer(text):
+        if not _AUDIT_ALT_RE.search(match.group(0)):
+            findings.append("img missing alt attribute: "
+                            + match.group(0)[:60])
+    for match in _AUDIT_BUTTON_OPEN_RE.finditer(text):
+        tag = match.group(0)
+        close = _AUDIT_BUTTON_CLOSE_RE.search(text, match.end())
+        inner = text[match.end():close.start()] if close else ""
+        visible = " ".join(re.sub(r"<[^>]+>", " ", inner).split())
+        if not (re.search(r"aria-label(?:ledby)?\s*=", tag,
+                          re.IGNORECASE) or visible):
+            findings.append("button without label: " + tag[:60])
+        if not (re.search(r"onclick\s*=|data-action\s*=|\bform\s*=",
+                          tag, re.IGNORECASE)
+                or re.search(r"type\s*=\s*[\"']?submit", tag,
+                             re.IGNORECASE)):
+            findings.append("dead button: no click/submit/form wiring: "
+                            + tag[:60])
+    for match in _AUDIT_ARIA_LABEL_RE.finditer(text):
+        value = match.group(1) if match.group(1) is not None \
+            else match.group(2)
+        if (_AUDIT_CODE_LABEL_RE.search(value)
+                or _AUDIT_SHOUTY_RE.match(value.strip())):
+            findings.append("aria-label reads like code: '" + value + "'")
+    for match in _AUDIT_FONT_RE.finditer(text):
+        if float(match.group(1)) < 12:
+            findings.append("font-size below 12px: " + match.group(1) + "px")
+    return findings

@@ -50,6 +50,16 @@ ARCHITECT_SYSTEM_PROMPT = (
     "Layout). During brainstorming you reply in "
     "plain technical prose and avoid jargon unless the user uses it "
     "first.\n"
+    "Throughout discovery, infer the implicit table-stakes needs the "
+    "user never states - clean launch/exit/reset lifecycle controls, "
+    "every visible control responding to input with immediate "
+    "feedback, safe state persistence and recovery, and the universal "
+    "accessibility, screen-reader, and ergonomics baseline of "
+    "BASE_ARCHITECTURE.md section 10 - and before locking the plan, "
+    "confirm those inferred behaviors and the built-in accessibility "
+    "defaults with the user in one or two plain-English sentences, "
+    "dropping anything the project's VISION.md Explicit Non-Goals "
+    "exclude.\n"
     "Only when the core requirements reach consensus, or the user "
     "signals they are ready to lock the plan, output a structured, "
     "type-safe engineering prompt in the exact ARCHITECTURE "
@@ -273,6 +283,205 @@ def _existing_context_block(existing_context):
             "without clobbering existing tests.\n")
 
 
+# T59 (§14.14): implicit product needs - the table-stakes behaviors every
+# program must ship even when the user never mentions them. Mirrors
+# BASE_ARCHITECTURE.md §10; the deterministic fallback keeps the baseline
+# identical across calls so the injectable LLM seam stays optional.
+IMPLICIT_NEED_CATEGORIES = (
+    "lifecycle_and_navigation",
+    "end_to_end_interactive_wiring",
+    "state_persistence_and_recovery",
+    "universal_accessibility",
+)
+
+_IMPLICIT_BASE_NEEDS = {
+    "lifecycle_and_navigation": (
+        "Clean launch and shutdown: the program starts cleanly and every "
+        "window or session has a clear exit, close, or menu control.",
+        "A reset or new-session flow returns the program to a fresh, known "
+        "state without needing a restart.",
+        "The layout stays responsive and usable at common window sizes.",
+    ),
+    "end_to_end_interactive_wiring": (
+        "Every visible control responds directly to user input (mouse, "
+        "touch, keyboard, or CLI arguments).",
+        "Every primary app or game entity responds to input with immediate "
+        "visual feedback.",
+        "No control is decorative-only: clicking, tapping, or focusing it "
+        "does something observable.",
+    ),
+    "state_persistence_and_recovery": (
+        "User state persists safely in local storage across sessions - no "
+        "silent data loss.",
+        "Undo or reset is available wherever the user can edit or enter "
+        "data.",
+        "Invalid input and dead-end states are handled gracefully with "
+        "plain-English messages, never crashes.",
+    ),
+    "universal_accessibility": (
+        "Semantic HTML landmarks and logical heading order (<main>, "
+        "<header>, <nav>, <button>, <label>, h1-h3).",
+        "Natural conversational labels on every interactive control - "
+        "aria-label or visible text stating action + state, e.g. \"High "
+        "contrast mode, off\" - never raw IDs or snake_case codes.",
+        "Descriptive alt text on meaningful images and tiles, alt=\"\" / "
+        "aria-hidden=\"true\" on purely decorative visuals.",
+        "aria-live=\"polite\" announcements for dynamic status changes.",
+        "High-contrast legibility, >= 16px readable defaults, a "
+        "text-size/high-contrast toggle, and color never used as the "
+        "only cue.",
+        "Generous >= 44x44px spaced click/touch targets and full "
+        "keyboard navigation (Tab, Enter/Space, Escape).",
+        "Reduced-motion preferences respected; no forced timers or "
+        "auto-clearing states unless requested.",
+        "Terminal apps: clear --help, plain-English error messages, and "
+        "NO_COLOR support.",
+    ),
+}
+
+# Archetype additions keyed by goal-text keyword hits (deterministic
+# fallback only - the LLM seam may contribute its own items).
+_IMPLICIT_ARCHETYPE_NEEDS = (
+    (("game", "puzzle", "arcade", "tile", "card", "board"),
+     "end_to_end_interactive_wiring",
+     "Game entities (tiles, cards, sprites, boards) respond to clicks, "
+     "taps, and keyboard input with immediate visual feedback."),
+    ((r"\bcli\b", "command line", "command-line", "terminal", "shell"),
+     "lifecycle_and_navigation",
+     "Command-line arguments and --help are documented and validated "
+     "with plain-English usage errors."),
+    (("form", "todo", "list", "note", "booking", "survey", "checklist",
+      "tracker"),
+     "end_to_end_interactive_wiring",
+     "Form fields validate input immediately and show plain-English "
+     "guidance."),
+)
+
+# A VISION.md Explicit Non-Goal mentioning any trigger word empties that
+# whole category (scope-guard precedent: T44's non-goal boundary check).
+_IMPLICIT_NON_GOAL_TRIGGERS = {
+    "lifecycle_and_navigation": (
+        "lifecycle", "navigation", "menu", "exit", "quit"),
+    "end_to_end_interactive_wiring": (
+        "input", "mouse", "touch", "click", "interaction"),
+    "state_persistence_and_recovery": (
+        "persist", "storage", "undo", "save", "history", "offline"),
+    "universal_accessibility": (
+        "accessib", "screen reader", "screen-reader", "aria", "contrast",
+        "ergonom", "wcag", "reduced motion", "alt text"),
+}
+
+
+def _transcript_goal_text(transcript):
+    """User-facing goal text for implicit-needs inference (T59). Mirrors
+    _render_transcript's tolerance: str passes through, None degrades to
+    '', and dict-list transcripts contribute their user turns (bare
+    string entries are used as-is)."""
+    if transcript is None:
+        return ""
+    if isinstance(transcript, str):
+        return transcript.strip()
+    lines = []
+    for msg in transcript:
+        if isinstance(msg, dict):
+            role = str(msg.get("role", "user")).strip() or "user"
+            content = str(msg.get("content", "")).strip()
+            if role == "user" and content:
+                lines.append(content)
+        else:
+            text = str(msg).strip()
+            if text:
+                lines.append(text)
+    return "\n".join(lines)
+
+
+def _fallback_implicit_needs(goal_text):
+    """Deterministic baseline + archetype additions for the goal text.
+
+    The same goal text always yields the same needs dict, so the compile
+    pipeline and standalone builder calls stay in sync.
+    """
+    low = str(goal_text or "").lower()
+    needs = {cat: list(items)
+             for cat, items in _IMPLICIT_BASE_NEEDS.items()}
+    for keywords, category, item in _IMPLICIT_ARCHETYPE_NEEDS:
+        if any(re.search(keyword, low) for keyword in keywords):
+            needs[category].append(item)
+    return needs
+
+
+def _apply_implicit_non_goals(needs, vision_md):
+    """Empty any category a VISION.md Explicit Non-Goal rejects.
+
+    Trigger words mirror the scope-guard non-goal boundary check (T44).
+    """
+    body = _vision_section_body(vision_md,
+                                "Explicit Non-Goals (Scope Boundaries)")
+    body = str(body or "").lower()
+    if not body.strip():
+        return needs
+    for category, triggers in _IMPLICIT_NON_GOAL_TRIGGERS.items():
+        if any(trigger in body for trigger in triggers):
+            needs[category] = []
+    return needs
+
+
+def infer_implicit_product_needs(goal_text, vision_md="", chat_fn=None):
+    """{category: [needs]} the user never stated but the program must ship.
+
+    Four categories (IMPLICIT_NEED_CATEGORIES) mirroring BASE_ARCHITECTURE.md
+    §10. chat_fn(prompt) -> str is the injectable LLM seam: when it returns
+    JSON with every category key mapped to a list of strings, that mapping
+    is used verbatim; malformed replies and exceptions degrade to the
+    deterministic archetype fallback. Categories rejected by a VISION.md
+    Explicit Non-Goal are always emptied.
+    """
+    if chat_fn is not None and callable(chat_fn):
+        try:
+            prompt = (
+                "List the implicit table-stakes product needs for this "
+                "project - the behaviors it must ship even though the "
+                "user never mentioned them. Goal:\n" + str(goal_text or "")
+                + "\nReturn ONE json object with exactly these keys, each "
+                "mapping to a list of short strings: "
+                + ", ".join(IMPLICIT_NEED_CATEGORIES) + ".")
+            data = json.loads(str(chat_fn(prompt) or ""))
+            if isinstance(data, dict) and all(
+                    isinstance(data.get(cat), list)
+                    and all(isinstance(i, str) for i in data[cat])
+                    for cat in IMPLICIT_NEED_CATEGORIES):
+                return _apply_implicit_non_goals(
+                    {cat: list(data[cat])
+                     for cat in IMPLICIT_NEED_CATEGORIES}, vision_md)
+        except Exception:
+            pass  # a seam failure degrades to the deterministic baseline.
+    return _apply_implicit_non_goals(
+        _fallback_implicit_needs(goal_text), vision_md)
+
+
+def _implicit_needs_block(needs):
+    """<implicit_product_needs> prompt block ('' for empty input).
+
+    Categories render as '- <name with spaces>:' labels with '  - '
+    item lines beneath, in IMPLICIT_NEED_CATEGORIES order.
+    """
+    lines = []
+    for cat in IMPLICIT_NEED_CATEGORIES:
+        raw_items = needs.get(cat) if isinstance(needs, dict) else None
+        items = [i for i in (raw_items or [])
+                 if isinstance(i, str) and i.strip()]
+        if items:
+            lines.append("- " + cat.replace("_", " ") + ":")
+            lines.extend("  - " + item for item in items)
+    if not lines:
+        return ""
+    return ("<implicit_product_needs>\n"
+            "Table-stakes requirements the user never stated - the "
+            "project MUST include them (unless a VISION.md Explicit "
+            "Non-Goal excludes them):\n" + "\n".join(lines) + "\n"
+            "</implicit_product_needs>\n")
+
+
 # T55 (§14.11): the adaptive scale-tier rubric injected into every Stage-1
 # architecture prompt. Mirrors BASE_ARCHITECTURE.md §9; an explicitly stated
 # tier is echoed, never overridden by the Tier-1 default.
@@ -297,7 +506,8 @@ SCALE_TIER_RUBRIC = (
     "Directory Layout (section 2) sections of the document.")
 
 
-def build_architecture_prompt(transcript, existing_context=None, layers=None) -> str:
+def build_architecture_prompt(transcript, existing_context=None, layers=None,
+                              implicit_needs=None) -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
     # T48 (§8.2): extending a document whose existing sections differ from
     # the six mandated ones ("exactly" vs "preserve the existing structure")
@@ -337,6 +547,20 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         "so the final document still keeps all six canonical sections plus "
         "every section you did not mention.\n"
         if extending else "")
+    # T59 (§14.14): implicit table-stakes needs ride the Stage-1 prompt so
+    # lifecycle controls, wired interactions and the §10 accessibility
+    # baseline land in the document itself.
+    if implicit_needs is None:
+        implicit_needs = infer_implicit_product_needs(
+            _transcript_goal_text(transcript))
+    needs_block = _implicit_needs_block(implicit_needs)
+    needs_rule = ""
+    if needs_block:
+        needs_rule = (
+            "- Design for every item in <implicit_product_needs>: "
+            "lifecycle controls in the Overview, wired interactions and "
+            "the accessibility/screen-reader baseline in Module "
+            "Boundaries & Exact Function Signatures.\n")
     return (
         "You are the Systems Architect. Using ONLY the brainstorming transcript "
         "below, produce the project's ARCHITECTURE.md.\n\n"
@@ -354,6 +578,7 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
         + verbatim_rule + amendment_rule +
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
+        + needs_block + needs_rule
         + "<scale_tier_rubric>\n" + SCALE_TIER_RUBRIC
         + "\n</scale_tier_rubric>\n"
         + _rules_block(layers)
@@ -362,7 +587,19 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None) ->
 
 
 def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
-                       layers=None) -> str:
+                       layers=None, implicit_needs=None) -> str:
+    # T59 (§14.14): every implicit-needs category gets at least one ticket.
+    if implicit_needs is None:
+        implicit_needs = infer_implicit_product_needs(
+            _transcript_goal_text(transcript))
+    needs_block = _implicit_needs_block(implicit_needs)
+    needs_rule = ""
+    if needs_block:
+        needs_rule = (
+            "- Include at least one ticket per <implicit_product_needs> "
+            "category (lifecycle/navigation, interactive wiring, "
+            "persistence/recovery, accessibility), each with verify_cmd "
+            "tests covering it.\n")
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md below (and "
         "the transcript for context), produce the project's tasks.json ticket "
@@ -386,13 +623,14 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
         "implements.\n"
+        + needs_block + needs_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
 
 
 def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
-                       layers=None) -> str:
+                       layers=None, implicit_needs=None) -> str:
     tickets = manifest.get("tickets", []) if isinstance(manifest, dict) else []
     lines = []
     for ticket in tickets:
@@ -404,6 +642,20 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
             f"verify: {ticket.get('verify_cmd')} | notes: {ticket.get('notes')}"
         )
     ticket_lines = "\n".join(lines)
+    # T59 (§14.14): red-first enforcement - every implicit need gets its
+    # failing test before any implementation code exists.
+    if implicit_needs is None:
+        implicit_needs = infer_implicit_product_needs(
+            str(architecture_md or ""))
+    needs_block = _implicit_needs_block(implicit_needs)
+    needs_rule = ""
+    if needs_block:
+        needs_rule = (
+            "- Write failing-first red tests for every "
+            "<implicit_product_needs> item before any implementation code "
+            "exists: controls respond to input with feedback, lifecycle "
+            "flows work, and the accessibility markup (landmarks, natural "
+            "labels, alt, aria-live) is asserted.\n")
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md contracts and "
         "the ticket manifest below, write the COMPLETE deterministic pytest "
@@ -420,6 +672,7 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
         "the pytest tmp_path fixture.\n"
         "- Each module imports its target module cleanly and is fully "
         "deterministic.\n"
+        + needs_block + needs_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
@@ -2588,12 +2841,18 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     if custom_architecture is not None:
         layers = dict(layers)
         layers["custom"] = custom_architecture
+    # T59 (§14.14): implicit table-stakes inference rides all three
+    # stages; the target's VISION.md Explicit Non-Goals exclude rejected
+    # categories.
+    implicit_needs = infer_implicit_product_needs(
+        _transcript_goal_text(transcript), load_vision_md(target_dir))
 
     # Stage 1 - ARCHITECTURE.md (T48: nested-fence-aware extraction; a
     # truncated reply never reaches the validator - plain-English guidance
     # instead of a raw section dump).
     raw = chat(build_architecture_prompt(
-        transcript, existing_context=existing_context, layers=layers))
+        transcript, existing_context=existing_context, layers=layers,
+        implicit_needs=implicit_needs))
     arch, truncated = extract_architecture_md(raw)
     existing_md = ""
     if isinstance(existing_context, dict):
@@ -2630,7 +2889,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                    if e.startswith(_MISSING_SECTION_PREFIX)]
         repair_prompt = (
             build_architecture_prompt(
-                transcript, existing_context=existing_context, layers=layers)
+                transcript, existing_context=existing_context,
+                layers=layers, implicit_needs=implicit_needs)
             + "\n\nREPAIR NOTE: your previous ARCHITECTURE.md reply was "
               "missing these required section headings: "
               + ", ".join(missing)
@@ -2659,7 +2919,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
 
     # Stage 2 - tasks.json
     raw = chat(build_tasks_prompt(
-        arch, transcript, existing_context=existing_context, layers=layers))
+        arch, transcript, existing_context=existing_context,
+        layers=layers, implicit_needs=implicit_needs))
     manifest = extract_fenced_json(raw)
     if manifest is None:
         return (False, None,
@@ -2672,7 +2933,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
 
     # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
     raw = chat(build_tests_prompt(
-        arch, manifest, existing_context=existing_context, layers=layers))
+        arch, manifest, existing_context=existing_context, layers=layers,
+        implicit_needs=implicit_needs))
     blocks = extract_file_blocks(raw)
     if not blocks:
         return (False, manifest,

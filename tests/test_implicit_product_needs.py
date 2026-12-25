@@ -270,7 +270,7 @@ def test_explicit_implicit_needs_override_and_empty():
     needs = {cat: ["MARKER-C4 " + cat]
              for cat in ac.IMPLICIT_NEED_CATEGORIES}
     prompt = ac.build_architecture_prompt("idea", implicit_needs=needs)
-    assert "marker-c4 universal accessibility" in prompt.lower()
+    assert "marker-c4 universal_accessibility" in prompt.lower()
     empty = {cat: [] for cat in ac.IMPLICIT_NEED_CATEGORIES}
     prompt2 = ac.build_architecture_prompt("idea", implicit_needs=empty)
     assert "<implicit_product_needs>" not in prompt2
@@ -279,6 +279,8 @@ def test_explicit_implicit_needs_override_and_empty():
 def test_builders_derive_standalone():
     prompt = ac.build_architecture_prompt(None)
     assert "<implicit_product_needs>" in prompt
+    prompt_bare = ac.build_architecture_prompt(["a bare string turn"])
+    assert "<implicit_product_needs>" in prompt_bare
     prompt3 = ac.build_tests_prompt("a puzzle game board", {})
     assert "sprites" in prompt3
 
@@ -297,6 +299,18 @@ def test_compile_project_injects_needs_into_all_stages(tmp_path):
         assert "<implicit_product_needs>" in prompt
 
 
+def test_compile_repair_prompt_carries_needs(tmp_path):
+    chat = FakeChat(["```markdown\n# Only\n\n## Overview\nthin\n```",
+                     "```markdown\n" + ARCH_MD + "```",
+                     "```json\n" + json.dumps(make_manifest()) + "```",
+                     '<file path="tests/test_core.py">\n'
+                     + CLEAN_TEST_SRC + "</file>"])
+    ok, _manifest, errors, _written = ac.compile_project(
+        {}, "demo idea", str(tmp_path / "w"), chat, FakeRun())
+    assert ok is True and not errors
+    assert "<implicit_product_needs>" in chat.prompts[1]
+
+
 def test_compile_project_honors_vision_non_goals(tmp_path):
     target = tmp_path / "workspace"
     target.mkdir(parents=True)
@@ -309,7 +323,10 @@ def test_compile_project_honors_vision_non_goals(tmp_path):
     assert ok is True and not errors
     low = chat.prompts[0].lower()
     assert "<implicit_product_needs>" in low
-    assert "high contrast mode, off" not in low
+    # The accessibility category is emptied by the VISION.md non-goal;
+    # the other categories (and their items) still ride the block.
+    assert "universal accessibility:" not in low
+    assert "lifecycle and navigation:" in low
     assert "clean launch" in low
 
 

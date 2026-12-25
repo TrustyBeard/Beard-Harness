@@ -299,3 +299,24 @@ them.
 - **Onboarding.** A brand-new project is walked through all four
   sections in plain language; an imported project's README-seeded
   draft is confirmed or refined with you before building.
+
+## 19. Implicit product needs & the accessibility expander (T59)
+
+- **Table-stakes by default.** Users describe features, not
+  fundamentals — so the compiler infers the implicit product needs
+  every program must ship anyway: clean launch/exit/reset lifecycle,
+  every control wired to input with immediate feedback, safe state
+  persistence and recovery, and the universal accessibility,
+  screen-reader, and ergonomics baseline of BASE_ARCHITECTURE.md §10.
+- **Confirm before locking.** The Architect's discovery dialogue
+  ends with a one-or-two-sentence plain-English confirmation of the
+  inferred behaviors and built-in accessibility defaults before the
+  plan is locked, dropping anything the project's VISION.md Explicit
+  Non-Goals exclude.
+- **Enforced at every stage.** Stage 1 designs for every inferred
+  need, Stage 2 guarantees at least one ticket per category, and
+  Stage 3 writes failing-first red tests for each item — all carried
+  by an `<implicit_product_needs>` block injected into every prompt.
+- **Static audit.** `write_guard.audit_ui_accessibility_and_wiring`
+  polices generated UI text for unlabelled buttons, missing `alt`,
+  code-like `aria-label`s, dead buttons, and sub-12px fonts.

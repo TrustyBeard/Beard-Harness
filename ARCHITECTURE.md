@@ -1151,6 +1151,48 @@ headings, and the two-click approve-then-build friction.
   verbatim T53/T47 shapes; the final `boa.clip` bound and the T54
   proportional scaling are unchanged.
 
+### 14.14 Implicit product needs & universal accessibility expander (T59)
+
+- **Base-layer accessibility rule.** `BASE_ARCHITECTURE.md` §10 makes
+  the universal accessibility, screen-reader, and ergonomics baseline a
+  default for every generated program (GUI/web/PWA/CLI): semantic
+  landmarks and logical headings, natural conversational control labels
+  (e.g. "High contrast mode, off" — never raw IDs or snake_case),
+  `alt`/`aria-hidden` discipline, `aria-live` status announcements,
+  >=16px defaults with a high-contrast toggle, >=44x44px spaced
+  targets, full keyboard navigation, reduced-motion respect, and CLI
+  `--help`/`NO_COLOR` ergonomics — shipped automatically even when the
+  user never mentions accessibility, unless the project's VISION.md
+  Explicit Non-Goals exclude it.
+- **Implicit needs inference.** `architect_compiler.infer_implicit_product_needs(goal_text, vision_md, chat_fn)` returns the
+  table-stakes needs the user never stated across four categories
+  (`IMPLICIT_NEED_CATEGORIES`: lifecycle/navigation, end-to-end
+  interactive wiring, state persistence/recovery, universal
+  accessibility). `chat_fn` is the injectable JSON LLM seam; malformed
+  replies and exceptions degrade to a deterministic archetype fallback
+  (game/CLI/form goal keywords), and a VISION.md Explicit Non-Goal
+  mentioning a category's triggers empties that whole category
+  (scope-guard `_vision_section_body` precedent).
+- **Stage injection.** `compile_project` computes the needs once
+  (transcript goal + target VISION.md) and passes them to every
+  builder call; each Stage 1-3 prompt carries an
+  `<implicit_product_needs>` block plus its enforcement sentence
+  (design-for-every-item, at-least-one-ticket-per-category,
+  failing-first-red-tests-before-implementation). Builders
+  self-derive when `implicit_needs=None`, so standalone calls stay
+  complete. `ARCHITECT_SYSTEM_PROMPT` gains one plain-English cue —
+  inserted strictly between the discovery and consensus paragraphs —
+  to confirm the inferred behaviors and accessibility defaults with
+  the user before locking the plan; every frozen framing/ordering pin
+  is untouched.
+- **Static UI audit.** `write_guard.audit_ui_accessibility_and_wiring(html_text)` is a pure, never-raising
+  regex audit of generated UI text: unlabelled buttons, `<img>` without
+  `alt`, code-like `aria-label` values (snake_case/camelCase/SCREAMING),
+  dead buttons (no onclick/data-action/form/submit wiring), and
+  sub-12px font sizes. It ships as a public API with no runtime call
+  site this ticket (dashboard.py intentionally untouched); prompt-level
+  enforcement keeps the frozen validators unchanged.
+
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
 ### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)

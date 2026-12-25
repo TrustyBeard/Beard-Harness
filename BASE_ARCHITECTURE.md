@@ -123,3 +123,37 @@ weaken them.
   caching/queue decoupling (Redis and workers), idempotent APIs,
   read/write separation readiness, and explicit schema/partitioning
   notes in ARCHITECTURE.md.
+
+## 10. Universal Accessibility, Screen Readers & Ergonomics
+
+- Every generated program - GUI, web/PWA, or CLI - ships with sensible
+  accessibility, natural screen-reader tagging, and ergonomic defaults
+  automatically, even when the user never mentions accessibility, unless
+  the project's VISION.md Explicit Non-Goals exclude it.
+- **Natural screen-reader parsing (buttons, images & text):** semantic
+  HTML landmarks (`<main>`, `<header>`, `<nav>`, `<button>`, `<label>`,
+  logical `<h1>`-`<h3>` order); natural conversational descriptions on
+  every interactive control - an `aria-label` or visible text stating
+  action + state, e.g. "High contrast mode, off" (never raw IDs or
+  snake_case codes); descriptive `alt` text on meaningful images and
+  tiles, with `alt=""` / `aria-hidden="true"` on purely decorative
+  visuals so screen readers skip noise smoothly; `aria-live="polite"`
+  announcements for dynamic status changes.
+- **Visual comfort & non-color cues:** high-contrast legibility and
+  readable defaults (font size >= 16px in web/UI), an accessible
+  text-size / high-contrast toggle for visual apps, and color always
+  paired with labels, shapes, or patterns - never color alone.
+- **Motor & input ergonomics:** generous click/touch targets
+  (>= 44x44px with spacing), full keyboard navigation (Tab,
+  Enter/Space, Escape), and responsive layouts across desktop and
+  tablet viewports.
+- **User-controlled pacing:** respect reduced-motion preferences and
+  avoid forced timers or auto-clearing states unless explicitly
+  requested.
+- **CLI ergonomics:** clear `--help`, plain-English error messages, and
+  `NO_COLOR` support for terminal apps.
+- The build polices this statically:
+  `write_guard.audit_ui_accessibility_and_wiring` flags unlabelled
+  buttons, `<img>` tags without `alt`, code-like `aria-label` values,
+  dead buttons without click/submit/form wiring, and sub-12px font
+  sizes in generated UI files.
