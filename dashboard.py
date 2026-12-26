@@ -217,6 +217,13 @@ I18N_CATALOG = {
         "doctor_btn": "Check System Setup",
         "doctor_running": "Running system checks...",
         "doctor_fail": "System check failed - run setup.sh or harness.py --doctor for details.",
+        "adopt_btn": "Adopt Existing Project",
+        "adopt_running": "Adopting project...",
+        "adopt_fail": "Adoption failed - check the project folder and try again.",
+        "readiness_title": "Project Readiness Score",
+        "readiness_sub": "How build-ready the pointed project folder is",
+        "readiness_refresh": "Refresh Score",
+        "readiness_fail": "Score unavailable - the target folder could not be read.",
     },
     "de": {
         "lang_label": "Sprache",
@@ -315,6 +322,13 @@ I18N_CATALOG = {
         "doctor_btn": "Systemeinrichtung prüfen",
         "doctor_running": "Systemprüfungen laufen...",
         "doctor_fail": "Systemprüfung fehlgeschlagen - setup.sh oder harness.py --doctor ausführen.",
+        "adopt_btn": "Bestehendes Projekt übernehmen",
+        "adopt_running": "Projekt wird übernommen...",
+        "adopt_fail": "Übernahme fehlgeschlagen - Projektordner prüfen und erneut versuchen.",
+        "readiness_title": "Projektbereitschaft",
+        "readiness_sub": "Wie build-bereit der gewählte Projektordner ist",
+        "readiness_refresh": "Wert aktualisieren",
+        "readiness_fail": "Wert nicht verfügbar - Projektordner nicht lesbar.",
     },
     "es": {
         "lang_label": "Idioma",
@@ -413,6 +427,13 @@ I18N_CATALOG = {
         "doctor_btn": "Comprobar configuración del sistema",
         "doctor_running": "Ejecutando comprobaciones del sistema...",
         "doctor_fail": "La comprobación del sistema falló - ejecuta setup.sh o harness.py --doctor.",
+        "adopt_btn": "Adoptar proyecto existente",
+        "adopt_running": "Adoptando proyecto...",
+        "adopt_fail": "Adopción fallida - revisa la carpeta del proyecto e inténtalo de nuevo.",
+        "readiness_title": "Puntuación de preparación del proyecto",
+        "readiness_sub": "Qué tan listo para compilar está la carpeta de proyecto",
+        "readiness_refresh": "Actualizar puntuación",
+        "readiness_fail": "Puntuación no disponible - la carpeta de destino no se pudo leer.",
     },
 }
 GPU_TIMEOUT_SEC = 5
@@ -1179,6 +1200,35 @@ def _chat_send_with_role(messages, role, target_path=None):
     if has_role:
         return fn(messages, role)
     return fn(messages)
+
+
+def architect_adopt(payload):
+    """T69 (§19) default adopt seam: zero-transcript adoption routed
+    through adopt_existing_project (worktree + agent/compile-* branch,
+    backup, stale-config guard, merge)."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target_path = os.path.expanduser(str(payload.get("target_path") or "").strip())
+    if not target_path:
+        raise ValueError("missing target_path")
+    try:
+        cfg = _load_config_file()
+    except Exception:
+        cfg = _default_config()
+
+    def _chat(prompt, **kwargs):
+        msgs = ([{"role": "user", "content": prompt}]
+                if isinstance(prompt, str)
+                else list(prompt) if isinstance(prompt, list)
+                else [{"role": "user", "content": str(prompt)}])
+        return _planner_chat_completion(cfg, msgs)
+
+    adopt = getattr(_architect_compiler_module, "adopt_existing_project", None)
+    run_cmd = getattr(_architect_compiler_module, "default_run_cmd", None)
+    if not callable(adopt) or not callable(run_cmd):
+        raise RuntimeError("adopt_existing_project unavailable")
+    result = adopt(target_path, _chat, run_cmd=run_cmd)
+    return result if isinstance(result, dict) else {"ok": False, "result": result}
 
 
 def architect_compile(payload):
@@ -2357,6 +2407,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       <div id="analytics-grid" class="kpi-grid"></div>
     </section>
 
+    <section id="readiness-card" class="card">
+      <h2>
+        <span data-i18n="readiness_title">Project Readiness Score</span>
+        <span class="muted" data-i18n="readiness_sub">How build-ready the pointed project folder is</span>
+      </h2>
+      <div id="readiness-score" class="kpi-grid"></div>
+      <div class="row" style="margin-top:8px;">
+        <button class="secondary" data-i18n="readiness_refresh" onclick="refreshHealthScore()">Refresh Score</button>
+      </div>
+    </section>
+
     <section class="card">
       <h2>
         <span data-i18n="your_tasks">Your Tasks</span>
@@ -2533,6 +2594,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           <button id="compile-btn" class="primary" data-i18n="build_project_files" onclick="compileProject()">Build Project Files</button>
           <button id="publish-blueprints-btn" class="secondary" data-i18n="publish_blueprints" onclick="publishBlueprints()">Publish Blueprints</button>
           <div id="compile-output" class="status-box"></div>
+          <button id="adopt-btn" class="secondary" data-i18n="adopt_btn" onclick="adoptProject()">Adopt Existing Project</button>
+          <div id="adopt-output" class="status-box"></div>
           <details id="custom-arch-block">
             <summary data-i18n="project_rules">Project Rules (optional)</summary>
             <div class="field">
@@ -3007,6 +3070,36 @@ function doUndoMerge() {
     .catch(function (e) {
       out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
     });
+}
+
+async function adoptProject() {
+  const out = document.getElementById("adopt-output");
+  const btn = document.getElementById("adopt-btn");
+  const targetInput = document.getElementById("compile-target");
+  const target = targetInput ? targetInput.value : "";
+  if (btn) btn.disabled = true;
+  if (out) out.textContent = t("adopt_running");
+  try {
+    const resp = await fetch("/api/architect/adopt", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({target_path: target})});
+    const data = await resp.json();
+    if (out) out.textContent = data.ok ? "Adopted: " + (data.mode || "") + (data.merged ? " (merged)" : "") : (data.error || t("adopt_fail"));
+  } catch (err) {
+    if (out) out.textContent = t("adopt_fail");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshHealthScore() {
+  const grid = document.getElementById("readiness-score");
+  if (grid) grid.textContent = "...";
+  try {
+    const resp = await fetch("/api/health-score");
+    const data = await resp.json();
+    if (grid) grid.textContent = data.ok ? "Score: " + data.score + " / 100" : t("readiness_fail");
+  } catch (err) {
+    if (grid) grid.textContent = t("readiness_fail");
+  }
 }
 
 async function checkSystemSetup() {
@@ -4096,7 +4189,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/queue/reorder", "/api/merge", "/api/merge/rollback",
                     "/api/visual-qa/run", "/api/visual-qa/stop",
                     "/api/doctor", "/api/models/discover",
-                    "/api/models/apply-preset"):
+                    "/api/models/apply-preset",
+                    "/api/architect/adopt"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -4105,6 +4199,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             })
             return
         root = getattr(self.server, "root_dir", Path.cwd())
+        if path == "/api/health-score":
+            qs = parse_qs(parsed.query)
+            raw_target = (qs.get("target") or [str(root)])[0]
+            import harness
+            self._send_json(200,
+                            harness.score_project_health(
+                                os.path.expanduser(str(raw_target))))
+            return
         if path == "/":
             self._send_html(200, index_html())
         elif path == "/api/state":
@@ -4282,6 +4384,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(200, reply)
             else:
                 self._send_json(200, {"reply": reply})
+            return
+        if path == "/api/architect/adopt":
+            payload = self._read_json_body()
+            target = (payload.get("target_path")
+                      if isinstance(payload, dict) else None)
+            if not isinstance(target, str) or not target.strip():
+                self._send_json(400, {"error": "target_path required",
+                                      "status": 400})
+                return
+            try:
+                result = architect_adopt(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
             return
         if path == "/api/architect/compile":
             payload = self._read_json_body()

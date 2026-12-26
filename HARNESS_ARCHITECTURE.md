@@ -566,3 +566,24 @@ regression safety net without per-ticket full-suite overhead. T67
   sections A-F) + the `setup.sh` registration check grown into
   `tests/test_repo_cleanup.py`; native trace coverage: 100% of added
   executable lines.
+
+## 28. T69 - Project adoption, stale-config guard, bounded docs context, readiness score
+
+- **Scope.** `architect_compiler.py` (`adopt_existing_project` +
+  `_top_context_role`, `guard_stale_target_config` + `_stale_get` +
+  `STALE_LIMIT_PATHS`, continuation wiring before `prepare_target`,
+  `_docs_context_cap` + `docs_md` in `load_existing_context` +
+  `<docs>` blocks in `_existing_context_block`/`studio_context_block`,
+  `import time`), `harness.py` (`score_project_health` +
+  `_deep_traced_coverage` + `_health_read`/`_HEALTH_*` constants),
+  `dashboard.py` (`architect_adopt` seam, `POST /api/architect/adopt` +
+  `GET /api/health-score`, Studio adopt button + Monitor readiness card +
+  `adopt_*`/`readiness_*` i18n), `config.py` (`context.docs_max_chars`
+  seed + validation), `harness_config.example.json` mirror,
+  `ARCHITECTURE.md` §19 + `HARNESS_ARCHITECTURE.md` §28 docs.
+- **Guard semantics.** A target config exceeding host limits (or
+  malformed/unreadable) is backed up to `.harness_backups/` and removed;
+  within-limit configs are untouched; the guard never raises.
+- **Suite.** `tests/test_adopt_and_health_score.py` (25 tests across
+  sections A-G); native trace coverage: 100% of 294 added executable
+  lines; full suite 1234 passed / 0 failed / 0 skipped.

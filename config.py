@@ -92,6 +92,7 @@ DEFAULT_CONFIG = {
     "context": {
         "default_docs": ["ARCHITECTURE.md", "docs/API_SPECS.md", "LESSONS.md"],
         "extra_context_globs": [],
+        "docs_max_chars": 8000,  # T69 (§19): <docs> section cap
         "repo_map": {"enabled": True, "max_chars": 12000, "include_globs": ["*.py"],
                      "exclude_dirs": [".venv", ".git", "__pycache__", "build", "dist"]},
     },
@@ -248,6 +249,9 @@ def _validate_config(cfg):
         val = ctx.get(key)
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             errs.append(f"context.{key} must be a list of strings")
+    # T69 (§19): the <docs> cap is a strict positive int like repo_map.max_chars.
+    if not _is_int(ctx.get("docs_max_chars")) or ctx.get("docs_max_chars", 0) <= 0:
+        errs.append("context.docs_max_chars must be an int > 0")
     rm = ctx.get("repo_map", {})
     if not isinstance(rm, dict):
         errs.append("context.repo_map must be an object")

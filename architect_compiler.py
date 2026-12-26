@@ -15,6 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import config
@@ -268,6 +269,15 @@ def _render_transcript(transcript) -> str:
     return "\n".join(lines)
 
 
+def _docs_context_cap():
+    """T69 (§19): the <docs> section cap - context.docs_max_chars from the
+    seed config (8000); falls back to 8000 if absent/unusable."""
+    ctx = config.DEFAULT_CONFIG.get("context")
+    cap = ctx.get("docs_max_chars") if isinstance(ctx, dict) else None
+    return cap if (isinstance(cap, int) and not isinstance(cap, bool)
+                   and cap > 0) else 8000
+
+
 def _existing_context_block(existing_context):
     """Render existing-artifact context for incremental prompts, or ''."""
     if not isinstance(existing_context, dict) or not existing_context:
@@ -281,6 +291,9 @@ def _existing_context_block(existing_context):
         parts.append(f"<repo_map>\n{existing_context['repo_map']}\n</repo_map>")
     if existing_context.get("lessons_md"):
         parts.append(f"<lessons>\n{boa.clip(existing_context['lessons_md'], 9000, 0)}\n</lessons>")
+    # T69 (§19): bounded <docs> section - only when docs/*.md exists.
+    if existing_context.get("docs_md"):
+        parts.append(f"<docs>\n{boa.clip(existing_context['docs_md'], _docs_context_cap(), 0)}\n</docs>")
     if not parts:
         return ""
     return ("\n\nEXISTING PROJECT - extend, do not overwrite from scratch:\n"
@@ -1554,6 +1567,14 @@ def load_existing_context(target_dir):
             ctx["tasks_json"] = json.loads((root / "tasks.json").read_text(encoding="utf-8"))
         if (root / "LESSONS.md").is_file():
             ctx["lessons_md"] = (root / "LESSONS.md").read_text(encoding="utf-8")
+        # T69 (§19): docs/*.md ride the existing context only when the
+        # target actually carries them (the <docs> section stays gated).
+        docs_dir = root / "docs"
+        if docs_dir.is_dir():
+            docs_parts = [p.read_text(encoding="utf-8")
+                          for p in sorted(docs_dir.glob("*.md"))]
+            if docs_parts:
+                ctx["docs_md"] = "\n\n".join(docs_parts)
     except (OSError, ValueError):
         pass
     repo_map = build_repo_map(root)
@@ -2130,6 +2151,13 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
         parts.append("<lessons>\n"
                      + _section_clip(_STUDIO_LESSONS_CLIP, ctx["lessons_md"])
                      + "\n</lessons>")
+    # T69 (§19): the docs section rides only when the target carries
+    # docs/*.md (load_existing_context -> docs_md), bounded by
+    # context.docs_max_chars; doc-less targets keep the frozen bytes.
+    if isinstance(ctx.get("docs_md"), str) and ctx["docs_md"].strip():
+        parts.append("<docs>\n"
+                     + boa.clip(ctx["docs_md"], _docs_context_cap(), 0)
+                     + "\n</docs>")
     # T53 (§14.8): clip the chat rule layers (base/harness) so the Studio
     # context stays bounded as the rule docs grow; the wrapper tags ride
     # along, so rule presence is unaffected. Compile prompts keep full
@@ -2815,6 +2843,71 @@ def _prune_worktree(source_dir, run_cmd):
         pass
 
 
+# ---------------------------------------------------------------------------
+# T69 (§19): stale target-config guard.
+# ---------------------------------------------------------------------------
+
+STALE_LIMIT_PATHS = (
+    ("backend", "max_tickets_per_session"),
+    ("context", "repo_map", "max_chars"),
+    ("context", "docs_max_chars"),
+)
+
+
+def _stale_get(cfg, path):
+    """Walk a nested dict path; None at the first non-dict link."""
+    node = cfg
+    for key in path:
+        node = node.get(key) if isinstance(node, dict) else None
+    return node
+
+
+def guard_stale_target_config(target_dir, host_cfg):
+    """T69 (§19): a target ``harness_config.json`` whose limits EXCEED the
+    host config's (backend.max_tickets_per_session, context.repo_map.max_chars,
+    context.docs_max_chars, roles.<r>.context_window) - or one that is not a
+    JSON object - is stale: back it up under ``.harness_backups/`` and remove
+    it so the host config governs. Within-limit configs stay untouched."""
+    result = {"ok": True, "guarded": False, "backup": None, "reasons": []}
+    target = Path(str(target_dir))
+    cfg_path = target / "harness_config.json"
+    if not cfg_path.is_file():
+        return result
+    try:
+        text = cfg_path.read_text(encoding="utf-8")
+    except OSError:
+        return result
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        raw = None
+    if not isinstance(raw, dict):
+        result["reasons"].append("target config is not a JSON object")
+    limit_paths = list(STALE_LIMIT_PATHS)
+    limit_paths.extend(("roles", name, "context_window")
+                       for name in config.REQUIRED_ROLES)
+    for path in limit_paths:
+        target_val = _stale_get(raw if isinstance(raw, dict) else {}, path)
+        host_val = _stale_get(host_cfg, path)
+        if (isinstance(target_val, int) and not isinstance(target_val, bool)
+                and isinstance(host_val, int)
+                and not isinstance(host_val, bool)
+                and target_val > host_val):
+            result["reasons"].append(
+                "%s %d exceeds host %d"
+                % (".".join(path), target_val, host_val))
+    if not result["reasons"]:
+        return result
+    backups = target / ".harness_backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    backup_path = backups / ("harness_config.%d.bak" % int(time.time()))
+    backup_path.write_text(text, encoding="utf-8")
+    cfg_path.unlink()
+    result["guarded"] = True
+    result["backup"] = str(backup_path)
+    return result
+
+
 def compile_project_continuation(cfg, transcript, target_dir, chat,
                                  run_cmd=None, custom_rules=None):
     """Continue an existing project: backup, branch, compile, merge.
@@ -2826,6 +2919,9 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
     source, branch, backup_dir, backed_up, merged.
     """
     run = run_cmd or default_run_cmd
+    # T69 (§19): a target config exceeding host limits (or malformed) is
+    # stale - back it up and remove it so the host config governs.
+    guard_stale_target_config(target_dir, cfg)
     prepared = prepare_target(target_dir, run_cmd=run)
     if not prepared.get("ok"):
         return {"ok": False, "manifest": None,
@@ -2913,6 +3009,40 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
 
 
 continue_project = compile_project_continuation
+
+
+def _top_context_role(cfg):
+    """T69 (§19): the highest-context usable role - the role declaring the
+    largest positive int context_window; None when no role declares one."""
+    roles = cfg.get("roles") if isinstance(cfg, dict) else None
+    if not isinstance(roles, dict):
+        return None
+    best_role, best_window = None, None
+    for role_name in sorted(roles):
+        role = roles.get(role_name)
+        window = role.get("context_window") if isinstance(role, dict) else None
+        usable = (isinstance(window, int) and not isinstance(window, bool)
+                  and window > 0)
+        if usable and (best_window is None or window > best_window):
+            best_role, best_window = role_name, window
+    return best_role
+
+
+def adopt_existing_project(target_dir, chat, run_cmd=None):
+    """T69 (§19): zero-transcript adoption of an existing project.
+
+    Guards a stale target config, then runs the continuation pipeline
+    (prepare_target worktree on agent/compile-*, backup, compile, merge)
+    with an EMPTY transcript so the target's existing artifacts - not a
+    chat history - drive the compile. The injected chat callable is the
+    recording seam: tests capture every stage prompt. Returns the
+    continuation result plus the highest-context role name ("role")."""
+    cfg = config.load_config()
+    result = compile_project_continuation(cfg, [], str(target_dir), chat,
+                                          run_cmd=run_cmd)
+    if isinstance(result, dict):
+        result["role"] = _top_context_role(cfg)
+    return result
 
 
 _EXPAND_CLIP = 8000

@@ -2477,6 +2477,162 @@ def main(repo_root=None, config_path=None):
 
 
 # ---------------------------------------------------------------------------
+# T69 (§19): Project Readiness Score (score_project_health).
+# ---------------------------------------------------------------------------
+
+_HEALTH_EXCLUDE_DIRS = frozenset({".venv", ".git", "__pycache__", ".worktrees",
+                                  ".harness_backups", ".harness_attempts",
+                                  "node_modules", "build", "dist"})
+_HEALTH_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import|import\s+([A-Za-z_][A-Za-z0-9_.]*))", re.M)
+
+
+def _health_read(path):
+    """Read text for scoring; any OSError -> '' (never raises)."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def score_project_health(target_dir, deep=False):
+    """T69 (§19): Project Readiness Score for a target checkout.
+
+    Weighted components: pairing 30 (tests/test_<name>.py paired with a
+    <name>.py source stem; vacuously full when no tests exist),
+    ast_hygiene 30 (ast.parse ratio), graph_integrity 20 (bare-local +
+    dotted imports resolve on disk; vacuously full), gitignore 20
+    (non-empty .gitignore). deep=True additionally folds in a traced
+    coverage signal: when the target carries .venv/bin/python + tests/,
+    its suite runs under the trace snippet and the executed-line
+    fraction blends in (score = round(base * 0.8 + traced * 0.2));
+    when the signal is unmeasurable the base score stands. A missing
+    target scores ok=False with zeros. Never raises."""
+    target = Path(str(target_dir))
+    empty = {"pairing": 0, "ast_hygiene": 0, "graph_integrity": 0,
+             "gitignore": 0}
+    if not target.is_dir():
+        return {"ok": False, "score": 0, "base_score": 0,
+                "components": empty, "traced_coverage": None,
+                "deep": bool(deep), "target": str(target)}
+    py_files = []
+    test_files = []
+    for dirpath, dirnames, filenames in os.walk(str(target)):
+        dirnames[:] = sorted(name for name in dirnames
+                             if name not in _HEALTH_EXCLUDE_DIRS)
+        is_tests = os.path.relpath(dirpath, str(target)) == "tests"
+        for name in sorted(filenames):
+            if name.endswith(".py"):
+                path = Path(dirpath) / name
+                py_files.append(path)
+                if is_tests and name.startswith("test_"):
+                    test_files.append(path)
+    source_stems = {p.stem for p in py_files if p not in test_files}
+    if not test_files:
+        pairing = 30
+    else:
+        paired = sum(1 for t in test_files
+                     if t.stem[len("test_"):] in source_stems)
+        pairing = int(round(30 * paired / len(test_files)))
+    parseable = 0
+    for path in py_files:
+        try:
+            ast.parse(_health_read(path))
+            parseable += 1
+        except SyntaxError:
+            pass
+    ast_score = (30 if not py_files
+                 else int(round(30 * parseable / len(py_files))))
+    local_names = {p.stem for p in py_files}
+    imports_total = 0
+    imports_ok = 0
+    for path in py_files:
+        for match in _HEALTH_IMPORT_RE.finditer(_health_read(path)):
+            name = match.group(1) or match.group(2)
+            parts = name.split(".")
+            if len(parts) > 1:
+                imports_total += 1
+                rel = target.joinpath(*parts)
+                if (Path(str(rel) + ".py").is_file()
+                        or (rel / "__init__.py").is_file()):
+                    imports_ok += 1
+            elif name in local_names:
+                imports_total += 1
+                imports_ok += 1
+    graph_score = (20 if not imports_total
+                   else int(round(20 * imports_ok / imports_total)))
+    gitignore_score = 20 if _health_read(target / ".gitignore").strip() else 0
+    base = pairing + ast_score + graph_score + gitignore_score
+    traced = None
+    if deep:
+        traced = _deep_traced_coverage(target)
+    score = (int(round(base * 0.8 + traced * 0.2)) if traced is not None
+             else base)
+    return {"ok": True, "score": score, "base_score": base,
+            "components": {"pairing": pairing, "ast_hygiene": ast_score,
+                           "graph_integrity": graph_score,
+                           "gitignore": gitignore_score},
+            "traced_coverage": traced, "deep": bool(deep),
+            "target": str(target)}
+
+
+def _deep_traced_coverage(target):
+    """T69 (§19) deep fold: traced executed-line fraction for a target
+    checkout through its own .venv/bin/python; None when the signal is
+    unmeasurable (no venv machinery, no tests, or no sentinel payload)."""
+    python_bin = Path(str(target)) / ".venv" / "bin" / "python"
+    tests_dir = Path(str(target)) / "tests"
+    if not python_bin.is_file() or not tests_dir.is_dir():
+        return None
+    cmd = [str(python_bin), "-c", _COVERAGE_SNIPPET, "-q",
+           "-p", "no:cacheprovider", str(tests_dir)]
+    try:
+        result = subprocess.run(cmd, cwd=str(target), text=True,
+                                capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    output = (result.stdout or "") + (result.stderr or "")
+    payload = None
+    for line in output.splitlines():
+        if line.startswith(_COV_SENTINEL):
+            payload = line[len(_COV_SENTINEL):]
+            break
+    try:
+        covered = json.loads(payload) if payload else None
+    except ValueError:
+        covered = None
+    if not isinstance(covered, dict):
+        return None
+    executed_total = 0
+    covered_total = 0
+    for dirpath, dirnames, filenames in os.walk(str(target)):
+        dirnames[:] = [name for name in dirnames
+                       if name not in _HEALTH_EXCLUDE_DIRS]
+        for name in filenames:
+            if not name.endswith(".py"):
+                continue
+            path = Path(dirpath) / name
+            cov = None
+            for key in (os.path.realpath(str(path)), str(path),
+                        str(path.resolve())):
+                if key in covered:
+                    cov = covered[key]
+                    break
+            if cov is None:
+                continue  # the traced run never saw this file
+            content = _health_read(path)
+            skip = _nonexec_lines(content)
+            cov_set = set(cov)
+            for ln_no in range(1, len(content.splitlines()) + 1):
+                if ln_no in skip:
+                    continue
+                executed_total += 1
+                if ln_no in cov_set:
+                    covered_total += 1
+    if executed_total <= 0:
+        return None
+    return round(100.0 * covered_total / executed_total, 1)
+# ---------------------------------------------------------------------------
 # T68 (§18): one-shot environment diagnostics (run_doctor / --doctor).
 # Mirrors BASE_ARCHITECTURE.md §15 (startup binary checks with install
 # hints) - plain-English per-check statuses, injected seams, never raises.

@@ -110,6 +110,7 @@
       "LESSONS.md"
     ],
     "extra_context_globs": [],
+    "docs_max_chars": 8000,
     "repo_map": {
       "enabled": true,
       "max_chars": 12000,
