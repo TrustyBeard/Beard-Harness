@@ -486,3 +486,30 @@ in the queue runner). T64 (ARCHITECTURE.md §6 item 7 + §8.2 item 3 +
 - **Docs.** ARCHITECTURE.md §6 item 7, §8.2 item 3 and §13.3 amended +
   §14.17 added; HARNESS_ARCHITECTURE.md §24 (this section); tasks.json
   T64 flipped pending -> done with the result note.
+
+## 25. T65 - Incremental checkpoints & the seamless compile-to-queue handoff
+
+Mid-build interruptions used to lose completed ticket progress and the
+compile-to-queue handoff needed manual steps. T65 (ARCHITECTURE.md
+§14.18) closes the gaps:
+
+- **Per-ticket checkpoint commits.** `run_overnight_pass` (extracted
+  from `main()`, behavior-identical) hands the live manifest through
+  `execute_ticket` into `commit_scope`; every verify-pass commit marks
+  the ticket `done`, flushes `tasks.json` atomically and stages it in
+  the same `git add` as the scope files. Frozen callers keep the
+  byte-identical legacy shape.
+- **Sub-step checkpoints.** `_run_substeps` commits each passing
+  sub-step (`checkpoint: <id>_sN`) and resets to the last checkpoint
+  after a failure, so retries never wipe earlier passing code.
+- **Sanitized handoff.** `sanitize_machine_facts` (write_guard
+  patterns) cleans the generated `ARCHITECTURE.md` and the approved-plan
+  artifact; `merge_completed_build` sanitizes a legacy dirty artifact
+  in place before the §15.4 hygiene gate.
+- **Branch preference + auto-queue.** `_pick_build_branch` prefers
+  `agent/overnight-*` over `agent/compile-*` (frozen fallback intact);
+  `compileProject()` auto-invokes `enqueueProject()` for `queue_runner`.
+- **Suite.** `tests/test_incremental_checkpoints.py` (21 tests) covers
+  checkpoint ordering + survival, the atomic done-flush, sub-step
+  rollback, sanitization, branch preference and the one-click handoff;
+  native trace coverage: 100% of the 149 added executable lines.

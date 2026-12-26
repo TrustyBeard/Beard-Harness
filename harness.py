@@ -335,19 +335,38 @@ def run_scoped_verify(wt_dir, ticket, timeout=180):
                    env=verify_env(wt_dir), timeout=timeout)
 
 
-def commit_scope(wt_dir, ticket, message=None, timeout=180):
-    """Stage only the ticket's scope_files and commit them (path-scoped)."""
-    add_rc, add_out = run_cmd(["git", "add", "--", *ticket["scope_files"]], cwd=wt_dir, timeout=timeout)
+def commit_scope(wt_dir, ticket, message=None, timeout=180,
+                 manifest_data=None, result_summary=""):
+    """Stage only the ticket's scope_files and commit them (path-scoped).
+
+    T65 (§14.18): when ``manifest_data`` is handed through from the
+    overnight pass (execute_ticket), the ticket is marked ``done`` with
+    its clipped result summary, ``wt_dir/tasks.json`` is rewritten
+    atomically, and tasks.json rides in the SAME ``git add`` as the
+    scope files - one atomic per-ticket checkpoint commit, so an
+    interruption, thermal stop or reboot can never lose completed
+    ticket progress. Frozen callers that pass no manifest keep the
+    byte-identical legacy shape.
+    """
+    stage_files = list(ticket["scope_files"])
+    if manifest_data is not None:
+        ticket["status"] = "done"
+        ticket["result"] = str(result_summary)[-2000:]
+        atomic_write(Path(wt_dir) / "tasks.json",
+                     json.dumps(manifest_data, indent=2))
+        if "tasks.json" not in stage_files:
+            stage_files.append("tasks.json")
+    add_rc, add_out = run_cmd(["git", "add", "--", *stage_files], cwd=wt_dir, timeout=timeout)
     if add_rc != 0:
         return False, f"git add failed: {add_out}"
     staged_rc, _ = run_cmd(["git", "diff", "--cached", "--quiet"], cwd=wt_dir, timeout=timeout)
     if staged_rc == 0:
-        return True, f"already committed on HEAD ({', '.join(ticket['scope_files'])})"
+        return True, f"already committed on HEAD ({', '.join(stage_files)})"
     msg = message or f"agent({ticket['id']}): {ticket['title']}"
     commit_rc, commit_out = run_cmd(["git", "commit", "-m", msg], cwd=wt_dir, timeout=timeout)
     if commit_rc != 0:
         return False, f"git commit failed: {commit_out}"
-    return True, f"committed {', '.join(ticket['scope_files'])}"
+    return True, f"committed {', '.join(stage_files)}"
 
 
 def extract_doc_paths(spec_refs, cfg):
@@ -861,7 +880,7 @@ def _line_coverage_gate(wt_dir, ticket, cfg, runner, coverage_runner=None):
                   "covered" % total_req)
 
 
-def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
+def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
     """Frozen contract (T5): (ok, detail, attempts) for one ticket.
 
     attempts is a list of AttemptRecord dicts (§3.1): temp, try, passed,
@@ -874,6 +893,11 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
     elapsed_sec / peak_gpu_temp_c on the normal exits; the §16.2
     context-budget gate may decompose an over-budget or stalled ticket into
     surgical sub-steps before/while escalating.
+
+    T65 (§14.18): the optional ``manifest_data`` keyword is handed to
+    commit_scope on every verify-pass commit, so the ticket's done-status
+    and result summary ride the SAME atomic per-ticket commit as the scope
+    files (frozen callers keep the legacy shape).
     """
     _t0 = time.monotonic()
     _tok = {"prompt": 0, "completion": 0}
@@ -902,7 +926,10 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
         pre_rc, pre_out = run_scoped_verify(wt_dir, ticket, timeout=cto)
         pre = boa.parse_verify_output(pre_rc, pre_out, zero_skip)
         if pre["passed"]:
-            committed, detail = commit_scope(wt_dir, ticket, timeout=cto)
+            committed, detail = commit_scope(
+                wt_dir, ticket, timeout=cto, manifest_data=manifest_data,
+                result_summary=("Already verified on branch "
+                                "(pre-check shortcut, 0 LLM tokens)."))
             _fill_telemetry()
             return True, f"Already verified on branch (0 LLM tokens used) ({detail})", []
 
@@ -926,7 +953,8 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
         if sub_steps:
             ok, detail, sub_attempts = _run_substeps(
                 cfg, wt_dir, ticket, sub_steps,
-                reason="prompt budget %d > %d" % (estimated, budget), tok=_tok)
+                reason="prompt budget %d > %d" % (estimated, budget),
+                tok=_tok, manifest_data=manifest_data)
             attempts.extend(sub_attempts)
             _fill_telemetry()
             return ok, detail, attempts
@@ -1079,7 +1107,11 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
                                                  "coverage gaps and output "
                                                  "complete <file> blocks.")})
                     continue
-                committed, commit_detail = commit_scope(wt_dir, ticket, timeout=cto)
+                committed, commit_detail = commit_scope(
+                    wt_dir, ticket, timeout=cto, manifest_data=manifest_data,
+                    result_summary=("Passed scoped verification and hygiene "
+                                    "gates (temp=%s, try %d/%d)."
+                                    % (temp, try_no, tries)))
                 if committed:
                     note_ticket_completed()
                     hw = (f" [high-water temp={best['temp']}, try={best['try']}, "
@@ -1125,7 +1157,8 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None):
             if sub_steps:
                 ok, detail, sub_attempts = _run_substeps(
                     cfg, wt_dir, ticket, sub_steps,
-                    reason="stalled at first temperature", tok=_tok)
+                    reason="stalled at first temperature", tok=_tok,
+                    manifest_data=manifest_data)
                 attempts.extend(sub_attempts)
                 if ok:
                     _fill_telemetry()
@@ -1422,9 +1455,27 @@ def _failed_attempt(temp, try_no, err):
             "fingerprint": "", "output": err, "files": ""}
 
 
-def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None):
+def _commit_substep_checkpoint(wt_dir, ticket, step, timeout=180):
+    """T65 (§14.18): checkpoint-commit one passing sub-step onto the
+    worktree branch (``checkpoint: <id>_sN``) before the next sub-step
+    starts, so a retry or ``git reset --hard HEAD`` on a later sub-step
+    never wipes earlier sub-steps' passing code. Best effort - the final
+    umbrella commit still guards correctness, so a checkpoint failure
+    never fails the ticket."""
+    pseudo = {"id": step["id"],
+              "title": "%s sub-step" % ticket.get("id", ""),
+              "scope_files": list(step["files"])}
+    return commit_scope(wt_dir, pseudo, message="checkpoint: %s" % step["id"],
+                        timeout=timeout)
+
+
+def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None,
+                  manifest_data=None):
     """Execute sub-steps sequentially with minimal-slice prompts; the full
     verify_cmd runs once at the end so the overarching suite stays green.
+    T65 (§14.18): every passing sub-step is checkpoint-committed
+    (``checkpoint: <id>_sN``) immediately, and a failing sub-step rolls
+    the worktree back to the last checkpoint before the next one starts.
     Returns (ok, detail, attempts) in the frozen §3.1 record shape."""
     wt_dir = Path(wt_dir)
     temp = cfg["escalation"]["temperatures"][0]
@@ -1467,7 +1518,15 @@ def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None):
             attempts.append(_failed_attempt(temp, idx, err))
             prior_summary = (prior_summary + f"\n### {step['id']}: {err}"
                              ).strip()[-2000:]
+            # T65 (§14.18): roll the broken edit back to the last passing
+            # checkpoint so a retry never wipes earlier sub-steps'
+            # committed code (best effort; inert under injected seams).
+            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
+            run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR],
+                    cwd=wt_dir, timeout=cto)
             continue
+        # T65 (§14.18): checkpoint this passing sub-step immediately.
+        _commit_substep_checkpoint(wt_dir, ticket, step, timeout=cto)
         attempts.append({"temp": temp, "try": idx, "passed": True,
                          "passed_count": 0, "failed_count": 0,
                          "skipped_count": 0, "error_count": 0,
@@ -1490,7 +1549,10 @@ def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None):
     if parsed["passed"]:
         committed, detail = commit_scope(
             wt_dir, ticket,
-            message=f"boa(decompose): {ticket.get('id')} sub-steps applied")
+            message=f"boa(decompose): {ticket.get('id')} sub-steps applied",
+            manifest_data=manifest_data,
+            result_summary=("Decomposed into %d sub-step(s); full verify "
+                            "passed." % len(sub_steps)))
         if committed:
             note_ticket_completed()
             return True, (f"Decomposed into {len(sub_steps)} sub-step(s){suffix}; "
@@ -2247,6 +2309,66 @@ def write_morning_report(cfg, wt_dir, manifest_data, branch):
     return text
 
 
+def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
+    """§3: the overnight per-ticket execution loop (T65 extraction of the
+    main() body - behavior-identical). T65 (§14.18): the live manifest is
+    handed through execute_ticket -> commit_scope, so every passing
+    ticket's done-status + result summary rides its own atomic git commit
+    and an interruption can never lose completed ticket progress."""
+    wt_dir = Path(wt_dir)
+    wt_tasks_path = wt_dir / "tasks.json"
+    tickets = manifest_data["tickets"]
+    pass_num = 1
+    expansion_round = 0
+    while not past_cutoff(cfg):
+        pending = [t for t in tickets if t.get("status") == "pending"]
+        if not pending:
+            if requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
+                pass_num += 1
+                atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
+                continue
+            added = maybe_expand_scope(cfg, wt_dir, manifest_data,
+                                       expansion_round)
+            expansion_round += 1
+            if not added:
+                break
+            tickets.extend(added)
+            atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
+            continue
+        for ticket in pending:
+            cfg = apply_runtime_overlay(cfg, repo_root)
+            if runtime_stop_requested(repo_root):
+                print("stop_requested in runtime overlay; halting.")
+                break
+            if past_cutoff(cfg):
+                print(f"Reached {cfg['schedule']['cutoff']} cutoff; halting ticket execution.")
+                break
+            done_ids = {t["id"] for t in tickets if t.get("status") == "done"}
+            unmet = [d for d in ticket.get("depends_on", []) if d not in done_ids]
+            if unmet:
+                ticket["status"] = "skipped_dep"
+                ticket["result"] = f"Skipped due to unmet dependencies: {unmet}"
+                atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
+                print(f"=== Skipping {ticket['id']} (unmet deps: {unmet}) ===")
+                continue
+            print(f"=== Running {ticket['id']}: {ticket['title']} ===")
+            telemetry = {}
+            ok, detail, attempts = execute_ticket(cfg, wt_dir, ticket,
+                                                  telemetry=telemetry,
+                                                  manifest_data=manifest_data)
+            record_ticket_telemetry(
+                repo_root, ticket["id"],
+                prompt_tokens=telemetry.get("prompt_tokens", 0),
+                completion_tokens=telemetry.get("completion_tokens", 0),
+                elapsed_sec=telemetry.get("elapsed_sec", 0.0),
+                gpu_temp=telemetry.get("peak_gpu_temp_c"))
+            ticket["status"] = "done" if ok else "blocked"
+            ticket["result"] = detail
+            attach_scorecard(ticket, attempts)
+            atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
+            print(f" -> {ticket['status'].upper()}: {detail}")
+
+
 def main(repo_root=None, config_path=None):
     repo_root = Path(repo_root) if repo_root else Path.cwd()
     if config_path:
@@ -2264,57 +2386,8 @@ def main(repo_root=None, config_path=None):
     # T61: setup_worktree() already links the shared .venv into the
     # worktree (and excludes it via .git/info/exclude) through
     # link_venv_into_worktree - the redundant fallback is gone.
-    wt_tasks_path = wt_dir / "tasks.json"
-    tickets = manifest_data["tickets"]
-    pass_num = 1
-    expansion_round = 0
     try:
-        while not past_cutoff(cfg):
-            pending = [t for t in tickets if t.get("status") == "pending"]
-            if not pending:
-                if requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
-                    pass_num += 1
-                    atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
-                    continue
-                added = maybe_expand_scope(cfg, wt_dir, manifest_data,
-                                           expansion_round)
-                expansion_round += 1
-                if not added:
-                    break
-                tickets.extend(added)
-                atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
-                continue
-            for ticket in pending:
-                cfg = apply_runtime_overlay(cfg, repo_root)
-                if runtime_stop_requested(repo_root):
-                    print("stop_requested in runtime overlay; halting.")
-                    break
-                if past_cutoff(cfg):
-                    print(f"Reached {cfg['schedule']['cutoff']} cutoff; halting ticket execution.")
-                    break
-                done_ids = {t["id"] for t in tickets if t.get("status") == "done"}
-                unmet = [d for d in ticket.get("depends_on", []) if d not in done_ids]
-                if unmet:
-                    ticket["status"] = "skipped_dep"
-                    ticket["result"] = f"Skipped due to unmet dependencies: {unmet}"
-                    atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
-                    print(f"=== Skipping {ticket['id']} (unmet deps: {unmet}) ===")
-                    continue
-                print(f"=== Running {ticket['id']}: {ticket['title']} ===")
-                telemetry = {}
-                ok, detail, attempts = execute_ticket(cfg, wt_dir, ticket,
-                                                      telemetry=telemetry)
-                record_ticket_telemetry(
-                    repo_root, ticket["id"],
-                    prompt_tokens=telemetry.get("prompt_tokens", 0),
-                    completion_tokens=telemetry.get("completion_tokens", 0),
-                    elapsed_sec=telemetry.get("elapsed_sec", 0.0),
-                    gpu_temp=telemetry.get("peak_gpu_temp_c"))
-                ticket["status"] = "done" if ok else "blocked"
-                ticket["result"] = detail
-                attach_scorecard(ticket, attempts)
-                atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
-                print(f" -> {ticket['status'].upper()}: {detail}")
+        run_overnight_pass(cfg, repo_root, manifest_data, wt_dir)
         run_morning_triage(cfg, wt_dir, manifest_data, branch)
         write_morning_report(cfg, wt_dir, manifest_data, branch)
         print(f"Worktree: {wt_dir} (branch {branch})")

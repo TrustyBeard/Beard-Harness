@@ -325,7 +325,8 @@ def _stub_substep_seams(monkeypatch, verify_rc=0,
     monkeypatch.setattr(harness, "run_scoped_verify",
                         lambda wt, ticket, timeout=180: (verify_rc, verify_out))
     monkeypatch.setattr(harness, "commit_scope",
-                        lambda wt, ticket, message=None, timeout=180: commit)
+                        lambda wt, ticket, message=None, timeout=180,
+                        manifest_data=None, result_summary="": commit)
 
 
 def test_run_substeps_happy_path_fills_telemetry(tmp_path, monkeypatch):

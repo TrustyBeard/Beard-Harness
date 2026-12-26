@@ -186,7 +186,7 @@ Per ticket, inside a dedicated worktree:
    - Build the prompt: target blobs for `scope_files` only, `spec_refs` docs, `context.default_docs` (including the persistent `LESSONS.md` memory, §3.6, silently skipped when absent), `extra_context_globs`, the repo-map blob when enabled (§3.5.1), and the rolling failure summary.
    - `thermal_guard()` (§6.7) before every LLM call.
    - Apply `<file path=...>` blocks (`apply_file_blocks`: think-block strip, scope allowlist, traversal guard, single-file fenced fallback), then the `syntax_gate` pre-gate (§3.5.2) on every written file.
-   - Scoped verify → `AttemptRecord`. Pass ⇒ path-scoped commit (`git add -- <scope_files>`), `note_ticket_completed()`, return `(True, detail, attempts)`.
+   - Scoped verify → `AttemptRecord`. Pass ⇒ path-scoped commit (`git add -- <scope_files>`; when the ticket ran under an overnight pass the done-status + result summary are flushed into `tasks.json` and staged in the SAME commit - the per-ticket checkpoint, §14.18), `note_ticket_completed()`, return `(True, detail, attempts)`.
    - Fail ⇒ append the assistant reply + clipped failure feedback to the conversation; record the fingerprint (§3.5.4).
 3. **Escalation boundary** (each temp boundary, and final failure with `best_passed > 0`): `summarize_temp_failures` via `planner_and_triage` (temperature = role temperature from cfg) producing a 3-bullet structural root-cause diagnosis plus **3 distinct high-level alternate strategies**, printed live to stdout/log with a `[reflect]` prefix and injected into the fresh context — never per-test micromanagement.
 4. **`synthesize_best_boilerplate`:** select the top snapshot (`select_top`: most passed, tie-break latest) and a complementary draft (`select_complement`: highest passing among drafts that pass tests the top draft missed). When two distinct complementary drafts exist, prompt `planner_and_triage` to merge their passing logic into one valid, syntax-checked starting boilerplate; validate with `syntax_gate`, fall back to restoring the top snapshot when the merge fails to parse, and preserve worktree state either way. The merged boilerplate is path-scoped committed (`boa(synthesis): <ticket-id> merged draft`) so it survives the per-temp worktree reset (step 2) and becomes the on-disk starting point for the next attempt and for any re-scoped sub-tickets (3.3).
@@ -1354,6 +1354,62 @@ cases plus one invariant gap; T64 closes all of them in
   `test_architecture_layers`, `test_fork_etiquette`,
   `test_prepare_target`, `test_studio_consensus`.
 
+### 14.18 Incremental per-ticket checkpoints, sub-step commits & the seamless compile-to-queue handoff (Ticket T65)
+
+A reboot or thermal stop mid-build used to lose every completed ticket's
+progress: `commit_scope` staged only `scope_files`, so the `tasks.json`
+done-status was never committed and the next ticket's `git reset --hard`
+wiped it; decomposed sub-steps had zero intermediate commits, so a failed
+sub-step leaked broken edits forward; and the compile-to-queue handoff
+needed a second manual click while a stale `agent/compile-*` blueprint
+branch could shadow the green `agent/overnight-*` build. T65 closes all
+of them across `harness.py` / `architect_compiler.py` / `dashboard.py`:
+
+- **Per-ticket checkpoint commits.** `harness.run_overnight_pass` (the
+  overnight loop extracted from `main()`, behavior-identical) hands the
+  live manifest through `execute_ticket` into `commit_scope`, which - on
+  every verify-pass commit (pre-check shortcut, main pass, decomposition
+  umbrella) - marks the ticket `done` with its clipped result summary,
+  rewrites `wt_dir/tasks.json` atomically, and stages tasks.json in the
+  SAME `git add` as the scope files. One atomic commit per ticket: an
+  interruption can never lose completed ticket progress. The legacy
+  frozen shape stays byte-identical when no manifest is handed through.
+- **Sub-step checkpoint commits.** `_run_substeps` checkpoint-commits
+  every passing sub-step immediately (`checkpoint: <id>_sN`) and rolls
+  the worktree back (`git reset --hard HEAD` + `git clean -fd`) after a
+  failing sub-step, so a retry never wipes earlier sub-steps' passing
+  code (§16.2 amended).
+- **Sanitized handoff artifacts.** `architect_compiler.sanitize_machine_facts`
+  (write_guard hygiene patterns reused: home, Users and Windows path
+  names collapse to the generic `user` token; secrets masked) runs on
+  the generated `ARCHITECTURE.md` inside `compile_project` (the
+  continuation path delegates) and on the approved-plan artifact at
+  write time; `merge_completed_build` additionally sanitizes a legacy
+  dirty artifact in place before the §15.4 hygiene gate, so a raw
+  machine literal can never block a merge.
+- **Branch preference + one-click queueing.** `_pick_build_branch`
+  prefers the newest green `agent/overnight-*` branch and falls back to
+  `agent/compile-*`/other `agent/*` branches (frozen compatibility);
+  the dashboard `compileProject()` ok-branch auto-invokes
+  `enqueueProject()`, so an approved compile is queued for
+  `queue_runner` with zero extra clicks.
+
+- **Suite.** `tests/test_incremental_checkpoints.py` (21 tests): A the
+  overnight pass commits T1 + `tasks.json` (T1: done) before T2 runs and
+  T1's commit/status survive T2's failing resets; `commit_scope` atomic
+  done-flush + frozen-shape pin; B sub-step checkpoint commits + failure
+  rollback; C `sanitize_machine_facts` + sanitized artifact/ARCHITECTURE
+  + CLI-tool pin preserved; D branch preference with compile-only
+  fallback, legacy artifact sanitized before the hygiene gate, JS
+  auto-enqueue pin. Halt paths (stop_requested/cutoff), budget/stall
+  decomposition passthrough, `main()` delegation and the sanitizer
+  best-effort branches complete the trace-coverage set.
+- **Coverage.** Native `_line_coverage_gate` re-run with the real
+  runner: 100% of the 149 added executable lines covered, 0 missing.
+- **Docs.** ARCHITECTURE.md §3.2 + §16.2 amended + §14.18 added;
+  HARNESS_ARCHITECTURE.md §25 (this section); tasks.json T65 flipped
+  pending -> done with the result note.
+
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
 ### 15.1 Runtime Overwrite-Protection Safety Lock (`write_guard.py`, T35)
@@ -1572,10 +1628,14 @@ empty result (saturation or `rounds_max`).
 - **Execution (`build_substep_prompt` + `_run_substeps`):** sub-steps run
   **sequentially**, passing the implementer **only** the sub-step's files
   and the exact instruction/line-range slice (never the full scope dump).
-  After the last sub-step the ticket's **full `verify_cmd` runs once** so
-  the overarching suite stays green; the result flows through the normal
-  commit path. Sub-steps are runtime-only units: they never enter
-  `tasks.json`, and stage-2 splits (§16.1) reuse the same runner.
+  Every passing sub-step is checkpoint-committed immediately
+  (`checkpoint: <id>_sN`, T65 §14.18) and a failing sub-step rolls the
+  worktree back to the last checkpoint (`git reset --hard HEAD` +
+  `git clean -fd`), so a retry never wipes earlier sub-steps' passing
+  code. After the last sub-step the ticket's **full `verify_cmd` runs
+  once** so the overarching suite stays green; the result flows through
+  the normal commit path. Sub-steps are runtime-only units: they never
+  enter `tasks.json`, and stage-2 splits (§16.1) reuse the same runner.
 
 ## 17. v3.6 Scope-Expansion Handoff + i18n + Telemetry (tickets T41-T43)
 

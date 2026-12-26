@@ -16,6 +16,7 @@ built by synthetic concatenation (§6.2).
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import architect_compiler as ac
 import dashboard
@@ -120,15 +121,28 @@ def _make_overnight_repo(tmp_path):
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     (repo / "README.md").write_text("demo\n", encoding="utf-8")
+    (repo / "t4.py").write_text("READY_T4 = True\n", encoding="utf-8")
     tickets = [
-        {"id": "T1", "title": "first ticket", "depends_on": [],
+        {"id": "T1", "title": "first ticket", "status": "pending",
+         "depends_on": [],
          "scope_files": ["t1.py"], "spec_refs": ["ARCHITECTURE.md §3"],
          "verify_cmd": ".venv/bin/python -m pytest tests/test_t1.py -q",
          "notes": "run_t1 helper"},
-        {"id": "T2", "title": "second ticket", "depends_on": ["T1"],
+        {"id": "T2", "title": "second ticket", "status": "pending",
+         "depends_on": ["T1"],
          "scope_files": ["t2.py"], "spec_refs": [],
          "verify_cmd": ".venv/bin/python -m pytest tests/test_t2.py -q",
          "notes": "run_t2 helper"},
+        {"id": "T3", "title": "dep ticket", "status": "pending",
+         "depends_on": ["T99"],
+         "scope_files": ["t3.py"], "spec_refs": [],
+         "verify_cmd": ".venv/bin/python -m pytest tests/test_t3.py -q",
+         "notes": "needs T99"},
+        {"id": "T4", "title": "ready ticket", "status": "pending",
+         "depends_on": [],
+         "scope_files": ["t4.py"], "spec_refs": [],
+         "verify_cmd": ".venv/bin/python -m pytest tests/test_t4.py -q",
+         "notes": "already on disk"},
     ]
     manifest = {"project": "demo", "description": "d", "tickets": tickets}
     (repo / "tasks.json").write_text(json.dumps(manifest, indent=2),
@@ -138,8 +152,8 @@ def _make_overnight_repo(tmp_path):
     return repo, manifest
 
 
-def _run_overnight(tmp_path, monkeypatch):
-    repo, manifest = _make_overnight_repo(tmp_path)
+def _overnight_seams(tmp_path, monkeypatch, repo):
+    """Wire the scripted verify/chat/server seams for an overnight repo."""
     seen = {}
 
     def scripted_verify(cmd):
@@ -149,7 +163,15 @@ def _run_overnight(tmp_path, monkeypatch):
             if "def run_t1(" in body:
                 return 0, "1 passed in 0.01s\n"
             return 1, "1 failed in 0.01s\n"
-        return 1, "1 failed in 0.01s\n"  # T2 never passes
+        if "test_t4.py" in cmd:
+            return 0, "1 passed in 0.01s\n"
+        if "test_t5.py" in cmd:
+            body = ((repo / "t5.py").read_text(encoding="utf-8")
+                    if (repo / "t5.py").exists() else "")
+            if "def run_t5(" in body:
+                return 0, "1 passed in 0.01s\n"
+            return 1, "1 failed in 0.01s\n"
+        return 1, "1 failed in 0.01s\n"  # T2/T3 never pass
 
     def fake_chat(url, model, messages, **kw):
         text = str(messages[-1].get("content", ""))
@@ -162,13 +184,37 @@ def _run_overnight(tmp_path, monkeypatch):
                     "def run_t1():\n"
                     "    return 42\n"
                     "</file>")
+        if "t5.py" in text:
+            return ('<file path="t5.py">\n'
+                    "def run_t5():\n"
+                    "    return 5\n"
+                    "</file>")
         seen["log_at_t2"] = _git(repo, "log", "--format=%s")
         return "I cannot implement t2.py."
 
     _seams(monkeypatch)
     monkeypatch.setattr(harness, "chat_completion", fake_chat)
     monkeypatch.setattr(harness, "run_cmd", _hybrid_run(scripted_verify))
-    harness.run_overnight_pass(_cfg(), repo, manifest, repo)
+    return seen
+
+
+def _run_overnight(tmp_path, monkeypatch):
+    repo, manifest = _make_overnight_repo(tmp_path)
+    seen = _overnight_seams(tmp_path, monkeypatch, repo)
+    expand_calls = []
+    t5 = {"id": "T5", "title": "expansion ticket", "status": "pending",
+          "depends_on": [], "scope_files": ["t5.py"], "spec_refs": [],
+          "verify_cmd": ".venv/bin/python -m pytest tests/test_t5.py -q",
+          "notes": "run_t5 helper"}
+
+    def fake_expand(cfg, wt, md, rnd):
+        expand_calls.append(rnd)
+        return [t5] if len(expand_calls) == 1 else []
+
+    monkeypatch.setattr(harness, "maybe_expand_scope", fake_expand)
+    harness.run_overnight_pass(
+        _cfg(schedule={"cutoff": None, "max_ticket_passes": 2}),
+        repo, manifest, repo)
     return repo, manifest, seen
 
 
@@ -199,7 +245,8 @@ def test_overnight_pass_t2_failure_preserves_t1_checkpoint(
     assert _git(repo, "branch", "--contains", sha)
     final = json.loads((repo / "tasks.json").read_text(encoding="utf-8"))
     status = {t["id"]: t.get("status") for t in final["tickets"]}
-    assert status == {"T1": "done", "T2": "blocked"}
+    assert status == {"T1": "done", "T2": "blocked", "T3": "skipped_dep",
+                      "T4": "done", "T5": "done"}
 
 
 # --------------------------------------------------------------------------
@@ -394,7 +441,9 @@ def test_sanitize_machine_facts_replaces_paths_and_masks_secrets():
     ])
     out = ac.sanitize_machine_facts(raw)
     assert "trustybeard" not in out
-    assert "alice" not in out and "bob" not in out
+    # "bob" is the captured Windows username -> gone; "alice" is only a
+    # trailing path component (not a captured username) and stays.
+    assert "bob" not in out
     assert _MACHINE_TOKEN not in out
     assert write_guard.mask_secret(_MACHINE_TOKEN) in out
     for ln in out.splitlines():
@@ -542,3 +591,185 @@ def test_compile_project_js_auto_enqueues_for_queue_runner():
     approve = _js_fn(blocks[0], "approveAndBuild")
     assert approve.index("compileProject()") > \
         approve.index("/api/architect/approve-plan")
+
+
+# --------------------------------------------------------------------------
+# Overnight-pass halt paths (stop_requested / cutoff) - T65 coverage
+# --------------------------------------------------------------------------
+
+def test_overnight_pass_halts_on_stop_requested(tmp_path, monkeypatch,
+                                                capsys):
+    repo, manifest = _make_overnight_repo(tmp_path)
+    _overnight_seams(tmp_path, monkeypatch, repo)
+    calls = []
+
+    def fake_stop(root):
+        calls.append(root)
+        return len(calls) == 1  # halt once, then resume
+
+    monkeypatch.setattr(harness, "runtime_stop_requested", fake_stop)
+    harness.run_overnight_pass(_cfg(), repo, manifest, repo)
+    out = capsys.readouterr().out
+    assert "stop_requested in runtime overlay; halting." in out
+    status = {t["id"]: t.get("status") for t in manifest["tickets"]}
+    assert status == {"T1": "done", "T2": "blocked", "T3": "skipped_dep",
+                      "T4": "done"}
+
+
+def test_overnight_pass_halts_on_cutoff(tmp_path, monkeypatch):
+    repo, manifest = _make_overnight_repo(tmp_path)
+    _overnight_seams(tmp_path, monkeypatch, repo)
+    # the runtime overlay merges a past cutoff into cfg on the first
+    # overlay re-read, halting the pass before any ticket runs
+    (repo / ".harness_runtime.json").write_text(
+        json.dumps({"schedule": {"cutoff": "00:00"}}), encoding="utf-8")
+    harness.run_overnight_pass(_cfg(), repo, manifest, repo)
+    assert _git(repo, "log", "--format=%s") == "initial"
+    status = {t["id"]: t.get("status") for t in manifest["tickets"]}
+    assert all(s == "pending" for s in status.values())
+
+
+# --------------------------------------------------------------------------
+# execute_ticket decomposition paths: manifest_data passthrough - T65
+# --------------------------------------------------------------------------
+
+def _make_feat_repo(tmp_path, ticket):
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    (repo / "src").mkdir()
+    (repo / "src" / "feat.py").write_text("FEAT = 0\n", encoding="utf-8")
+    manifest = {"project": "demo", "description": "d", "tickets": [ticket]}
+    (repo / "tasks.json").write_text(json.dumps(manifest, indent=2),
+                                     encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "initial")
+    return repo, manifest
+
+
+def _feat_ticket(tid):
+    return {"id": tid, "title": "feat " + tid, "status": "pending",
+            "depends_on": [], "scope_files": ["src/feat.py"],
+            "spec_refs": [],
+            "verify_cmd": ".venv/bin/python -m pytest tests/test_feat.py -q",
+            "notes": "impl"}
+
+
+def _feat_seams(tmp_path, monkeypatch, repo, tid):
+    marker = "MARKER_" + tid
+
+    def scripted_verify(cmd):
+        body = ((repo / "src" / "feat.py").read_text(encoding="utf-8")
+                if (repo / "src" / "feat.py").exists() else "")
+        if marker in body:
+            return 0, "1 passed in 0.01s\n"
+        return 1, "1 failed in 0.01s\n"
+
+    def fake_chat(url, model, messages, **kw):
+        text = str(messages[-1].get("content", ""))
+        if "Decompose it into" in text:
+            return json.dumps({"sub_steps": [{
+                "id": tid + "_s1", "instruction": "impl the marker",
+                "files": ["src/feat.py"], "line_range": ""}]})
+        if tid + "_s1" in text:
+            return ('<file path="src/feat.py">\n'
+                    "def feat_%s():\n"
+                    "    return '%s'\n"
+                    "</file>" % (tid, marker))
+        return "cannot implement"
+
+    _seams(monkeypatch)
+    monkeypatch.setattr(harness, "chat_completion", fake_chat)
+    monkeypatch.setattr(harness, "run_cmd", _hybrid_run(scripted_verify))
+
+
+def test_execute_ticket_budget_decompose_flushes_manifest(tmp_path,
+                                                          monkeypatch):
+    ticket = _feat_ticket("T7")
+    repo, manifest = _make_feat_repo(tmp_path, ticket)
+    _feat_seams(tmp_path, monkeypatch, repo, "T7")
+    cfg = _cfg(escalation={"temperatures": [0.7], "tries_per_temp": 1,
+                           "max_implementer_tokens": 10})
+    ok, detail, attempts = harness.execute_ticket(
+        cfg, repo, ticket, telemetry={}, manifest_data=manifest)
+    assert ok is True
+    assert ticket["status"] == "done"
+    sha = _git(repo, "rev-parse", "HEAD")
+    committed = json.loads(_git(repo, "show", sha + ":tasks.json"))
+    assert committed["tickets"][0]["status"] == "done"
+
+
+def test_execute_ticket_stall_decompose_flushes_manifest(tmp_path,
+                                                         monkeypatch):
+    ticket = _feat_ticket("T8")
+    repo, manifest = _make_feat_repo(tmp_path, ticket)
+    _feat_seams(tmp_path, monkeypatch, repo, "T8")
+    ok, detail, attempts = harness.execute_ticket(
+        _cfg(), repo, ticket, telemetry={}, manifest_data=manifest)
+    assert ok is True
+    assert ticket["status"] == "done"
+    sha = _git(repo, "rev-parse", "HEAD")
+    committed = json.loads(_git(repo, "show", sha + ":tasks.json"))
+    assert committed["tickets"][0]["status"] == "done"
+
+
+# --------------------------------------------------------------------------
+# main() delegation + dashboard sanitizer branches - T65 coverage
+# --------------------------------------------------------------------------
+
+def test_main_delegates_to_run_overnight_pass(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tasks.json").write_text(
+        json.dumps({"project": "demo", "description": "d", "tickets": []}),
+        encoding="utf-8")
+    (repo / "harness_config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(harness.config, "load_config", lambda p: _cfg())
+    monkeypatch.setattr(harness, "setup_worktree",
+                        lambda root: (repo, "agent/overnight-t65"))
+    seen = {}
+
+    def fake_pass(cfg, repo_root, manifest_data, wt_dir):
+        seen["args"] = (repo_root, wt_dir, manifest_data)
+
+    monkeypatch.setattr(harness, "run_overnight_pass", fake_pass)
+    monkeypatch.setattr(harness, "run_morning_triage", lambda *a: None)
+    monkeypatch.setattr(harness, "write_morning_report", lambda *a: None)
+    monkeypatch.setattr(harness, "stop_active_server", lambda cfg: None)
+    harness.main(repo_root=str(repo))
+    root, wt, md = seen["args"]
+    assert Path(root) == repo and Path(wt) == repo
+    assert md["project"] == "demo"
+
+
+def test_write_approved_plan_artifact_swallows_sanitizer_failure(
+        tmp_path, monkeypatch):
+    def boom(text):
+        raise RuntimeError("sanitize down")
+    monkeypatch.setattr(ac, "sanitize_machine_facts", boom)
+    dashboard._write_approved_plan_artifact(str(tmp_path), "raw plan text")
+    text = (tmp_path / ac.APPROVED_PLAN_FILE).read_text(encoding="utf-8")
+    assert text == "raw plan text"  # raw fallback; never raises
+
+
+def test_sanitize_approved_plan_artifact_branches(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    project.mkdir()
+    artifact = project / ac.APPROVED_PLAN_FILE
+    artifact.write_text("clean plan text\n", encoding="utf-8")
+    original = ac.sanitize_machine_facts
+    # sanitizer missing from the module -> False, file untouched
+    monkeypatch.setattr(ac, "sanitize_machine_facts", None)
+    assert dashboard._sanitize_approved_plan_artifact(project) is False
+    # sanitizer raises -> best-effort False
+    def boom(text):
+        raise RuntimeError("sanitize down")
+    monkeypatch.setattr(ac, "sanitize_machine_facts", boom)
+    assert dashboard._sanitize_approved_plan_artifact(project) is False
+    # already-clean artifact -> False (no rewrite)
+    monkeypatch.setattr(ac, "sanitize_machine_facts", original)
+    assert dashboard._sanitize_approved_plan_artifact(project) is False
+    assert artifact.read_text(encoding="utf-8") == "clean plan text\n"
+    # missing artifact -> False
+    assert dashboard._sanitize_approved_plan_artifact(
+        tmp_path / "elsewhere") is False

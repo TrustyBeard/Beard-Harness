@@ -995,14 +995,24 @@ def _studio_context_block(target_path, cfg=None):
 def _write_approved_plan_artifact(target_path, text):
     """Best-effort runtime handoff artifact (T50, §14.5): the distilled
     approved plan lands in the target's .harness_approved_plan.md (git
-    ignored) so the build has an auditable on-disk spec. Never raises.
-    """
+    ignored) so the build has an auditable on-disk spec. T65 (§14.18):
+    the text is sanitized through sanitize_machine_facts first, so a raw
+    machine path in the transcript can never block the §15.4 merge gate.
+    Never raises."""
     try:
         root = os.path.expanduser(str(target_path).strip())
         os.makedirs(root, exist_ok=True)
+        body = str(text)
+        sanitize = getattr(_architect_compiler_module,
+                           "sanitize_machine_facts", None)
+        if callable(sanitize):
+            try:
+                body = sanitize(body)
+            except Exception:
+                pass
         with open(os.path.join(root, _architect_compiler_module.APPROVED_PLAN_FILE), "w",
                   encoding="utf-8") as fh:
-            fh.write(str(text))
+            fh.write(body)
     except Exception:
         pass
 
@@ -1600,6 +1610,43 @@ def _last_unrolled_merge(root=None):
     return None
 
 
+def _pick_build_branch(branches):
+    """T65 (§14.18): prefer the newest green ``agent/overnight-*``
+    implementation branch; fall back to the newest ``agent/compile-*``
+    blueprint branch (frozen compatibility) or any other ``agent/*``
+    branch. Blueprint branches are already merged back into the source
+    checkout by compile_project_continuation, so they only surface as
+    merge-ready when no real overnight build exists."""
+    ordered = ([b for b in branches if b.startswith("agent/overnight-")]
+               + [b for b in branches if b.startswith("agent/compile-")]
+               + [b for b in branches
+                  if not b.startswith(("agent/overnight-", "agent/compile-"))])
+    return ordered[0] if ordered else None
+
+
+def _sanitize_approved_plan_artifact(project):
+    """Best-effort in-place sanitize of the target's approved-plan
+    artifact (T65, §14.18): a legacy raw-machine-literal file (git
+    ignored, but hygiene-scanned) must never block the §15.4 merge gate.
+    Returns True when the file was rewritten; never raises."""
+    try:
+        artifact = Path(project) / _architect_compiler_module.APPROVED_PLAN_FILE
+        if not artifact.is_file():
+            return False
+        sanitize = getattr(_architect_compiler_module,
+                           "sanitize_machine_facts", None)
+        if not callable(sanitize):
+            return False
+        text = artifact.read_text(encoding="utf-8", errors="replace")
+        cleaned = sanitize(text)
+        if cleaned != text:
+            artifact.write_text(cleaned, encoding="utf-8")
+            return True
+        return False
+    except Exception:
+        return False
+
+
 def find_merge_ready_projects(root=None, run_cmd=None):
     """Queued projects that own at least one agent/* build branch (§12.4)."""
     run = run_cmd or _merge_default_run_cmd
@@ -1625,9 +1672,10 @@ def find_merge_ready_projects(root=None, run_cmd=None):
         if rc != 0:
             continue
         branches = [ln.strip() for ln in out.splitlines() if ln.strip()]
-        if branches:
+        pick = _pick_build_branch(branches)
+        if pick:
             ready.append({"name": name, "path": raw.strip(),
-                          "branch": branches[0]})
+                          "branch": pick})
     return ready
 
 
@@ -1674,6 +1722,10 @@ def merge_completed_build(payload, run_cmd=None, root=None):
                 "error": "That project folder path could not be read: " + str(exc)}
     if not project.is_dir():
         return {"ok": False, "error": "That project folder does not exist."}
+    # T65 (§14.18): a legacy raw-machine-literal approved-plan artifact
+    # (git-ignored, but hygiene-scanned) must never block the merge -
+    # sanitize its machine names/secrets in place, best effort.
+    _sanitize_approved_plan_artifact(project)
     # §15.4 (T45): refuse the merge while the target repo carries raw
     # machine-fact literals (secrets / non-generic home paths), so a
     # hygiene violation can never ride an agent branch into a project.
@@ -1706,10 +1758,12 @@ def merge_completed_build(payload, run_cmd=None, root=None):
                       cwd=str(project), timeout=GIT_TIMEOUT_SEC)
         lines = [ln.strip() for ln in out.splitlines()
                  if ln.strip()] if rc == 0 else []
-        if not lines:
+        # T65 (§14.18): prefer the green overnight build branch over a
+        # stale agent/compile-* blueprint branch.
+        branch = _pick_build_branch(lines)
+        if not branch:
             return {"ok": False,
                     "error": "No finished build was found for this project."}
-        branch = lines[0]
     rc, _out = run(["git", "rev-parse", "--verify", "--quiet", branch],
                    cwd=str(project), timeout=GIT_TIMEOUT_SEC)
     if rc != 0:
@@ -3561,12 +3615,16 @@ async function compileProject() {
       if (tech) {
         html += "<details class=\"tech-details\"><summary>Technical details</summary>" + tech + "</details>";
       }
+      html += "<br><span class=\"ok-text\">Project queued for queue_runner - the overnight build takes it from here; no manual merge needed.</span>";
       out.innerHTML = html;
       document.getElementById("queue-path").value = target;
       const parts = target.split("/").filter(function (s) { return s; });
       if (parts.length) {
         document.getElementById("queue-name").value = parts[parts.length - 1];
       }
+      // T65 (§14.18): seamless handoff - queue the project for
+      // queue_runner right away; no manual merge or second click.
+      enqueueProject();
     } else {
       const errMsg = (data && data.error) || "";
       const errList = (data && Array.isArray(data.errors)) ? data.errors.join("; ") : "";

@@ -2667,6 +2667,34 @@ def distill_approved_plan(messages):
     return "# Approved Plan (distilled)\n\n" + "\n\n".join(sections) + "\n"
 
 
+_SANITIZE_GENERIC_NAME = "user"
+
+
+def _sanitize_machine_line(line):
+    """One line of sanitize_machine_facts (write_guard patterns reused)."""
+    for rx in (write_guard.HYGIENE_HOME_RE, write_guard.HYGIENE_USERS_RE,
+               write_guard.HYGIENE_WINDOWS_RE):
+        line = rx.sub(lambda m: m.group(0).replace(
+            m.group(1), _SANITIZE_GENERIC_NAME), line)
+    for rx in write_guard.HYGIENE_SECRET_RES:
+        line = rx.sub(lambda m: write_guard.mask_secret(m.group(0)), line)
+    return line
+
+
+def sanitize_machine_facts(text):
+    """T65 (§14.18): strip raw machine-fact literals from generated docs.
+
+    Deterministic, stdlib-only line filter over the write_guard hygiene
+    patterns: home, Users and Windows path names collapse to the generic
+    ``user`` token (write_guard treats it as generic, so sanitized
+    output re-scans clean) and secret tokens are masked via
+    write_guard.mask_secret. Never raises; non-str input degrades to ''.
+    """
+    if not isinstance(text, str) or not text:
+        return text if isinstance(text, str) else ""
+    return "\n".join(_sanitize_machine_line(ln) for ln in text.split("\n"))
+
+
 def commit_workflow_branch(worktree, written, branch, run_cmd=None,
                            message=None):
     """Commit only ``written`` files on the workflow branch in ``worktree``."""
@@ -3386,6 +3414,11 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                 + ["stage 1: the document arrived complete but some required "
                    "sections are missing - try building again, or name the "
                    "six sections explicitly in the chat."], written)
+    # T65 (§14.18): sanitize machine-fact literals out of the generated
+    # document so raw home paths/secrets can never ride the blueprint
+    # branch into the §15.4 merge hygiene gate. compile_project_continuation
+    # delegates here, so one change covers both compile paths.
+    arch = sanitize_machine_facts(arch)
     (target / "ARCHITECTURE.md").write_text(
         arch.rstrip("\n") + "\n", encoding="utf-8")
     written.append("ARCHITECTURE.md")
