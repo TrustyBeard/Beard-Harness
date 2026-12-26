@@ -1429,6 +1429,31 @@
       "notes": "TWO-STEP TDD ticket; audit proof: the 35-line seed-era HARNESS_UPGRADE_SPEC.md has zero runtime/test dependencies - harness.extract_doc_paths exists-guards missing spec-ref docs (build_ticket_prompt) and config.validate_manifest performs no file-existence checks, so the 9 historical T1-T7-era spec_refs in tasks.json stay untouched as provenance metadata. RED suite tests/test_repo_cleanup.py (7 tests) pins: the spec file is removed; ARCHITECTURE.md carries no dangling reference (the intro sentence loses its 'per HARNESS_UPGRADE_SPEC.md' clause); no live .py/doc reference remains outside tasks.json provenance (the test file itself excluded); the examples trio, the §0 bootstrap trio (.gitignore/conftest.py/pytest.ini) and CLINE_PROMPT.md (D1 keep: the CLINE_PROMPT format-name provenance stays live in runtime strings and examples/sample_morning_report.md) survive; and the manifest stays valid. Green: git rm HARNESS_UPGRADE_SPEC.md; ARCHITECTURE.md intro rewritten; .tmp/ T55-T62 debug debris purged (untracked, ignored); scripts/launch_beard_harness.sh probe URL fixed to 127.0.0.1:8090 (untracked local tool, excluded via .git/info/exclude, outside git commits).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_repo_cleanup.py -q",
       "result": "T66 green. HARNESS_UPGRADE_SPEC.md removed via git rm (audit: zero runtime/test dependencies - harness.extract_doc_paths exists-guards missing spec-ref docs, config.validate_manifest has no file-existence check; the 9 historical T1-T7-era spec_refs in tasks.json preserved as provenance); ARCHITECTURE.md intro de-referenced (the 'per HARNESS_UPGRADE_SPEC.md' clause dropped, single-source-of-truth sentence intact); .tmp/ T55-T62 debug debris purged (untracked, ignored); scripts/launch_beard_harness.sh probe URL fixed to 127.0.0.1:8090 (untracked local tool, excluded via .git/info/exclude, outside git). CLINE_PROMPT.md kept (D1: format-name provenance live in runtime strings + examples/sample_morning_report.md). Scoped 7 passed; frozen sweep 184 passed; full suite 1171 passed / 0 failed / 0 skipped; trace coverage vacuous pass (no runtime .py targets in scope_files); check_repo_hygiene []; validate_manifest [] (66 tickets)."
+    },
+    {
+      "id": "T67",
+      "title": "Universal security/observability/migration/portability baseline (BASE_ARCHITECTURE.md §13-§16) + write_guard.audit_security_baseline + periodic full-suite regression checkpoints (verify.full_suite_interval)",
+      "status": "pending",
+      "depends_on": [],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "config.py",
+        "harness.py",
+        "write_guard.py",
+        "harness_config.example.json",
+        "tasks.json",
+        "tests/test_security_baseline_and_periodic_suite.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §3.5.3",
+        "ARCHITECTURE.md §14.19",
+        "BASE_ARCHITECTURE.md §13"
+      ],
+      "notes": "TWO-STEP TDD ticket; RED suite tests/test_security_baseline_and_periodic_suite.py (15 tests: A BASE_ARCHITECTURE.md §13 schema_version/non-destructive-migration extension + new §14 Security-by-Default + §15 Graceful Observability/--doctor + §16 Portable Packaging anchors; B write_guard.audit_security_baseline flags shell=True / eval( / exec( / pickle.loads( / wildcard 0.0.0.0 binds, passes clean stdlib code, never raises on weird input, and audit_generated_ui_and_perf wires it for .py files only; C config DEFAULT verify.full_suite_interval == 5 + int >= 0 validation rejecting -1/'5'/2.5/True; D run_overnight_pass periodic checkpoints - missing key = 0/disabled keeps the frozen T65 hand-built cfg shape byte-identical, interval=2 fires the baseline-diff full suite after every 2nd done ticket + once at end of pass when uncheckpointed tickets remain, the pristine baseline ignores pre-existing red-first failures, and [checkpoint] REGRESSION records are printed without losing committed tickets). Green: BASE §13 bullet + §14-§16; write_guard _SEC_* regexes + audit_security_baseline + router .py split; config DEFAULT + validation; harness_config.example.json mirror; harness FULL_SUITE_CMD + _full_suite_checkpoint_cmd/_full_suite_failure_keys/_report_full_suite_checkpoint + run_overnight_pass hooks; ARCHITECTURE §1 table + §2 schema/notes + §3.5.3 sibling paragraph + §14.19; HARNESS_ARCHITECTURE §26.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_security_baseline_and_periodic_suite.py -q",
+      "result": ""
     }
   ]
 }
