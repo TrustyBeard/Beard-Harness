@@ -513,3 +513,36 @@ compile-to-queue handoff needed manual steps. T65 (ARCHITECTURE.md
   checkpoint ordering + survival, the atomic done-flush, sub-step
   rollback, sanitization, branch preference and the one-click handoff;
   native trace coverage: 100% of the 149 added executable lines.
+
+## 26. T67 - Universal security/observability/migration/portability baseline & periodic full-suite regression checkpoints
+
+Generated projects needed a documented security/observability/
+migration/portability floor, and the overnight loop needed a periodic
+regression safety net without per-ticket full-suite overhead. T67
+(ARCHITECTURE.md §14.19) closes both:
+
+- **BASE rules §13-§16.** §13 extended with versioned state &
+  non-destructive migrations (`schema_version`, forward migration
+  with safe defaults after a `.bak` backup); new §14
+  Security-by-Default & Input/Path Trust Boundaries, §15 Graceful
+  Observability & Structured Diagnostics (`--doctor`/`/health`,
+  bounded redacted log rotation), §16 Reproducible & Portable
+  First-Run Packaging (`pathlib`, standard manifests, startup
+  binary checks).
+- **Static security audit.** `write_guard.audit_security_baseline`
+  (pure regex, never raises) flags `shell=True`, `eval(`/`exec(`/
+  `pickle.loads(` and wildcard `0.0.0.0` binds; the generated-file
+  router runs it for `.py` alongside the performance patterns.
+- **Periodic checkpoints.** `verify.full_suite_interval` (default 5,
+  0/missing key disables) schedules baseline-diff full-suite
+  checkpoints in `run_overnight_pass`: pristine baseline at pass
+  start, a normalized full-suite re-run every N completed tickets +
+  once at end of pass when tickets landed since the last
+  checkpoint; regressions print as `[checkpoint]` lines and never
+  block or roll back committed tickets. Hand-built cfg dicts
+  without the key keep the frozen T65 shape byte-identical.
+- **Suite.** `tests/test_security_baseline_and_periodic_suite.py`
+  (15 tests) covers the BASE anchors, the audit patterns + router,
+  the config default/validation and the checkpoint
+  timing/survival; native trace coverage: 100% of the 76 added
+  executable lines.

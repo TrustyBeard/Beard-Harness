@@ -129,7 +129,8 @@
       "\\b[1-9]\\d*\\s+skipped\\b"
     ],
     "sanity_collect_cmd": ".venv/bin/python -m pytest --collect-only -q",
-    "regression_cmd": null
+    "regression_cmd": null,
+    "full_suite_interval": 5
   },
   "dashboard": {
     "host": "127.0.0.1",

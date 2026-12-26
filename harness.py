@@ -28,6 +28,7 @@ from server_ctl import ensure_server, note_ticket_completed, stop_active_server
 
 FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)\n?</file>', re.DOTALL)
 ATTEMPTS_DIR = ".harness_attempts"
+FULL_SUITE_CMD = ".venv/bin/python -m pytest -q"
 _sleep = time.sleep  # test seam for thermal cooldowns
 
 # --- v3.6 constants (§16-§17) ------------------------------------------------
@@ -508,6 +509,43 @@ def capture_regression_baseline(cfg, wt_dir, ticket, timeout=180):
         return None
     _, out = run_cmd(reg_cmd, cwd=wt_dir, shell=True, env=verify_env(wt_dir), timeout=timeout)
     return parse_failure_keys(out)
+
+
+def _full_suite_checkpoint_cmd(wt_dir):
+    """T67 (§3.5.3 sibling): normalize the periodic full-suite command.
+
+    Same broken-symlink gate as run_scoped_verify (§14.10): the venv
+    interpreter is rewritten to sys.executable only inside a repo
+    checkout whose .venv/bin/python is missing; a non-repo cwd passes
+    the command through byte-identical.
+    """
+    cmd = FULL_SUITE_CMD
+    if Path(str(wt_dir)).joinpath(".git").exists():
+        import architect_compiler  # lazy: keeps the documented dep order intact
+        cmd = architect_compiler.normalize_verify_cmd(cmd, wt_dir)
+    return cmd
+
+
+def _full_suite_failure_keys(wt_dir, timeout=180):
+    """Failure keys of one full-suite checkpoint run (T67, §3.5.3
+    sibling). Read-only: checkpoints never block or roll back commits."""
+    cmd = _full_suite_checkpoint_cmd(wt_dir)
+    _, out = run_cmd(cmd, cwd=wt_dir, shell=True,
+                     env=verify_env(wt_dir), timeout=timeout)
+    return parse_failure_keys(out)
+
+
+def _report_full_suite_checkpoint(regressions, since, end_of_pass=False):
+    """Print the checkpoint record; regressions vs the pristine
+    baseline are reported, never acted upon (§3.5.3 sibling, T67)."""
+    where = "end of pass: " if end_of_pass else ""
+    if regressions:
+        print(f"[checkpoint] {where}REGRESSION: newly failing tests vs "
+              f"pristine baseline: {', '.join(sorted(regressions))} "
+              f"({since} ticket(s) since last checkpoint)")
+    else:
+        print(f"[checkpoint] {where}full suite clean "
+              f"({since} ticket(s) since last checkpoint)")
 
 
 def select_top(attempts):
@@ -2320,6 +2358,23 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
     tickets = manifest_data["tickets"]
     pass_num = 1
     expansion_round = 0
+    # T67 (§3.5.3 sibling): periodic baseline-diff full-suite
+    # checkpoints. Every completed ticket runs ONLY its fast scoped
+    # verify_cmd; the full suite runs at a pristine baseline (pre-
+    # existing reds from pending tickets' red-first suites are
+    # ignored), every full_suite_interval completed tickets, and once
+    # at end of pass when tickets landed since the last checkpoint.
+    # A missing/0 key disables checkpoints (hand-built fixture cfg
+    # dicts keep the frozen T65 shape byte-identical).
+    interval = cfg.get("verify", {}).get("full_suite_interval", 0) or 0
+    cto = cfg.get("runtime", {}).get("cmd_timeout_sec", 180)
+    since_checkpoint = 0
+    suite_baseline = set()
+    if interval > 0:
+        suite_baseline = _full_suite_failure_keys(wt_dir, timeout=cto)
+        print(f"[checkpoint] pristine full-suite baseline captured: "
+              f"{len(suite_baseline)} pre-existing failure key(s) "
+              f"will be ignored")
     while not past_cutoff(cfg):
         pending = [t for t in tickets if t.get("status") == "pending"]
         if not pending:
@@ -2367,6 +2422,23 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
             attach_scorecard(ticket, attempts)
             atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
             print(f" -> {ticket['status'].upper()}: {detail}")
+            if ok and interval > 0:
+                since_checkpoint += 1
+                if since_checkpoint >= interval:
+                    regressions = (_full_suite_failure_keys(wt_dir,
+                                                            timeout=cto)
+                                   - suite_baseline)
+                    _report_full_suite_checkpoint(regressions,
+                                                  since_checkpoint)
+                    since_checkpoint = 0
+
+    # T67: end-of-pass checkpoint - only when tickets landed since
+    # the last checkpoint (§3.5.3 sibling).
+    if interval > 0 and since_checkpoint > 0:
+        regressions = (_full_suite_failure_keys(wt_dir, timeout=cto)
+                       - suite_baseline)
+        _report_full_suite_checkpoint(regressions, since_checkpoint,
+                                      end_of_pass=True)
 
 
 def main(repo_root=None, config_path=None):

@@ -482,6 +482,15 @@ _AUDIT_SLEEP_NAMES = (
      "FPlatformProcess::Sleep"),
 )
 
+# T67 (§14.19): security-baseline patterns for generated application
+# code - same never-raise, never-mutate regex heuristic contract as
+# the audits above.
+_SEC_SHELL_TRUE_RE = re.compile(r"shell\s*=\s*(?:True|1)\b")
+_SEC_EVAL_RE = re.compile(r"\b(?<!\.)eval\s*\(")
+_SEC_EXEC_RE = re.compile(r"\b(?<!\.)exec\s*\(")
+_SEC_PICKLE_RE = re.compile(r"\bpickle\.loads\s*\(")
+_SEC_WILDCARD_BIND_RE = re.compile(r"[\"']0\.0\.0\.0[\"']")
+
 
 def audit_ui_design_coherence(content):
     """Static design-coherence findings for one generated UI file (T60).
@@ -564,14 +573,44 @@ def audit_runtime_performance_patterns(content):
     return findings
 
 
+def audit_security_baseline(source_text):
+    """Static security-baseline findings for generated application code.
+
+    Pure regex heuristics (T67, §14.19 - never raises, never mutates):
+    `shell=True` in subprocess calls, `eval(` / `exec(` /
+    `pickle.loads(` usage, and wildcard `"0.0.0.0"` network binds.
+    Returns plain-English finding strings; a clean file returns [].
+    """
+    text = str(source_text or "")
+    findings = []
+    if _SEC_SHELL_TRUE_RE.search(text):
+        findings.append("shell=True in a subprocess call - pass an "
+                        "argument list, never a shell string built "
+                        "from user input")
+    if _SEC_EVAL_RE.search(text):
+        findings.append("eval() on untrusted input - never eval "
+                        "generated code or expressions")
+    if _SEC_EXEC_RE.search(text):
+        findings.append("exec() on untrusted input - never exec "
+                        "generated code or statements")
+    if _SEC_PICKLE_RE.search(text):
+        findings.append("pickle.loads() on untrusted input - use a "
+                        "data format like json instead")
+    if _SEC_WILDCARD_BIND_RE.search(text):
+        findings.append("wildcard 0.0.0.0 bind - bind 127.0.0.1 "
+                        "unless an explicit public bind is configured")
+    return findings
+
+
 def audit_generated_ui_and_perf(content, filename=""):
     """Route one generated file to the right static audits (T60).
 
     .html/.htm single-file apps and PWAs embed <script>/<style>, so
     they run through ALL THREE audits (accessibility wiring, design
     coherence, performance); .css runs coherence + performance;
-    .js/.ts and game-engine/runtime sources (.cs/.cpp/.h/.gd/.py) run
-    the performance patterns; anything else gets no audits ([]).
+    .js/.ts and game-engine/runtime sources (.cs/.cpp/.h/.gd) run the
+    performance patterns; .py additionally runs the T67 security
+    baseline; anything else gets no audits ([]).
     """
     name = str(filename or "").lower()
     findings = []
@@ -582,6 +621,9 @@ def audit_generated_ui_and_perf(content, filename=""):
     elif name.endswith(".css"):
         findings += audit_ui_design_coherence(content)
         findings += audit_runtime_performance_patterns(content)
-    elif name.endswith((".js", ".ts", ".cs", ".cpp", ".h", ".gd", ".py")):
+    elif name.endswith(".py"):
+        findings += audit_runtime_performance_patterns(content)
+        findings += audit_security_baseline(content)
+    elif name.endswith((".js", ".ts", ".cs", ".cpp", ".h", ".gd")):
         findings += audit_runtime_performance_patterns(content)
     return findings

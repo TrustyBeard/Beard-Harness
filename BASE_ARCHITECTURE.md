@@ -295,3 +295,60 @@ weaken them.
   local with zero hidden telemetry, and provide a plain-English
   Export/Backup and Safe Reset option whenever the app stores user
   progress or records.
+- **Versioned state & non-destructive migrations:** every persisted
+  state file (JSON or SQLite) carries an explicit integer
+  `schema_version`; loading an older version migrates fields forward
+  with safe defaults (after creating a `.bak` backup);
+  never resetting user progress or crashing on missing keys.
+
+## 14. Security-by-Default & Input/Path Trust Boundaries
+
+- Every generated program treats all external input as untrusted
+  until validated, and ships secure defaults even when the user
+  never mentions security - unless the project's VISION.md Explicit
+  Non-Goals exclude it.
+- **DOM/output escaping:** escape or sanitize user input before HTML/DOM
+  rendering; prefer `textContent` over `innerHTML` for user-controlled
+  strings so markup is never interpreted.
+- **Parameterized queries only:** never build SQL with string
+  concatenation or f-strings - use parameterized queries / bound
+  parameters exclusively.
+- **subprocess argument lists:** pass argument lists to
+  `subprocess.run()` - never `shell=True` with user-controlled strings.
+- **Path trust boundaries:** resolve and validate every user-supplied
+  path against an allowed base directory before touching disk,
+  preventing traversal and Zip-Slip escapes (`..`, absolute paths,
+  symlinks out of the base).
+- **No dynamic code execution:** forbid `eval()`, `exec()`, and
+  `pickle.loads()` on untrusted input - parse data (JSON/AST) instead.
+- **Loopback binds:** bind local servers strictly to `127.0.0.1`
+  unless an explicit, documented public bind is configured.
+- The build polices this statically: `write_guard.audit_security_baseline`
+  flags `shell=True` subprocess calls, `eval(` / `exec(` /
+  `pickle.loads(` usage and wildcard `"0.0.0.0"` binds in generated
+  .py files.
+
+## 15. Graceful Observability & Structured Diagnostics
+
+- **Two-layer error reporting:** every failure surfaces a calm
+  plain-English message with the next step in the UI/CLI, while the
+  bounded technical detail goes to a local diagnostic log - users are
+  never shown raw stack traces as their primary feedback.
+- **Bounded, redacted log rotation:** diagnostic logs are
+  secret-redacted and rotate under a `<= 5 MB` cap so troubleshooting
+  never grows into disk bloat or leaks credentials.
+- **Startup health check:** ship a lightweight `/health` endpoint or a
+  `--doctor` / `--check` flag that verifies dependencies, writable
+  paths, and config validity before real work starts, reporting each
+  check in plain English.
+
+## 16. Reproducible & Portable First-Run Packaging
+
+- **pathlib everywhere:** use `pathlib.Path` for all filesystem work -
+  never hardcoded OS separators or platform-specific path strings.
+- **Standard dependency manifest:** declare dependencies in a standard
+  manifest (`pyproject.toml` / `package.json` / equivalent) so a fresh
+  checkout reproduces the exact environment.
+- **External binary checks:** check required external binaries at
+  startup and, if missing, print a clear plain-English install hint
+  instead of crashing with a raw `FileNotFoundError`.

@@ -95,6 +95,10 @@ DEFAULT_CONFIG = {
         "zero_skip_patterns": [r"\b[1-9]\d*\s+skipped\b"],
         "sanity_collect_cmd": ".venv/bin/python -m pytest --collect-only -q",
         "regression_cmd": None,
+        # T67 (§3.5.3 sibling): periodic baseline-diff full-suite
+        # checkpoints inside run_overnight_pass; 0 (or a missing key in
+        # a hand-built cfg dict) disables them.
+        "full_suite_interval": 5,
     },
     "dashboard": {"host": "127.0.0.1", "port": 8090},
     "state_file": ".harness_state.json",
@@ -262,6 +266,8 @@ def _validate_config(cfg):
         errs.append("verify.sanity_collect_cmd must be a non-empty string")
     if v.get("regression_cmd") is not None and not _is_str(v.get("regression_cmd")):
         errs.append("verify.regression_cmd must be null or a string")
+    if not _is_int(v.get("full_suite_interval")) or v.get("full_suite_interval", 0) < 0:
+        errs.append("verify.full_suite_interval must be an int >= 0")
     d = cfg.get("dashboard", {})
     if not _is_str(d.get("host")):
         errs.append("dashboard.host must be a string")

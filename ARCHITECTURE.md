@@ -20,11 +20,11 @@ Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracte
 | `boa.py` | Pure BoA reliability primitives: `clip`, `parse_verify_output`, `syntax_gate`, `failure_fingerprint` (§3.5) | stdlib `ast`, `hashlib`, `re` only | Any IO, config access, or side effects — pure functions only |
 | `repo_map.py` | AST repo-map context builder (§3.5.1): deterministic signature/bases rendering of the repo | stdlib `ast`, `pathlib`, `fnmatch` | LLM/network calls; non-deterministic ordering; exceeding `context.repo_map.max_chars` |
 | `server_ctl.py` | Config-driven model-server lifecycle: health polling, clean unload/reload on role switch, session recycling; no-op when `managed_by_harness: false` | `config`; stdlib `subprocess`, `urllib.request`, `signal`, `time` | Hardcoded binaries/ports/paths; running prompts; two resident servers at once |
-| `harness.py` | Core isolated-worktree execution engine: BoA attempt loop (§3.2), escalation & synthesis, 4-stage VRAM-batched expansion (§4), requeue/hints & morning triage (§3.3), persistent `LESSONS.md` memory (§3.6) | `config`, `boa`, `repo_map`, `server_ctl`; stdlib | Hardcoded user paths/models; bypassing zero-skip (§6.4) or regression (§3.5.3) gates; committing outside `scope_files` |
+| `harness.py` | Core isolated-worktree execution engine: BoA attempt loop (§3.2), escalation & synthesis, 4-stage VRAM-batched expansion (§4), requeue/hints & morning triage (§3.3), persistent `LESSONS.md` memory (§3.6), periodic full-suite regression checkpoints (§3.5.3) | `config`, `boa`, `repo_map`, `server_ctl`; stdlib | Hardcoded user paths/models; bypassing zero-skip (§6.4) or regression (§3.5.3) gates; committing outside `scope_files` |
 | `queue_runner.py` | Priority-ordered multi-project driver over `projects_queue.json` | `harness`, `config`; stdlib `subprocess`, `json` | Project-specific logic; parallel model servers; editing project repos beyond the harness's own worktree flow |
 | `dashboard.py` | Zero-dependency local web UI on `http.server` (§5) + the Architect Studio tab (§8.1) + Monitor v3 (§10.4) | `config`, `architect_compiler`, `server_ctl`, the harness chat client; stdlib `http.server`, `json`, `subprocess` (nvidia-smi), `pathlib` | Binding anything other than `dashboard.host`; mutating repo/state beyond the explicit §8.1 compile target + `projects_queue.json` + the §10.1 runtime overlay; importing harness internals beyond the chat client |
 | `architect_compiler.py` | Offline 3-stage project compiler (§8.2): deterministic prompt templates + extraction validators turning a brainstorm transcript into verified `ARCHITECTURE.md` / `tasks.json` / `tests/test_*.py`, plus safe-branching `prepare_target` (§10.2) | `config`; stdlib `ast`, `json`, `os`, `re`, `subprocess`, `pathlib` | Its own network/LLM calls (chat + collect are injected seams); writing outside the compile target; skipping any stage validation |
-| `write_guard.py` | Runtime overwrite-protection safety lock (§15.1): dual runtime verification gate (live pytest of the overwrite suites + the guard-coverage meta-test), tamper-evident SHA-256 attestation cache, and hard refusal (`WriteGuardError`) before any disk copy/backup/merge/overwrite; plus the T51 read-sandbox validator (`safe_workspace_read_path` / `is_sensitive_read_name`) that refuses traversal, symlink escape, `.git`/`.venv` internals, and secret-named files for Studio chat reads (policy-only, joins no attestation path) | stdlib `hashlib`, `re`, `shutil`, `subprocess`, `sys`, `pathlib` | Importing any runtime module; touching disk before the gate passes; caching a verified result across tree-state changes |
+| `write_guard.py` | Runtime overwrite-protection safety lock (§15.1): dual runtime verification gate (live pytest of the overwrite suites + the guard-coverage meta-test), tamper-evident SHA-256 attestation cache, and hard refusal (`WriteGuardError`) before any disk copy/backup/merge/overwrite; plus the T51 read-sandbox validator (`safe_workspace_read_path` / `is_sensitive_read_name`) that refuses traversal, symlink escape, `.git`/`.venv` internals, and secret-named files for Studio chat reads (policy-only, joins no attestation path); plus the T67 static security-baseline audit (`audit_security_baseline`: shell=True / eval / exec / pickle.loads / wildcard binds in generated .py files, §14.19) | stdlib `hashlib`, `re`, `shutil`, `subprocess`, `sys`, `pathlib` | Importing any runtime module; touching disk before the gate passes; caching a verified result across tree-state changes |
 | `visual_qa.py` | Native local-VLM GUI pilot (§15.2): stdlib CDP WebSocket client + native OS screenshot/input drivers, OpenAI-compatible vision evaluation with text-only fallback, live `.harness_visual_qa.json` state, and the `CLINE_PROMPT`-formatted UX/UI remediation prompt | `config`; stdlib `base64`, `json`, `socket`, `struct`, `shutil`, `tempfile`, `urllib.request`, `subprocess`, `pathlib` | Third-party browser libraries (Playwright/Selenium); any network beyond localhost model endpoints |
 
 Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_map`} → `config`; `dashboard` → {`config`, `server_ctl`, harness chat client, `architect_compiler`, `write_guard`, `visual_qa`}; `architect_compiler` → {`config`, `write_guard`}; `write_guard` and `visual_qa` depend only on the stdlib (`visual_qa` may read `config`). Tests may import any module.
@@ -114,7 +114,8 @@ Dependency order: `queue_runner` → `harness` → {`server_ctl`, `boa`, `repo_m
   "verify": {
     "zero_skip_patterns": ["\\b[1-9]\\d*\\s+skipped\\b"],
     "sanity_collect_cmd": ".venv/bin/python -m pytest --collect-only -q",
-    "regression_cmd": null
+    "regression_cmd": null,
+    "full_suite_interval": 5
   },
   "dashboard": { "host": "127.0.0.1", "port": 8090 },
   "state_file": ".harness_state.json"
@@ -152,6 +153,7 @@ Schema notes:
 - `backend.managed_by_harness: false` (or a role's own `managed_by_harness: false`) makes `server_ctl` a no-op for that role. Managed servers launch as `[binary, *serve_args, <expanduser(engine_dir)>/<engine_config>]` with `cwd=expanduser(engine_dir)`.
 - `escalation.temperatures` must be non-empty and strictly ascending; `tries_per_temp >= 1`.
 - `verify.regression_cmd` defaults to `null` (§3.5.3 disabled). When set, it is a shell string run in the pristine worktree at ticket start to capture baseline failure keys.
+- `verify.full_suite_interval` (default `5`; `0` or a missing key disables) schedules periodic baseline-diff full-suite checkpoints inside `run_overnight_pass` (§3.5.3 sibling, T67): a pristine baseline is captured at pass start, the `normalize_verify_cmd`-normalized full suite (`.venv/bin/python -m pytest -q`) re-runs every N **completed** tickets and once at end of pass when tickets landed since the last checkpoint; pre-existing reds (pending tickets' red-first suites) are baselined out and regressions are recorded as `[checkpoint]` run-summary lines - never blocking or rolling back committed tickets.
 - `verify.zero_skip_patterns` are regex strings; any match in a scoped verify run fails the attempt (§6.4).
 - `clipping.*` sizes feed `boa.clip` (§3.4); defaults reproduce the seed's `out[:1300] + ... + out[-1800:]` behavior.
 - `schedule.cutoff` is 24-hour `"HH:MM"`; the loop halts at/after it.
@@ -224,6 +226,8 @@ Four primitives, all pure-stdlib, added to break the three failure modes observe
 #### 3.5.3 Baseline-diff full-suite regression gate
 
 `verify.regression_cmd` (default `null` ⇒ disabled). When set, the harness runs it once in the pristine worktree at ticket start and captures the **baseline failure keys** (test node ids from FAILED/ERROR lines). After each attempt it recomputes the keys; `regressions = current − baseline` non-empty ⇒ the commit is blocked even when the scoped verify passed, and the detail lists the regressed tests. Only previously-green tests can block — pre-committed red or expansion suites never do. **Wiring (T7).**
+
+**Periodic pass-level sibling (T67, §14.19).** `verify.full_suite_interval` (default `5`; `0`/missing key disables) adds checkpoint full-suite runs inside `run_overnight_pass`: a pristine baseline of failure keys is captured at pass start; every N **completed** tickets - and once at end of pass when tickets landed since the last checkpoint - the `normalize_verify_cmd`-normalized full suite re-runs and `regressions = current − baseline` is **recorded** as a `[checkpoint]` summary line. It never blocks a commit and never rolls back: pre-existing reds from pending tickets' red-first suites are baselined out, and individual tickets keep running only their fast scoped `verify_cmd` (zero full-suite overhead per ticket).
 
 #### 3.5.4 `failure_fingerprint` (`boa.py`)
 
@@ -1409,6 +1413,64 @@ of them across `harness.py` / `architect_compiler.py` / `dashboard.py`:
 - **Docs.** ARCHITECTURE.md §3.2 + §16.2 amended + §14.18 added;
   HARNESS_ARCHITECTURE.md §25 (this section); tasks.json T65 flipped
   pending -> done with the result note.
+
+### 14.19 Universal Security/Observability/Migration/Portability Baseline + Periodic Full-Suite Regression Checkpoints (Ticket T67)
+
+Four universal engineering baselines documented for every compiled
+project, plus a periodic regression safety net for the overnight
+loop - zero extra per-ticket overhead.
+
+- **BASE_ARCHITECTURE.md §13-§16.** §13 extended with versioned
+  state & non-destructive migrations (explicit integer
+  `schema_version`, forward migration with safe defaults after a
+  `.bak` backup, never resetting user progress); new §14
+  Security-by-Default & Input/Path Trust Boundaries (DOM escaping /
+  `textContent` over `innerHTML`, parameterized SQL only, subprocess
+  argument lists - never `shell=True` with user strings, path
+  validation against an allowed base (traversal / Zip-Slip), no
+  `eval`/`exec`/`pickle.loads` on untrusted input, loopback-only
+  binds); new §15 Graceful Observability & Structured Diagnostics
+  (two-layer error reporting, bounded `<= 5 MB` secret-redacted log
+  rotation, `/health` or `--doctor`/`--check` startup verification);
+  new §16 Reproducible & Portable First-Run Packaging (`pathlib`,
+  standard dependency manifest, startup external-binary checks with
+  plain-English install hints). The compiler prompt section ranges
+  are intentionally untouched (test-pinned); the new sections ride
+  along in the injected BASE layer.
+- **Static security baseline (`write_guard.py`).**
+  `audit_security_baseline(source_text)` - pure regex heuristics
+  (never raises, never mutates) - flags `shell=True` subprocess
+  calls, `eval(` / `exec(` / `pickle.loads(` usage and wildcard
+  `"0.0.0.0"` binds; `audit_generated_ui_and_perf` now routes
+  `.py` files through the performance patterns **and** the security
+  baseline (every other extension keeps its frozen routing).
+- **Periodic full-suite checkpoints (`harness.py`).**
+  `verify.full_suite_interval` (default `5`; `0`/missing key
+  disables - hand-built fixture cfg dicts keep the frozen T65
+  shape byte-identical) schedules baseline-diff full-suite
+  checkpoints inside `run_overnight_pass` (§3.5.3 sibling): a
+  pristine failure-key baseline at pass start, a
+  `normalize_verify_cmd`-normalized (`FULL_SUITE_CMD`) full-suite
+  re-run every N completed tickets and once at end of pass when
+  tickets landed since the last checkpoint. Regressions print as
+  `[checkpoint]` summary lines - committed tickets are never
+  blocked or rolled back, and pre-existing reds (pending tickets'
+  red-first suites) are baselined out.
+- **Suite.** `tests/test_security_baseline_and_periodic_suite.py`
+  (15 tests): A BASE §13/§14-§16 anchors; B the security audit
+  (5 patterns + clean pass + never-raises + `.py`-only router
+  wiring); C the config default/validation; D checkpoint timing
+  (disabled without the key, every-Nth done ticket with exact
+  baseline/checkpoint interleaving, end-of-pass remainder,
+  baseline-red tolerance + commit survival, clean message, the
+  normalization gate).
+- **Coverage.** Native `_line_coverage_gate` with the real runner:
+  100% of the 76 added executable lines in config.py/harness.py/
+  write_guard.py covered, 0 missing.
+- **Docs.** ARCHITECTURE.md §1 table + §2 schema/notes + §3.5.3
+  amended + §14.19 added; HARNESS_ARCHITECTURE.md §26 (this
+  section); BASE_ARCHITECTURE.md §13 extended + §14-§16 added;
+  tasks.json T67 flipped pending -> done with the result note.
 
 ## 15. v3.5 Safety Lock + Native Visual QA (tickets T35-T38)
 
