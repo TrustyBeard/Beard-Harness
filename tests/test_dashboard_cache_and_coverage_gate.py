@@ -417,11 +417,13 @@ def test_builder_signatures_frozen():
     sig_t = list(inspect.signature(
         architect_compiler.build_tasks_prompt).parameters)
     assert sig_t == ["architecture_md", "transcript", "existing_context",
-                     "layers", "implicit_needs", "ui_design_spec"]
+                     "layers", "implicit_needs", "ui_design_spec",
+                     "test_cap"]  # T68 (§18): optional trailing cap kwarg
     sig_s = list(inspect.signature(
         architect_compiler.build_tests_prompt).parameters)
     assert sig_s == ["architecture_md", "manifest", "existing_context",
-                     "layers", "implicit_needs", "ui_design_spec"]
+                     "layers", "implicit_needs", "ui_design_spec",
+                     "test_cap"]  # T68 (§18): optional trailing cap kwarg
 
 
 def test_compile_context_blocks_never_raises_on_junk():

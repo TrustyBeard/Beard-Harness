@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import config
+import copy
 import html as _html
 import inspect
 import json
@@ -211,6 +212,11 @@ I18N_CATALOG = {
         "role_implementer": "Coding Helper",
         "role_planner_and_triage": "Planning Helper",
         "role_deep_audit": "Deep Review",
+        "doctor_title": "System Setup",
+        "doctor_sub": "Check this machine once; setup.sh fixes what is missing.",
+        "doctor_btn": "Check System Setup",
+        "doctor_running": "Running system checks...",
+        "doctor_fail": "System check failed - run setup.sh or harness.py --doctor for details.",
     },
     "de": {
         "lang_label": "Sprache",
@@ -304,6 +310,11 @@ I18N_CATALOG = {
         "role_implementer": "Coding-Helfer",
         "role_planner_and_triage": "Planungs-Helfer",
         "role_deep_audit": "Tiefenprüfung",
+        "doctor_title": "Systemeinrichtung",
+        "doctor_sub": "Prüfe diesen Rechner einmal; setup.sh behebt, was fehlt.",
+        "doctor_btn": "Systemeinrichtung prüfen",
+        "doctor_running": "Systemprüfungen laufen...",
+        "doctor_fail": "Systemprüfung fehlgeschlagen - setup.sh oder harness.py --doctor ausführen.",
     },
     "es": {
         "lang_label": "Idioma",
@@ -397,6 +408,11 @@ I18N_CATALOG = {
         "role_implementer": "Ayuda de código",
         "role_planner_and_triage": "Ayuda de planificación",
         "role_deep_audit": "Revisión profunda",
+        "doctor_title": "Configuración del sistema",
+        "doctor_sub": "Comprueba este equipo una vez; setup.sh corrige lo que falta.",
+        "doctor_btn": "Comprobar configuración del sistema",
+        "doctor_running": "Ejecutando comprobaciones del sistema...",
+        "doctor_fail": "La comprobación del sistema falló - ejecuta setup.sh o harness.py --doctor.",
     },
 }
 GPU_TIMEOUT_SEC = 5
@@ -1955,6 +1971,17 @@ def architect_expand_scope(payload):
 _INDEX_HTML_CACHE = {"html": None}
 
 
+def _doctor_report(root):
+    """T68 (§18): harness doctor seam (lazy import, monkeypatch-friendly).
+
+    The Monitor System Setup card POSTs /api/doctor; this indirection keeps
+    the dashboard -> harness dependency to the single run_doctor call (§1
+    charter amendment: dashboard reaches harness through injected seams).
+    """
+    import harness
+    return harness.run_doctor(root=root)
+
+
 def index_html():
     """The single-page Monitor + Architect Studio app (§5, §8.1, §10.4, §11.4).
 
@@ -2400,6 +2427,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           </div>
         </div>
         <div id="runtime-output" class="status-box"></div>
+      </section>
+      <section class="card">
+        <h2 data-i18n="doctor_title">System Setup</h2>
+        <p class="muted" data-i18n="doctor_sub">Check this machine once; setup.sh fixes what is missing.</p>
+        <div class="row">
+          <button id="doctor-btn" type="button" onclick="checkSystemSetup()" data-i18n="doctor_btn">Check System Setup</button>
+        </div>
+        <pre id="doctor-output" aria-live="polite"></pre>
       </section>
       <details id="logs-panel">
         <summary>Recent activity log</summary>
@@ -2972,6 +3007,22 @@ function doUndoMerge() {
     .catch(function (e) {
       out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
     });
+}
+
+async function checkSystemSetup() {
+  const out = document.getElementById("doctor-output");
+  const btn = document.getElementById("doctor-btn");
+  if (btn) btn.disabled = true;
+  if (out) out.textContent = t("doctor_running");
+  try {
+    const resp = await fetch("/api/doctor", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({})});
+    const data = await resp.json();
+    if (out) out.textContent = (data.lines || []).join("\n");
+  } catch (err) {
+    if (out) out.textContent = t("doctor_fail");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function checkRepoHygiene() {
@@ -4043,7 +4094,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/architect/custom-architecture",
                     "/api/architect/expand-scope", "/api/schedule",
                     "/api/queue/reorder", "/api/merge", "/api/merge/rollback",
-                    "/api/visual-qa/run", "/api/visual-qa/stop"):
+                    "/api/visual-qa/run", "/api/visual-qa/stop",
+                    "/api/doctor", "/api/models/discover",
+                    "/api/models/apply-preset"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -4463,6 +4516,51 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             _arm_restart_timer()
             self._send_json(200, {"ok": True, "restarting": True})
+            return
+        if path == "/api/doctor":
+            root = getattr(self.server, "root_dir", Path.cwd())
+            try:
+                report = _doctor_report(root)
+            except Exception:
+                self._send_json(502, {"error": "doctor failed", "status": 502})
+                return
+            self._send_json(200, report)
+            return
+        if path == "/api/models/discover":
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                self._send_json(400, {"error": "invalid payload", "status": 400})
+                return
+            search_dirs = payload.get("search_dirs")
+            if search_dirs is not None and (
+                    not isinstance(search_dirs, list)
+                    or not all(isinstance(item, str) for item in search_dirs)):
+                self._send_json(400, {"error": "search_dirs must be a list of strings",
+                                      "status": 400})
+                return
+            models = config.discover_local_models(search_dirs=search_dirs)
+            self._send_json(200, {"ok": True, "models": models})
+            return
+        if path == "/api/models/apply-preset":
+            root = getattr(self.server, "root_dir", Path.cwd())
+            payload = self._read_json_body()
+            preset = payload.get("preset") if isinstance(payload, dict) else None
+            if not isinstance(preset, str) or preset not in config.ENGINE_PRESETS:
+                self._send_json(400, {"error": "unknown engine preset",
+                                      "status": 400})
+                return
+            cfg_path = root / "harness_config.json"
+            try:
+                current = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                current = None
+            if not isinstance(current, dict):
+                current = copy.deepcopy(config.DEFAULT_CONFIG)
+            merged = config.apply_engine_preset(preset, cfg=current)
+            cfg_path.write_text(json.dumps(merged, indent=2) + "\n",
+                                encoding="utf-8")
+            self._send_json(200, {"ok": True, "preset": preset,
+                                  "roles_mode": merged.get("roles_mode")})
             return
         self._send_json(405, {
             "error": "method not allowed",

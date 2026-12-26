@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """config.py - config-driven schema loader + manifest validation (ticket T1).
 
-Pure stdlib (json, os, re, pathlib, copy). IO is limited to reading the two
-config files; no subprocess, no network, no LLM calls (ARCHITECTURE.md §1).
+Pure stdlib (json, os, re, pathlib, copy, urllib.request). IO is limited to
+reading the two config files plus the §18 bounded loopback engine-probe seam
+(discover_local_models; injectable probe, loopback-only URLs, short timeout);
+no subprocess, no other network, no LLM calls (ARCHITECTURE.md §1/§18).
 Defaults mirror the seed constants exactly (§2). Frozen API (tasks.json T1):
 load_config, load_queue, get_role, resolve_endpoint, validate_manifest.
 """
@@ -10,6 +12,7 @@ import copy
 import json
 import os
 import re
+import urllib.request
 from pathlib import Path
 
 REQUIRED_ROLES = ("implementer", "planner_and_triage", "deep_audit")
@@ -30,6 +33,7 @@ DEFAULT_CONFIG = {
         "stop_timeout_sec": 15,
         "max_tickets_per_session": 12,
     },
+    "roles_mode": "manual",  # T68 (§18): "auto" | "manual" role assignment mode
     "single_model_mode": False,
     "single_model": {"url": "http://127.0.0.1:1234/v1/chat/completions", "model": "local-model"},
     "roles": {
@@ -156,6 +160,10 @@ def _validate_config(cfg):
             errs.append("single_model.url must be a non-empty string when single_model_mode")
         if not isinstance(sm, dict) or not _is_str(sm.get("model")) or not sm.get("model", "").strip():
             errs.append("single_model.model must be a non-empty string when single_model_mode")
+    # T68 (§18): presence-conditional so frozen hand-built cfg dicts that
+    # predate the key stay valid (the seed and load_config always carry it).
+    if "roles_mode" in cfg and cfg["roles_mode"] not in ("auto", "manual"):
+        errs.append("roles_mode must be 'auto' or 'manual'")
     roles = cfg.get("roles", {})
     if not isinstance(roles, dict):
         errs.append("roles must be an object")
@@ -284,6 +292,11 @@ def load_config(path="harness_config.json"):
     if not isinstance(data, dict):
         raise ValueError("config root must be a JSON object")
     cfg = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), data)
+    # T68 (§18): roles_mode inference - an explicit raw value always wins;
+    # otherwise raw payloads carrying hand-built roles stay "manual" and
+    # fresh minimal setups default to "auto".
+    if "roles_mode" not in data:
+        cfg["roles_mode"] = "manual" if data.get("roles") else "auto"
     errs = _validate_config(cfg)
     if errs:
         raise ValueError("invalid harness config: " + "; ".join(errs))
@@ -501,3 +514,193 @@ def apply_runtime_overlay(cfg, overlay):
     if not isinstance(cfg, dict) or not isinstance(overlay, dict):
         return cfg
     return _deep_merge(copy.deepcopy(cfg), copy.deepcopy(overlay))
+
+
+# ---------------------------------------------------------------------------
+# T68 (§18): engine quick-presets, local engine discovery, dynamic test caps.
+#
+# The §1 charter is amended here: discovery performs bounded loopback GETs
+# of the well-known local model endpoints below through the injectable probe
+# seam (default: _default_probe - stdlib urllib, short timeout, loopback-only
+# URLs from DISCOVERY_ENDPOINTS). No other network access, no subprocesses,
+# no LLM calls.
+# ---------------------------------------------------------------------------
+
+DISCOVERY_SEARCH_DIRS = ("~/ai/basalt", "~/ai/strata", "~/.basalt", "~/.strata")
+DISCOVERY_ENDPOINTS = {
+    "ollama": (11434,),
+    "lm_studio": (1234,),
+    "llama_cpp": (8080,),
+    "basalt": (8080, 8081),
+    "strata": (8080, 8081),
+}
+DISCOVERY_IGNORE_NAMES = ("CMakePresets.json",)
+DISCOVERY_IGNORE_SUFFIXES = (".cdx.json",)
+
+ENGINE_PRESETS = {
+    "single_model_quickstart": {
+        "roles_mode": "auto",
+        "single_model_mode": True,
+        "single_model": {"url": "http://127.0.0.1:1234/v1/chat/completions",
+                         "model": "local-model"},
+        "backend": {"managed_by_harness": False},
+    },
+    "ollama": {
+        "roles_mode": "auto",
+        "single_model_mode": True,
+        "single_model": {"url": "http://127.0.0.1:11434/v1/chat/completions",
+                         "model": "local-model"},
+        "backend": {"managed_by_harness": False},
+    },
+    "lm_studio": {
+        "roles_mode": "auto",
+        "single_model_mode": True,
+        "single_model": {"url": "http://127.0.0.1:1234/v1/chat/completions",
+                         "model": "lmstudio-model"},
+        "backend": {"managed_by_harness": False},
+    },
+    "llama_cpp": {
+        "roles_mode": "auto",
+        "single_model_mode": True,
+        "single_model": {"url": "http://127.0.0.1:8080/v1/chat/completions",
+                         "model": "llama-cpp-local"},
+        "backend": {"managed_by_harness": False},
+    },
+    "basalt_dual": {
+        "roles_mode": "manual",
+        "single_model_mode": False,
+        "backend": {"managed_by_harness": True},
+    },
+    "strata_rocm": {
+        "roles_mode": "manual",
+        "single_model_mode": False,
+        "backend": {"managed_by_harness": False},
+        "roles": {
+            "implementer": {"managed_by_harness": False,
+                            "url": "http://127.0.0.1:8081/v1/chat/completions",
+                            "model": "strata-local"},
+            "planner_and_triage": {"managed_by_harness": False,
+                                   "url": "http://127.0.0.1:8080/v1/chat/completions",
+                                   "model": "strata-local"},
+            "deep_audit": {"managed_by_harness": False,
+                           "url": "http://127.0.0.1:8081/v1/chat/completions",
+                           "model": "strata-local"},
+        },
+    },
+}
+
+
+def _default_probe(url, timeout=2):
+    """Bounded loopback GET for engine discovery; any failure -> None."""
+    try:
+        request = urllib.request.Request(url,
+                                         headers={"Accept": "application/json"})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read().decode("utf-8", "replace")
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def _endpoint_model_ids(payload):
+    """OpenAI ``data`` + Ollama ``models`` response shapes -> model id list."""
+    ids = []
+    for key, item_key in (("data", "id"), ("models", "name")):
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if (isinstance(item, dict) and isinstance(item.get(item_key), str)
+                    and item.get(item_key)):
+                ids.append(item[item_key])
+            elif isinstance(item, str) and item:
+                ids.append(item)
+    return ids
+
+
+def _scan_model_dir(directory):
+    """One discovery dir -> extracted model dicts (malformed files skipped)."""
+    found = []
+    for path in sorted(directory.glob("*.json")):
+        if (path.name in DISCOVERY_IGNORE_NAMES
+                or path.name.endswith(DISCOVERY_IGNORE_SUFFIXES)):
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(raw, dict):
+            model_id = next((str(raw[key]) for key in ("model_id", "id", "name")
+                             if isinstance(raw.get(key), str) and raw.get(key)),
+                            None)
+            if model_id:
+                found.append({
+                    "model_id": model_id,
+                    "engine": (raw.get("engine")
+                               if isinstance(raw.get("engine"), str)
+                               and raw.get("engine") else None),
+                    "context_window": next(
+                        (raw[key] for key in ("context_window", "context_length",
+                                              "n_ctx")
+                         if isinstance(raw.get(key), int)
+                         and not isinstance(raw.get(key), bool)
+                         and raw.get(key, 0) > 0), None),
+                    "supports_vision": next(
+                        (raw[key] for key in ("supports_vision", "vision")
+                         if isinstance(raw.get(key), bool)), None),
+                    "source": "dir:%s" % path,
+                })
+    return found
+
+
+def discover_local_models(search_dirs=None, probe=None):
+    """T68 (§18): data-only local engine discovery - directory scan plus
+    endpoint probes through the injectable seam. Never raises."""
+    dirs = DISCOVERY_SEARCH_DIRS if search_dirs is None else tuple(search_dirs)
+    probe_fn = probe if callable(probe) else _default_probe
+    models = []
+    for entry in dirs:
+        directory = Path(os.path.expanduser(str(entry)))
+        if not directory.is_dir():
+            continue
+        models.extend(_scan_model_dir(directory))
+    for engine, ports in DISCOVERY_ENDPOINTS.items():
+        for port in ports:
+            url = "http://127.0.0.1:%d/v1/models" % port
+            try:
+                payload = probe_fn(url)
+            except Exception:
+                payload = None
+            if not isinstance(payload, dict):
+                continue
+            for model_id in _endpoint_model_ids(payload):
+                models.append({"model_id": model_id, "engine": engine,
+                               "context_window": None, "supports_vision": None,
+                               "source": "endpoint:%s:%d" % (engine, port)})
+    return models
+
+
+def apply_engine_preset(preset, cfg=None):
+    """Deep-merge a named 1-click engine preset over cfg (default: the seed).
+
+    Unknown preset -> ValueError. The input cfg is never mutated (§18).
+    """
+    if preset not in ENGINE_PRESETS:
+        raise ValueError("unknown engine preset: %r" % (preset,))
+    base = copy.deepcopy(cfg) if cfg is not None else copy.deepcopy(DEFAULT_CONFIG)
+    return _deep_merge(base, copy.deepcopy(ENGINE_PRESETS[preset]))
+
+
+def compute_ticket_test_cap(implementer_ctx):
+    """T68 (§18): dynamic per-ticket test cap from the implementer context
+    window (tokens): <=32768 -> (3, 5); <=65536 -> (5, 8); above -> (8, 12);
+    missing/garbage -> the conservative (3, 5). Pure, never raises."""
+    try:
+        ctx = int(implementer_ctx)
+    except (TypeError, ValueError):
+        return (3, 5)
+    if ctx <= 32768:
+        return (3, 5)
+    if ctx <= 65536:
+        return (5, 8)
+    return (8, 12)

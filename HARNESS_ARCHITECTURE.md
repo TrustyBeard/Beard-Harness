@@ -546,3 +546,23 @@ regression safety net without per-ticket full-suite overhead. T67
   the config default/validation and the checkpoint
   timing/survival; native trace coverage: 100% of the 76 added
   executable lines.
+
+## 27. T68 - Engine quick-presets, local discovery, dynamic test caps, doctor
+
+- **Scope.** `config.py` (discovery registry + `discover_local_models` +
+  `_default_probe` probe seam, `ENGINE_PRESETS`/`apply_engine_preset`,
+  `roles_mode` seed/inference/validation, `compute_ticket_test_cap`),
+  `harness.py` (`DOCTOR_GUI_TOOLS`, `_safe_json_load`, `run_doctor`,
+  `main()` `--doctor` argv branch), `dashboard.py` (`_doctor_report`
+  seam, `POST /api/doctor` + `/api/models/discover` +
+  `/api/models/apply-preset`, Monitor System Setup card, `doctor_*`
+  i18n keys), `architect_compiler.py` (`_ticket_test_cap` + `test_cap`
+  stage-prompt injection), root `setup.sh`, `README.md`/`ARCHITECTURE.md`
+  docs, `harness_config.example.json` `roles_mode` mirror.
+- **Charter amendment.** config.py's "no network" rule now permits
+  bounded loopback engine probes (injectable seam, loopback-only URLs,
+  short timeout); ARCHITECTURE §1 config row + §18 record it.
+- **Suite.** `tests/test_engine_presets_and_doctor.py` (22 tests across
+  sections A-F) + the `setup.sh` registration check grown into
+  `tests/test_repo_cleanup.py`; native trace coverage: 100% of added
+  executable lines.

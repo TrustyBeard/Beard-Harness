@@ -11,6 +11,17 @@ commands.
 
 ## Quickstart
 
+**Recommended (first run):** the root `setup.sh` bootstrap script does the
+whole first-run for you - Python check, `.venv` creation, pytest install,
+config seeding from the example, an advisory GPU-based engine-preset
+recommendation, and finally `harness.py --doctor` diagnostics:
+
+```bash
+./setup.sh
+```
+
+The manual steps below are exactly what `setup.sh` performs.
+
 ### 1. Bootstrap the virtual environment
 
 ```bash
@@ -43,6 +54,8 @@ It defines:
 - `single_model_mode` / `single_model` - collapse every role onto one
   pre-running endpoint (for example Ollama, LM Studio, llama.cpp, or
   vLLM).
+- `roles_mode` - `"auto"` or `"manual"`: how role assignment happens
+  (T68 engine presets set it; hand-built role configs stay `"manual"`).
 - `escalation`, `schedule`, `expansion`, `thermal`, `runtime`,
   `clipping`, `context`, `verify`, `dashboard`, and `state_file`.
 

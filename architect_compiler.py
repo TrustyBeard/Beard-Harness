@@ -944,9 +944,18 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
     )
 
 
+def _ticket_test_cap(cfg):
+    """T68 (§18): dynamic per-ticket test cap from the implementer role's
+    context window; conservative (3, 5) when the key is missing/unusable."""
+    roles = cfg.get("roles") if isinstance(cfg, dict) else None
+    implementer = roles.get("implementer") if isinstance(roles, dict) else None
+    ctx = implementer.get("context_window") if isinstance(implementer, dict) else None
+    return config.compute_ticket_test_cap(ctx)
+
+
 def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
                        layers=None, implicit_needs=None,
-                       ui_design_spec=None) -> str:
+                       ui_design_spec=None, test_cap=None) -> str:
     # T59 (§14.14)/T60 (§14.15): shared derivation (T61 de-dup); the
     # stage-specific rule strings below stay verbatim.
     needs_block, ui_block = _compile_context_blocks(
@@ -964,6 +973,11 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
             "- Give the <ui_design_spec> tokens and the "
             "BASE_ARCHITECTURE.md section 12 performance budget at least "
             "one dedicated polish ticket.\n")
+    cap_rule = ""
+    if test_cap:
+        cap_rule = ("- Write %d-%d tests per new ticket. (Scaled from the "
+                    "active implementer context window.)\n"
+                    % (test_cap[0], test_cap[1]))
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md below (and "
         "the transcript for context), produce the project's tasks.json ticket "
@@ -987,7 +1001,7 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
         "implements.\n"
-        + needs_block + needs_rule + ui_block + ui_rule
+        + needs_block + needs_rule + ui_block + ui_rule + cap_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
@@ -995,7 +1009,7 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
 
 def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
                        layers=None, implicit_needs=None,
-                       ui_design_spec=None) -> str:
+                       ui_design_spec=None, test_cap=None) -> str:
     tickets = manifest.get("tickets", []) if isinstance(manifest, dict) else []
     lines = []
     for ticket in tickets:
@@ -1027,6 +1041,11 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
             "focus styling, and the BASE_ARCHITECTURE.md section 12 loop "
             "and persistence patterns before any implementation code "
             "exists.\n")
+    cap_rule = ""
+    if test_cap:
+        cap_rule = ("- Write %d-%d tests per new ticket. (Scaled from the "
+                    "active implementer context window.)\n"
+                    % (test_cap[0], test_cap[1]))
     return (
         "You are the Systems Architect. From the ARCHITECTURE.md contracts and "
         "the ticket manifest below, write the COMPLETE deterministic pytest "
@@ -1047,7 +1066,7 @@ def build_tests_prompt(architecture_md: str, manifest, existing_context=None,
         "it inside the test_*() function rather than at module top level, so "
         "pytest --collect-only collects cleanly during the Red phase before "
         "the implementation exists.\n"
-        + needs_block + needs_rule + ui_block + ui_rule
+        + needs_block + needs_rule + ui_block + ui_rule + cap_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
     )
@@ -3427,7 +3446,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     raw = _chat(build_tasks_prompt(
         arch, transcript, existing_context=existing_context,
         layers=layers, implicit_needs=implicit_needs,
-        ui_design_spec=ui_design_spec))
+        ui_design_spec=ui_design_spec, test_cap=_ticket_test_cap(cfg)))
     manifest = extract_fenced_json(raw)
     if manifest is None:
         return (False, None,
@@ -3441,7 +3460,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # Stage 3 - tests/test_*.py (written, collect-checked, reverted on failure)
     tests_prompt = build_tests_prompt(
         arch, manifest, existing_context=existing_context, layers=layers,
-        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec)
+        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec,
+        test_cap=_ticket_test_cap(cfg))
     raw = _chat(tests_prompt)
     blocks = extract_file_blocks(raw)
     if not blocks:

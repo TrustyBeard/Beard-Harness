@@ -15,8 +15,10 @@ import datetime
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -2443,6 +2445,13 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
 
 def main(repo_root=None, config_path=None):
     repo_root = Path(repo_root) if repo_root else Path.cwd()
+    # T68 (§18): --doctor runs before any config load - checking the config
+    # files is itself one of the diagnostics.
+    if "--doctor" in sys.argv[1:]:
+        report = run_doctor(root=repo_root)
+        for line in report["lines"]:
+            print(line)
+        raise SystemExit(0 if report["ok"] else 1)
     if config_path:
         cfg_path = Path(config_path)
     elif (repo_root / "harness_config.json").exists():
@@ -2465,6 +2474,126 @@ def main(repo_root=None, config_path=None):
         print(f"Worktree: {wt_dir} (branch {branch})")
     finally:
         stop_active_server(cfg)
+
+
+# ---------------------------------------------------------------------------
+# T68 (§18): one-shot environment diagnostics (run_doctor / --doctor).
+# Mirrors BASE_ARCHITECTURE.md §15 (startup binary checks with install
+# hints) - plain-English per-check statuses, injected seams, never raises.
+# ---------------------------------------------------------------------------
+
+DOCTOR_GUI_TOOLS = ("scrot", "grim", "import", "xdotool", "ydotool")
+
+
+def _safe_json_load(path):
+    """Parse a JSON file; any OSError/ValueError -> None (§18 doctor)."""
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def run_doctor(root=None, run_cmd=None, probe_url=None, which=None):
+    """T68 (§18): one-shot environment diagnostics.
+
+    Returns {"ok": bool, "checks": [{"name", "status", "detail"}],
+    "lines": [str]} - ok is False when any check fails. The run_cmd /
+    probe_url / which seams keep tests hermetic; every failing check
+    degrades to a warn/fail entry instead of raising.
+    """
+    root_path = Path(root) if root else Path.cwd()
+    run = run_cmd if run_cmd is not None else _REAL_RUN_CMD
+    which_fn = which if which is not None else shutil.which
+    probe_fn = probe_url if callable(probe_url) else None
+    checks = []
+
+    def _add(name, fn):
+        try:
+            status, detail = fn()
+        except Exception:
+            status, detail = "warn", "check failed"
+        checks.append({"name": name, "status": status, "detail": detail})
+
+    def _python():
+        return ("ok" if sys.version_info >= (3, 10) else "fail",
+                "Python %d.%d detected" % sys.version_info[:2])
+
+    def _venv():
+        rc, out = run([str(root_path / ".venv" / "bin" / "python"), "-m",
+                       "pytest", "--version"], cwd=str(root_path))
+        text = str(out).strip()
+        return ("ok" if rc == 0 else "warn",
+                text.splitlines()[0] if rc == 0 and text
+                else "pytest not runnable in .venv")
+
+    def _files():
+        has_cfg = (root_path / "harness_config.json").exists()
+        has_queue = (root_path / "projects_queue.json").exists()
+        status = ("ok" if has_cfg and has_queue
+                  else ("fail" if not has_cfg else "warn"))
+        detail = "harness_config.json %s; projects_queue.json %s" % (
+            "present" if has_cfg else "MISSING - run setup.sh",
+            "present" if has_queue else "missing (optional)")
+        return status, detail
+
+    def _git():
+        rc1, name_out = run(["git", "config", "user.name"], cwd=str(root_path))
+        rc2, email_out = run(["git", "config", "user.email"], cwd=str(root_path))
+        named = (rc1 == 0 and rc2 == 0 and str(name_out).strip()
+                 and str(email_out).strip())
+        return ("ok" if named else "warn",
+                "git identity: %s" % str(name_out).strip() if named
+                else "git user.name/user.email not configured")
+
+    def _endpoints():
+        found = config.discover_local_models(search_dirs=(), probe=probe_fn)
+        return ("ok" if found else "warn",
+                "%d local model endpoint(s) detected" % len(found))
+
+    def _targets():
+        stale = []
+        queue_data = _safe_json_load(root_path / "projects_queue.json")
+        projects = (queue_data.get("projects")
+                    if isinstance(queue_data, dict) else None)
+        for project in projects if isinstance(projects, list) else []:
+            entry = (str(project.get("path") or "")
+                     if isinstance(project, dict) else "")
+            target_cfg = (_safe_json_load(root_path / entry / "harness_config.json")
+                          if entry else None)
+            roles = target_cfg.get("roles") if isinstance(target_cfg, dict) else None
+            if not isinstance(roles, dict) or any(
+                    role not in roles for role in config.REQUIRED_ROLES):
+                stale.append(entry)
+        return ("warn" if stale else "ok",
+                ("stale target config(s): " + ", ".join(stale)) if stale
+                else "no stale target configs")
+
+    def _gui():
+        found = []
+        for tool in DOCTOR_GUI_TOOLS:
+            try:
+                located = which_fn(tool)
+            except Exception:
+                located = None
+            if located:
+                found.append(tool)
+        return ("ok" if found else "warn",
+                ("GUI tools found: " + ", ".join(found)) if found
+                else "no GUI automation tools (native visual QA drivers unavailable)")
+
+    _add("python_version", _python)
+    _add("venv_pytest", _venv)
+    _add("config_files", _files)
+    _add("git_identity", _git)
+    _add("llm_endpoints", _endpoints)
+    _add("target_configs", _targets)
+    _add("gui_tools", _gui)
+    ok = all(check["status"] != "fail" for check in checks)
+    lines = ["%s: %s - %s" % (c["name"], c["status"], c["detail"])
+             for c in checks]
+    lines.append("doctor: %s" % ("all checks passed" if ok
+                                 else "issues found - see checks above"))
+    return {"ok": ok, "checks": checks, "lines": lines}
 
 
 if __name__ == "__main__":

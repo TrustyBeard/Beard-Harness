@@ -446,3 +446,102 @@ def test_setup_sh_present_and_documented():
     assert "/home/" not in text
     assert "setup.sh" in (ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8")
     assert "setup.sh" in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+# --- Section F: green-phase coverage drivers (T68 §18) -----------------------
+
+def test_default_probe_success_and_failure():
+    """Drives config._default_probe against a live loopback JSON server."""
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"data": [{"id": "probe-hit"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = "http://127.0.0.1:%d/v1/models" % server.server_address[1]
+        assert config._default_probe(url) == {"data": [{"id": "probe-hit"}]}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    # closed port -> None, never raises
+    assert config._default_probe("http://127.0.0.1:1/v1/models") is None
+
+
+def test_ticket_test_cap_from_cfg():
+    cfg = {"roles": {"implementer": {"context_window": 65536}}}
+    assert architect_compiler._ticket_test_cap(cfg) == (5, 8)
+    assert architect_compiler._ticket_test_cap({}) == (3, 5)
+    assert architect_compiler._ticket_test_cap({"roles": {}}) == (3, 5)
+    assert architect_compiler._ticket_test_cap(
+        {"roles": {"implementer": {"context_window": 131072}}}) == (8, 12)
+
+
+def test_doctor_report_seam_default(tmp_path, monkeypatch):
+    """Drives the real dashboard._doctor_report seam body (lazy import)."""
+    monkeypatch.setattr(harness, "run_doctor",
+                        lambda root=None, **kw: {"ok": True, "checks": [],
+                                                 "lines": ["x"]})
+    out = dashboard._doctor_report(str(tmp_path))
+    assert out == {"ok": True, "checks": [], "lines": ["x"]}
+
+
+def test_compile_project_scales_test_cap_from_cfg(tmp_path):
+    """End-to-end: compile_project injects the dynamic cap into stages 2+3."""
+    arch_md = (
+        "# Demo\n\n"
+        "## Overview\nA demo project.\n\n"
+        "## Directory Layout\ncore.py\n\n"
+        "## Data & Schema Contracts\nNone.\n\n"
+        "## Module Boundaries & Exact Function Signatures\n"
+        "def func_a() -> int: ...\n\n"
+        "## Error Handling & Invariants\nRaise ValueError.\n\n"
+        "## Testability Rules\ntmp_path only, no sleeps.\n"
+    )
+    manifest = {
+        "project_name": "demo",
+        "tickets": [{
+            "id": "T1", "title": "core module", "depends_on": [],
+            "scope_files": ["core.py", "tests/test_core.py"],
+            "spec_refs": ["ARCHITECTURE.md §3"],
+            "verify_cmd": ".venv/bin/python -m pytest tests/test_core.py -q",
+            "notes": "core.func_a",
+        }],
+    }
+    test_src = "def test_core_passes():\n    assert True\n"
+    prompts = []
+
+    def chat(prompt):
+        prompts.append(prompt)
+        if "produce the project's tasks.json" in prompt:
+            return "```json\n" + json.dumps(manifest) + "\n```"
+        if "COMPLETE deterministic pytest suite" in prompt:
+            return '<file path="tests/test_core.py">\n' + test_src + "</file>"
+        return "```markdown\n" + arch_md + "```"
+
+    def run(cmd, cwd, timeout=180):
+        return (0, "collected 1 item")
+
+    cfg = {"roles": {"implementer": {"context_window": 65536}}}
+    ok, got, errors, written = architect_compiler.compile_project(
+        cfg, [], str(tmp_path), chat, run)
+    assert ok, errors
+    assert got["project_name"] == "demo"
+    stage2 = next(p for p in prompts
+                  if "produce the project's tasks.json" in p)
+    stage3 = next(p for p in prompts
+                  if "COMPLETE deterministic pytest suite" in p)
+    assert "Write 5-8 tests per new ticket." in stage2
+    assert "Write 5-8 tests per new ticket." in stage3
