@@ -1415,7 +1415,7 @@
     {
       "id": "T66",
       "title": "Repo cleanup: remove the superseded seed upgrade spec, purge stale debug debris, and pin the cleanup invariants",
-      "status": "pending",
+      "status": "done",
       "depends_on": [],
       "scope_files": [
         "HARNESS_UPGRADE_SPEC.md",
@@ -1428,7 +1428,7 @@
       ],
       "notes": "TWO-STEP TDD ticket; audit proof: the 35-line seed-era HARNESS_UPGRADE_SPEC.md has zero runtime/test dependencies - harness.extract_doc_paths exists-guards missing spec-ref docs (build_ticket_prompt) and config.validate_manifest performs no file-existence checks, so the 9 historical T1-T7-era spec_refs in tasks.json stay untouched as provenance metadata. RED suite tests/test_repo_cleanup.py (7 tests) pins: the spec file is removed; ARCHITECTURE.md carries no dangling reference (the intro sentence loses its 'per HARNESS_UPGRADE_SPEC.md' clause); no live .py/doc reference remains outside tasks.json provenance (the test file itself excluded); the examples trio, the §0 bootstrap trio (.gitignore/conftest.py/pytest.ini) and CLINE_PROMPT.md (D1 keep: the CLINE_PROMPT format-name provenance stays live in runtime strings and examples/sample_morning_report.md) survive; and the manifest stays valid. Green: git rm HARNESS_UPGRADE_SPEC.md; ARCHITECTURE.md intro rewritten; .tmp/ T55-T62 debug debris purged (untracked, ignored); scripts/launch_beard_harness.sh probe URL fixed to 127.0.0.1:8090 (untracked local tool, excluded via .git/info/exclude, outside git commits).",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_repo_cleanup.py -q",
-      "result": ""
+      "result": "T66 green. HARNESS_UPGRADE_SPEC.md removed via git rm (audit: zero runtime/test dependencies - harness.extract_doc_paths exists-guards missing spec-ref docs, config.validate_manifest has no file-existence check; the 9 historical T1-T7-era spec_refs in tasks.json preserved as provenance); ARCHITECTURE.md intro de-referenced (the 'per HARNESS_UPGRADE_SPEC.md' clause dropped, single-source-of-truth sentence intact); .tmp/ T55-T62 debug debris purged (untracked, ignored); scripts/launch_beard_harness.sh probe URL fixed to 127.0.0.1:8090 (untracked local tool, excluded via .git/info/exclude, outside git). CLINE_PROMPT.md kept (D1: format-name provenance live in runtime strings + examples/sample_morning_report.md). Scoped 7 passed; frozen sweep 184 passed; full suite 1171 passed / 0 failed / 0 skipped; trace coverage vacuous pass (no runtime .py targets in scope_files); check_repo_hygiene []; validate_manifest [] (66 tickets)."
     }
   ]
 }

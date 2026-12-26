@@ -1,6 +1,6 @@
 # beard-harness — Architecture
 
-Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracted and generalized from the seed `harness.py` / `server_ctl.py` per `HARNESS_UPGRADE_SPEC.md`. This document is the single source of truth for module boundaries, configuration schema, execution semantics, and strict invariants; every ticket in `tasks.json` cites the sections it implements.
+Zero-third-party-dependency Python 3.11+ autonomous TDD coding harness, extracted and generalized from the seed `harness.py` / `server_ctl.py`. This document is the single source of truth for module boundaries, configuration schema, execution semantics, and strict invariants; every ticket in `tasks.json` cites the sections it implements.
 
 ## 0. Bootstrap & Dev Dependencies
 
