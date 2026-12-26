@@ -79,3 +79,11 @@ def test_cline_prompt_md_kept():
     # (harness handoff, visual_qa remediation report, dashboard i18n) and
     # examples/sample_morning_report.md references the file itself.
     assert (ROOT / "CLINE_PROMPT.md").is_file()
+
+
+def test_setup_sh_registered_root_file():
+    # T68 (§18): the root bootstrap script is a recognized, documented root
+    # file - it exists and ARCHITECTURE.md names it.
+    assert (ROOT / "setup.sh").is_file(), "root setup.sh missing (T68)"
+    assert "setup.sh" in _read("ARCHITECTURE.md"), (
+        "ARCHITECTURE.md must document the root setup.sh bootstrap script")
