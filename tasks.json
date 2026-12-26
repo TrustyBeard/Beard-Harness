@@ -1411,6 +1411,24 @@
       "notes": "TWO-STEP TDD ticket; the RED suite tests/test_incremental_checkpoints.py (14 tests: A the overnight pass commits T1 + tasks.json (T1: done) onto the worktree branch before T2 runs and T1's commit/status survive T2's failing resets; commit_scope flushes the done-status into the SAME atomic commit when manifest_data is handed through, and keeps the byte-identical frozen shape without it; B decomposed sub-steps checkpoint-commit each passing step (checkpoint: <id>_sN) and a failed sub-step rolls back to the last checkpoint; C sanitize_machine_facts replaces home/Users/Windows machine names + masks secrets, the approved-plan artifact and the generated ARCHITECTURE.md are sanitized; D find_merge_ready_projects/merge_completed_build prefer green agent/overnight-* branches over agent/compile-* blueprint branches with the frozen compile-only fallback, a legacy dirty approved-plan artifact never blocks the merge, and compileProject() auto-enqueues for queue_runner). Green: harness.py extracts run_overnight_pass from main(), commit_scope gains the keyword-only manifest_data/result_summary done-flush, _run_substeps gains per-sub-step checkpoint commits + failure rollback; architect_compiler.py gains sanitize_machine_facts (write_guard patterns) applied to the generated ARCHITECTURE.md; dashboard.py sanitizes the artifact on write + in place before the merge hygiene gate, prefers overnight branches via _pick_build_branch, and the compileProject ok-branch auto-invokes enqueueProject(). Docs: ARCHITECTURE.md §3/§16.2 amended + §14.18 added; HARNESS_ARCHITECTURE.md §25.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_incremental_checkpoints.py -q",
       "result": "T65 green. run_overnight_pass extracted from main() (behavior-identical) hands the live manifest through execute_ticket into commit_scope; every verify-pass commit (pre-check shortcut, main pass, decomposition umbrella) marks the ticket done, flushes tasks.json atomically and stages it in the same git add as the scope files (frozen no-manifest shape byte-identical); _run_substeps checkpoint-commits each passing sub-step (checkpoint: <id>_sN) and resets to the last checkpoint after a failure; sanitize_machine_facts (write_guard patterns) cleans the generated ARCHITECTURE.md in compile_project + the approved-plan artifact at write time, and merge_completed_build sanitizes a legacy dirty artifact in place before the hygiene gate; _pick_build_branch prefers agent/overnight-* over agent/compile-* with the frozen fallback; compileProject() auto-invokes enqueueProject() for queue_runner. Docs: ARCHITECTURE.md 3.2/16.2 amended + 14.18 added; HARNESS_ARCHITECTURE.md 25. Scoped 21 passed; frozen sweep 184 passed; full suite 1164 passed / 0 failed / 0 skipped; native _line_coverage_gate 100% of 149 added executable lines; check_repo_hygiene []; validate_manifest []."
+    },
+    {
+      "id": "T66",
+      "title": "Repo cleanup: remove the superseded seed upgrade spec, purge stale debug debris, and pin the cleanup invariants",
+      "status": "pending",
+      "depends_on": [],
+      "scope_files": [
+        "HARNESS_UPGRADE_SPEC.md",
+        "ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_repo_cleanup.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §0"
+      ],
+      "notes": "TWO-STEP TDD ticket; audit proof: the 35-line seed-era HARNESS_UPGRADE_SPEC.md has zero runtime/test dependencies - harness.extract_doc_paths exists-guards missing spec-ref docs (build_ticket_prompt) and config.validate_manifest performs no file-existence checks, so the 9 historical T1-T7-era spec_refs in tasks.json stay untouched as provenance metadata. RED suite tests/test_repo_cleanup.py (7 tests) pins: the spec file is removed; ARCHITECTURE.md carries no dangling reference (the intro sentence loses its 'per HARNESS_UPGRADE_SPEC.md' clause); no live .py/doc reference remains outside tasks.json provenance (the test file itself excluded); the examples trio, the §0 bootstrap trio (.gitignore/conftest.py/pytest.ini) and CLINE_PROMPT.md (D1 keep: the CLINE_PROMPT format-name provenance stays live in runtime strings and examples/sample_morning_report.md) survive; and the manifest stays valid. Green: git rm HARNESS_UPGRADE_SPEC.md; ARCHITECTURE.md intro rewritten; .tmp/ T55-T62 debug debris purged (untracked, ignored); scripts/launch_beard_harness.sh probe URL fixed to 127.0.0.1:8090 (untracked local tool, excluded via .git/info/exclude, outside git commits).",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_repo_cleanup.py -q",
+      "result": ""
     }
   ]
 }
