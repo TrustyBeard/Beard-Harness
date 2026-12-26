@@ -587,3 +587,10 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Suite.** `tests/test_adopt_and_health_score.py` (25 tests across
   sections A-G); native trace coverage: 100% of 294 added executable
   lines; full suite 1234 passed / 0 failed / 0 skipped.
+
+## 29. T70 - Studio guide sidekick, strict TDD prompt generator, blueprint auto-merge handoff
+
+- **Studio guide sidekick (`config.py`).** `STUDIO_GUIDE_ROLE`/`STUDIO_GUIDE_MAX_CONTEXT` (32768)/`STUDIO_GUIDE` template + `resolve_studio_guide(cfg, models=None)`: auto mode + a small model (configured role with `context_window <= 32768`, or discovered endpoint-sourced model) → guide endpoint dict; idle/missing/manual/garbage → `None` (planner fallback); never raises; the seed roles stay the frozen four-role set.
+- **Strict TDD prompt (`architect_compiler.py`).** `build_strict_tdd_prompt(request, layers=None, read_results=None)`: rules block + file-inspection protocol + optional `<workspace_read_result>` + `## RED Suite Design` / `## GREEN Plan` / `## Gates` sections; `distill_approved_plan`-compatible; frozen system-prompt substrings untouched.
+- **Dashboard.** Guide routing in `architect_chat_send` (`studio_guide_endpoint`/`_guide_chat_completion`; manual mode keeps the frozen planner path); `POST /api/architect/format-prompt` + `architect_format_prompt` seam + `formatPrompt()` UI + `format_prompt_*` i18n (en/de/es); `POST /api/architect/handoff` + `handoff_compiled_blueprint` (sanitize → bypass merge → worktree remove → queue + spawn; never raises on bad payloads); opt-in `blueprint_bypass` merge flag (`gate: "bypassed"`); `handoffCompiledBlueprint()` hooks the compile ok-branch before `enqueueProject()`; T56 one-click pins stay frozen.
+- **Suite.** `tests/test_studio_guide_and_blueprint_handoff.py` (29 tests across sections A-E); native trace coverage: 100% of 279 added executable lines; full suite 1263 passed / 0 failed / 0 skipped.

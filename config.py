@@ -708,3 +708,90 @@ def compute_ticket_test_cap(implementer_ctx):
     if ctx <= 65536:
         return (5, 8)
     return (8, 12)
+
+
+# ---------------------------------------------------------------------------
+# T70 (ARCHITECTURE §20): studio_guide sidekick - the optional lightweight
+# chat endpoint for Studio chat. An optional key ONLY: DEFAULT_CONFIG["roles"]
+# stays the frozen four-role set (REQUIRED_ROLES).
+# ---------------------------------------------------------------------------
+
+STUDIO_GUIDE_ROLE = "studio_guide"
+STUDIO_GUIDE_MAX_CONTEXT = 32768
+STUDIO_GUIDE = {"managed_by_harness": False, "temperature": 0.2,
+                "reasoning_effort": "low"}
+
+
+def _guide_from_role(role_name, role):
+    """T70: one configured role as a guide candidate when it declares a
+    small context window (the 2-4 GB class); None otherwise (never raises).
+    """
+    if not isinstance(role, dict):
+        return None
+    window = role.get("context_window")
+    if not (_is_int(window) and 0 < window <= STUDIO_GUIDE_MAX_CONTEXT):
+        return None
+    model = role.get("model")
+    if not (isinstance(model, str) and model):
+        return None
+    url = role.get("url")
+    if not (isinstance(url, str) and url):
+        managed = role.get("managed")
+        port = managed.get("port") if isinstance(managed, dict) else None
+        if not (_is_int(port) and port > 0):
+            return None
+        url = "http://127.0.0.1:%d/v1/chat/completions" % port
+    return {"url": url, "model": model, "source": "role:%s" % role_name}
+
+
+def resolve_studio_guide(cfg, models=None):
+    """T70 (§20): the studio_guide sidekick endpoint for lightweight
+    Studio chat.
+
+    Only in roles_mode "auto": a small model - a configured role with a
+    positive-int context_window <= STUDIO_GUIDE_MAX_CONTEXT (the 2-4 GB
+    class, role url or managed.port -> loopback URL), else a discovered
+    endpoint-sourced model of the same class (port parsed from
+    "endpoint:<engine>:<port>") - resolves to a guide role dict (url/model
+    plus the frozen STUDIO_GUIDE template). Idle/missing discovery, the
+    manual mode or garbage input return None so the caller falls back to
+    planner_and_triage. The guide is an optional key only - the seed keeps
+    the frozen four-role set. Never raises.
+    """
+    if not isinstance(cfg, dict) or cfg.get("roles_mode") != "auto":
+        return None
+    roles = cfg.get("roles")
+    if isinstance(roles, dict):
+        for role_name in sorted(roles):
+            guide = _guide_from_role(role_name, roles.get(role_name))
+            if guide is not None:
+                return dict(STUDIO_GUIDE, **guide)
+    discovered = models
+    if not isinstance(discovered, list):
+        try:
+            discovered = discover_local_models()
+        except Exception:
+            discovered = []
+    for model in discovered:
+        if not isinstance(model, dict):
+            continue
+        source = model.get("source")
+        if not (isinstance(source, str) and source.startswith("endpoint:")):
+            continue
+        window = model.get("context_window")
+        if not (_is_int(window) and 0 < window <= STUDIO_GUIDE_MAX_CONTEXT):
+            continue
+        model_id = model.get("model_id")
+        if not (isinstance(model_id, str) and model_id):
+            continue
+        parts = source.split(":")
+        port = parts[-1] if len(parts) >= 3 else None
+        if not (isinstance(port, str) and port.isdigit()):
+            continue
+        engine = (model.get("engine")
+                  if isinstance(model.get("engine"), str)
+                  and model.get("engine") else parts[1])
+        return dict(STUDIO_GUIDE,
+                    url="http://127.0.0.1:%s/v1/chat/completions" % port,
+                    model=model_id, engine=engine, source=source)
+    return None

@@ -443,3 +443,257 @@ def test_handoff_seam_bad_payload_never_raises(tmp_path):
                 {"project_path": str(tmp_path / "file.txt")}):
         result = dashboard.handoff_compiled_blueprint(bad, run_cmd=_spy_run([]))
         assert isinstance(result, dict) and result["ok"] is False
+
+
+# --- Section E: coverage drivers (green phase) --------------------------------
+
+def test_guide_role_branches_and_discovery_seam(monkeypatch):
+    """Every _guide_from_role skip branch + the discovery fallback."""
+    cfg = {"roles_mode": "auto", "roles": {
+        "implementer": "junk",
+        "planner_and_triage": {"context_window": 4096, "model": "m",
+                               "url": "http://127.0.0.1:1/v1/chat/completions"}}}
+    guide = config.resolve_studio_guide(cfg, models=[])
+    assert guide["model"] == "m"
+    assert guide["source"] == "role:planner_and_triage"
+    cfg2 = {"roles_mode": "auto", "roles": {
+        "a_big": {"context_window": 131072, "model": "m", "url": "u"},
+        "b_nomodel": {"context_window": 4096},
+        "c_nourl": {"context_window": 4096, "model": "m"},
+        "d_badport": {"context_window": 4096, "model": "m",
+                      "managed": {"port": "x"}},
+        "e_ok": {"context_window": 4096, "model": "m2",
+                 "managed": {"port": 9090}}}}
+    guide2 = config.resolve_studio_guide(cfg2, models=[])
+    assert guide2["source"] == "role:e_ok"
+    assert guide2["url"] == "http://127.0.0.1:9090/v1/chat/completions"
+    # models=None -> the discovery seam is consulted; raising -> []
+    monkeypatch.setattr(config, "discover_local_models", lambda: [])
+    assert config.resolve_studio_guide({"roles_mode": "auto"}) is None
+
+    def boom():
+        raise RuntimeError("discovery down")
+
+    monkeypatch.setattr(config, "discover_local_models", boom)
+    assert config.resolve_studio_guide({"roles_mode": "auto"}) is None
+    # engine fallback: a discovered model without an engine key
+    noengine = [{"model_id": "m", "context_window": 8192,
+                 "source": "endpoint:vllm:7777"}]
+    guide3 = config.resolve_studio_guide({"roles_mode": "auto"},
+                                         models=noengine)
+    assert guide3["url"] == "http://127.0.0.1:7777/v1/chat/completions"
+    assert guide3["engine"] == "vllm"
+
+
+def test_strict_prompt_garbage_request_degrades():
+    assert "12345" in ac.build_strict_tdd_prompt(12345, None)
+
+
+def test_studio_guide_endpoint_seam(monkeypatch):
+    monkeypatch.setattr(config, "resolve_studio_guide",
+                        lambda cfg, models=None: {"url": "g"})
+    assert dashboard.studio_guide_endpoint(
+        {"roles_mode": "auto"}) == {"url": "g"}
+
+    def boom(cfg, models=None):
+        raise RuntimeError("resolver down")
+
+    monkeypatch.setattr(config, "resolve_studio_guide", boom)
+    assert dashboard.studio_guide_endpoint({}) is None
+
+
+def test_guide_chat_completion_routes_and_raises(monkeypatch):
+    seen = []
+    monkeypatch.setattr(dashboard, "chat_completion",
+                        lambda url, model, messages, temperature:
+                        seen.append((url, model, temperature)) or "ok")
+    out = dashboard._guide_chat_completion(
+        {}, {"url": "http://127.0.0.1:9/v1", "model": "g",
+             "temperature": 0.2}, [{"role": "user", "content": "x"}])
+    assert out == "ok"
+    assert seen == [("http://127.0.0.1:9/v1", "g", 0.2)]
+    with pytest.raises(RuntimeError):
+        dashboard._guide_chat_completion({}, {"model": "g"}, [])
+
+
+def test_chat_guide_routing_and_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "_load_config_file",
+                        lambda *a, **k: {"roles_mode": "manual"})
+    seen = []
+    monkeypatch.setattr(dashboard, "studio_guide_endpoint",
+                        lambda cfg: {"url": "u", "model": "m"})
+    monkeypatch.setattr(dashboard, "_guide_chat_completion",
+                        lambda cfg, guide, msgs: seen.append(len(msgs))
+                        or "guide reply")
+    (tmp_path / "core.py").write_text("CORE = True\n", encoding="utf-8")
+    monkeypatch.setattr(dashboard, "_resolved_target_dir",
+                        lambda tp: str(tmp_path))
+    requests = iter([{"files": ["core.py"]}, None])
+    monkeypatch.setattr(dashboard._architect_compiler_module,
+                        "extract_read_request",
+                        lambda reply: next(requests, None))
+    out = dashboard.architect_chat_send([{"role": "user", "content": "hi"}])
+    assert out == "guide reply" and len(seen) == 2
+    # guide None -> the frozen planner path stays
+    monkeypatch.setattr(dashboard, "studio_guide_endpoint",
+                        lambda cfg: None)
+    planner_seen = []
+    monkeypatch.setattr(dashboard, "_planner_chat_completion",
+                        lambda cfg, msgs, role="x":
+                        planner_seen.append(role) or "planner reply")
+    out2 = dashboard.architect_chat_send([{"role": "user", "content": "hi"}])
+    assert out2 == "planner reply"
+    assert planner_seen == ["planner_and_triage"]
+    # explicit role -> the guide is never consulted
+    out3 = dashboard.architect_chat_send(
+        [{"role": "user", "content": "hi"}], role="implementer")
+    assert out3 == "planner reply" and planner_seen[-1] == "implementer"
+
+
+def test_format_prompt_seam_layers_fallback(tmp_path, monkeypatch):
+    def boom(target, *a, **k):
+        raise RuntimeError("layers down")
+
+    monkeypatch.setattr(dashboard._architect_compiler_module,
+                        "_load_architecture_layers", boom)
+    out = dashboard.architect_format_prompt(
+        {"request": "Build X", "target_path": str(tmp_path)})
+    assert out["ok"] is True and "## Gates" in out["prompt"]
+    out2 = dashboard.architect_format_prompt({"request": "Build Y"})
+    assert out2["ok"] is True and "Build Y" in out2["prompt"]
+
+
+def test_format_prompt_and_handoff_routes_guard_blocked(base_url,
+                                                        monkeypatch):
+    def blocked(payload):
+        raise write_guard.WriteGuardError("safety lock")
+
+    monkeypatch.setattr(dashboard, "architect_format_prompt", blocked)
+    status, body = _request("POST", base_url + "/api/architect/format-prompt",
+                            {"request": "x"})
+    assert status == 423 and body["write_guard_blocked"] is True
+
+    def blocked_handoff(payload, **kw):
+        raise write_guard.WriteGuardError("safety lock")
+
+    monkeypatch.setattr(dashboard, "handoff_compiled_blueprint",
+                        blocked_handoff)
+    status, body = _request("POST", base_url + "/api/architect/handoff",
+                            {"project_path": "/tmp"})
+    assert status == 423 and body["write_guard_blocked"] is True
+
+
+def test_handoff_merge_failure_branches(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "spawn_queue_runner", lambda: None)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setattr(dashboard, "merge_completed_build",
+                        lambda payload, run_cmd=None, root=None:
+                        {"ok": False, "error": "gate blocked"})
+    r = dashboard.handoff_compiled_blueprint({"project_path": str(proj)},
+                                             run_cmd=_spy_run([]))
+    assert r["ok"] is False and r["error"] == "gate blocked"
+
+    def wg(payload, run_cmd=None, root=None):
+        raise write_guard.WriteGuardError("locked")
+
+    monkeypatch.setattr(dashboard, "merge_completed_build", wg)
+    r2 = dashboard.handoff_compiled_blueprint({"project_path": str(proj)},
+                                              run_cmd=_spy_run([]))
+    assert r2["ok"] is False and r2["write_guard_blocked"] is True
+
+    def merge_boom(payload, run_cmd=None, root=None):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(dashboard, "merge_completed_build", merge_boom)
+    r3 = dashboard.handoff_compiled_blueprint({"project_path": str(proj)},
+                                              run_cmd=_spy_run([]))
+    assert r3["ok"] is False and "boom" in r3["error"]
+
+
+def test_handoff_path_unreadable_never_raises(monkeypatch):
+    def boom(path):
+        raise RuntimeError("expanduser down")
+
+    monkeypatch.setattr(os.path, "expanduser", boom)
+    r = dashboard.handoff_compiled_blueprint({"project_path": "x"},
+                                             run_cmd=_spy_run([]))
+    assert r["ok"] is False and "could not be read" in r["error"]
+
+
+def test_handoff_sanitize_queue_and_remove_branches(tmp_path, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(dashboard, "spawn_queue_runner",
+                        lambda: spawned.append(1))
+    monkeypatch.setattr(dashboard, "merge_completed_build",
+                        lambda payload, run_cmd=None, root=None:
+                        {"ok": True, "merged": True, "gate": "bypassed"})
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "ARCHITECTURE.md").write_text("# clean\n", encoding="utf-8")
+
+    def sanitize_boom(text):
+        raise RuntimeError("sanitize down")
+
+    monkeypatch.setattr(dashboard._architect_compiler_module,
+                        "sanitize_machine_facts", sanitize_boom)
+
+    def run_boom_on_remove(cmd, cwd, timeout=180):
+        if [str(c) for c in cmd][:3] == ["git", "worktree", "remove"]:
+            raise RuntimeError("remove failed")
+        return 0, ""
+
+    r = dashboard.handoff_compiled_blueprint(
+        {"project_path": str(proj), "worktree_path": str(wt),
+         "name": "custom"},
+        run_cmd=run_boom_on_remove, root=str(tmp_path))
+    assert r["ok"] is True and r["sanitized"] == []
+    assert r["worktree_removed"] is False and r["queued"] is True
+    assert spawned == [1]
+
+    def append_boom(*a, **k):
+        raise RuntimeError("queue down")
+
+    monkeypatch.setattr(dashboard._architect_compiler_module,
+                        "append_queue_entry", append_boom)
+    wt2 = tmp_path / "wt2"
+    wt2.mkdir()  # no artifacts -> the sanitize loop skips both
+
+    def run_ok(cmd, cwd, timeout=180):
+        return 0, ""
+
+    r2 = dashboard.handoff_compiled_blueprint(
+        {"project_path": str(proj), "worktree_path": str(wt2)},
+        run_cmd=run_ok, root=str(tmp_path))
+    assert r2["ok"] is True and r2["queued"] is False
+    assert r2["worktree_removed"] is True
+
+
+def test_adopt_route_still_routes(base_url, monkeypatch):
+    """T70 regression guard: the adopt route keeps routing (200/400/423/
+    502) after the format-prompt/handoff routes were added beside it."""
+    monkeypatch.setattr(dashboard, "architect_adopt",
+                        lambda payload: {"ok": True, "mode": "x"})
+    status, body = _request("POST", base_url + "/api/architect/adopt",
+                            {"target_path": "/tmp"})
+    assert status == 200 and body["ok"] is True
+    status, _ = _request("POST", base_url + "/api/architect/adopt", {})
+    assert status == 400
+
+    def blocked(payload):
+        raise write_guard.WriteGuardError("locked")
+
+    monkeypatch.setattr(dashboard, "architect_adopt", blocked)
+    status, body = _request("POST", base_url + "/api/architect/adopt",
+                            {"target_path": "/tmp"})
+    assert status == 423 and body["write_guard_blocked"] is True
+
+    def boom(payload):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(dashboard, "architect_adopt", boom)
+    status, _ = _request("POST", base_url + "/api/architect/adopt",
+                         {"target_path": "/tmp"})
+    assert status == 502

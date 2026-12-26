@@ -224,6 +224,9 @@ I18N_CATALOG = {
         "readiness_sub": "How build-ready the pointed project folder is",
         "readiness_refresh": "Refresh Score",
         "readiness_fail": "Score unavailable - the target folder could not be read.",
+        "format_prompt_btn": "Format Strict TDD Prompt",
+        "format_prompt_running": "Formatting strict TDD prompt...",
+        "format_prompt_fail": "Prompt formatting failed - try again.",
     },
     "de": {
         "lang_label": "Sprache",
@@ -329,6 +332,9 @@ I18N_CATALOG = {
         "readiness_sub": "Wie build-bereit der gewählte Projektordner ist",
         "readiness_refresh": "Wert aktualisieren",
         "readiness_fail": "Wert nicht verfügbar - Projektordner nicht lesbar.",
+        "format_prompt_btn": "Strengen TDD-Prompt formatieren",
+        "format_prompt_running": "Strenger TDD-Prompt wird formatiert...",
+        "format_prompt_fail": "Prompt-Formatierung fehlgeschlagen - erneut versuchen.",
     },
     "es": {
         "lang_label": "Idioma",
@@ -434,6 +440,9 @@ I18N_CATALOG = {
         "readiness_sub": "Qué tan listo para compilar está la carpeta de proyecto",
         "readiness_refresh": "Actualizar puntuación",
         "readiness_fail": "Puntuación no disponible - la carpeta de destino no se pudo leer.",
+        "format_prompt_btn": "Formatear prompt TDD estricto",
+        "format_prompt_running": "Formateando prompt TDD estricto...",
+        "format_prompt_fail": "Falló el formateo del prompt - inténtelo de nuevo.",
     },
 }
 GPU_TIMEOUT_SEC = 5
@@ -988,6 +997,27 @@ def _planner_chat_completion(cfg, messages, role="planner_and_triage"):
     )
 
 
+def studio_guide_endpoint(cfg):
+    """T70 (§20): the studio_guide sidekick endpoint for lightweight
+    Studio chat (auto mode + a discovered/configured small model), else
+    None so the frozen planner_and_triage path stays. Never raises."""
+    try:
+        return config.resolve_studio_guide(cfg)
+    except Exception:
+        return None
+
+
+def _guide_chat_completion(cfg, guide, messages):
+    """T70 (§20): route a chat through the resolved studio_guide
+    endpoint (loopback, unmanaged, low temperature)."""
+    _chat = globals().get("chat_completion")
+    url = guide.get("url")
+    model = guide.get("model")
+    if not callable(_chat) or not url or not model:
+        raise RuntimeError("studio guide endpoint unavailable")
+    return _chat(url, model, messages, guide.get("temperature", 0.2))
+
+
 def _planner_context_window(cfg):
     """The planner role's optional ``context_window`` config (T54, §14.9):
     missing, non-dict, or garbage values yield None (baseline budget).
@@ -1137,7 +1167,18 @@ def architect_chat_send(messages, role=None, target_path=None):
         system_prompt = system_prompt + "\n\n" + tools_block
     full = [{"role": "system", "content": system_prompt}] + list(messages)
     role_name = role or "planner_and_triage"
-    reply = _planner_chat_completion(cfg, full, role_name)
+    # T70 (§20): the studio_guide sidekick - lightweight chat routing
+    # (auto mode + a discovered/configured small model) while no explicit
+    # role was chosen; manual mode or garbage keep the frozen
+    # planner_and_triage path.
+    guide = studio_guide_endpoint(cfg) if role is None else None
+
+    def _route_chat(msgs):
+        if isinstance(guide, dict):
+            return _guide_chat_completion(cfg, guide, msgs)
+        return _planner_chat_completion(cfg, msgs, role_name)
+
+    reply = _route_chat(full)
     # T51 (§14.6): bounded read-only inspection loop - purely reads, zero
     # mutations; the protocol block never reaches the user.
     target_dir = _resolved_target_dir(target_path)
@@ -1151,7 +1192,7 @@ def architect_chat_send(messages, role=None, target_path=None):
         result = _architect_compiler_module.format_read_result_block(request, target_dir)
         full = full + [{"role": "assistant", "content": reply},
                        {"role": "user", "content": result}]
-        reply = _planner_chat_completion(cfg, full, role_name)
+        reply = _route_chat(full)
     if isinstance(reply, str):
         reply = _architect_compiler_module.strip_read_request(reply)
         # T53 (§14.8): conversational vision evolution - a <vision_update>
@@ -1229,6 +1270,27 @@ def architect_adopt(payload):
         raise RuntimeError("adopt_existing_project unavailable")
     result = adopt(target_path, _chat, run_cmd=run_cmd)
     return result if isinstance(result, dict) else {"ok": False, "result": result}
+
+
+def architect_format_prompt(payload):
+    """T70 (§20) default format-prompt seam: the strict Two-Step TDD
+    prompt from the user request + the target's rule layers."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    request = payload.get("request")
+    if not isinstance(request, str) or not request.strip():
+        raise ValueError("request required")
+    target = os.path.expanduser(str(payload.get("target_path") or "").strip())
+    layers = {}
+    if target and os.path.isdir(target):
+        try:
+            layers = (_architect_compiler_module._load_architecture_layers(
+                target)) or {}
+        except Exception:
+            layers = {}
+    prompt = _architect_compiler_module.build_strict_tdd_prompt(
+        request.strip(), layers)
+    return {"ok": True, "prompt": prompt}
 
 
 def architect_compile(payload):
@@ -1836,7 +1898,14 @@ def merge_completed_build(payload, run_cmd=None, root=None):
         return {"ok": False, "error": "That build branch no longer exists."}
     gate = "skipped"
     test_cmd = payload.get("test_cmd")
-    if isinstance(test_cmd, str) and test_cmd.strip():
+    # T70 (§20): the blueprint bypass is strictly opt-in - only an
+    # explicit blueprint_bypass True records gate "bypassed" and skips
+    # the Stage-3 test gate (the seamless handoff's intentionally red
+    # tests must never block the blueprint merge). Frozen default: no
+    # bypass - the gate runs exactly as before.
+    if payload.get("blueprint_bypass") is True:
+        gate = "bypassed"
+    elif isinstance(test_cmd, str) and test_cmd.strip():
         try:
             worktree = tempfile.mkdtemp(prefix="harness-merge-gate-")
             os.rmdir(worktree)
@@ -1896,6 +1965,108 @@ def merge_completed_build(payload, run_cmd=None, root=None):
             "merge_head": merge_head, "backup_dir": backup_dir,
             "gate": gate,
             "message": "Merged the finished build into your project. A backup was made and you can undo this with Undo Last Merge."}
+
+
+def handoff_compiled_blueprint(payload, run_cmd=None, root=None):
+    """T70 (§20): the seamless blueprint handoff after a compile.
+
+    Sanitizes machine facts in the worktree's blueprint artifacts
+    (approved plan + ARCHITECTURE.md, committing on the agent branch),
+    merges with the strictly opt-in blueprint bypass (the intentionally
+    red Stage-3 tests never block), removes the compile worktree,
+    appends the queue entry and spawns the queue runner. The merge
+    backup stays intact. Never raises on bad payloads."""
+    run = run_cmd or _merge_default_run_cmd
+    if not isinstance(payload, dict):
+        return {"ok": False, "error": "The handoff request was malformed."}
+    raw_path = payload.get("project_path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return {"ok": False, "error": "Choose a project folder first."}
+    try:
+        project = Path(os.path.expanduser(raw_path.strip()))
+    except Exception:
+        return {"ok": False,
+                "error": "That project folder path could not be read."}
+    if not project.is_dir():
+        return {"ok": False, "error": "That project folder does not exist."}
+    worktree_raw = payload.get("worktree_path")
+    worktree_path = (os.path.expanduser(str(worktree_raw).strip())
+                     if isinstance(worktree_raw, str)
+                     and worktree_raw.strip() else None)
+    # 1) sanitize the blueprint artifacts on the agent branch (worktree)
+    sanitized = []
+    if worktree_path and Path(worktree_path).is_dir():
+        sanitize = getattr(_architect_compiler_module,
+                           "sanitize_machine_facts", None)
+        for rel in (_architect_compiler_module.APPROVED_PLAN_FILE,
+                    "ARCHITECTURE.md"):
+            path = Path(worktree_path) / rel
+            if not (callable(sanitize) and path.is_file()):
+                continue
+            try:
+                original = path.read_text(encoding="utf-8", errors="replace")
+                cleaned = sanitize(original)
+                if cleaned != original:
+                    path.write_text(cleaned, encoding="utf-8")
+                    run(["git", "add", "--", rel], cwd=worktree_path,
+                        timeout=GIT_TIMEOUT_SEC)
+                    run(["git", "commit", "-m",
+                         "architect: sanitize blueprint artifacts"],
+                        cwd=worktree_path, timeout=GIT_TIMEOUT_SEC)
+                    sanitized.append(rel)
+            except Exception:
+                pass  # best effort - the bypass merge still proceeds
+    # 2) merge with the strictly opt-in blueprint bypass (the red
+    #    Stage-3 tests of a blueprint must never block the handoff)
+    merge_payload = {"project_path": raw_path.strip(),
+                     "blueprint_bypass": True}
+    branch = payload.get("branch")
+    if isinstance(branch, str) and branch.strip():
+        merge_payload["branch"] = branch.strip()
+    test_cmd = payload.get("test_cmd")
+    if isinstance(test_cmd, str) and test_cmd.strip():
+        merge_payload["test_cmd"] = test_cmd
+    try:
+        merge_result = merge_completed_build(merge_payload, run_cmd=run,
+                                             root=root)
+    except write_guard.WriteGuardError as exc:
+        return {"ok": False, "write_guard_blocked": True,
+                "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if not (isinstance(merge_result, dict) and merge_result.get("ok")):
+        return (merge_result if isinstance(merge_result, dict)
+                else {"ok": False, "error": "The merge failed."})
+    # 3) remove the compile worktree (recorded through run_cmd)
+    worktree_removed = False
+    if worktree_path:
+        try:
+            rc, _out = run(["git", "worktree", "remove", "--force",
+                            worktree_path], cwd=str(project),
+                           timeout=GIT_TIMEOUT_SEC)
+            worktree_removed = (rc == 0)
+        except Exception:
+            pass
+    # 4) queue the project + spawn the runner (dedupe-safe)
+    queued = False
+    try:
+        name = payload.get("name")
+        if not (isinstance(name, str) and name.strip()):
+            name = project.name
+        queue_path = (str(Path(root) / QUEUE_FILE) if root else QUEUE_FILE)
+        _architect_compiler_module.append_queue_entry(
+            queue_path, name, str(project), priority=1,
+            allow_expansion=False)
+        queued = True
+    except Exception:
+        pass
+    spawn_queue_runner()
+    result = dict(merge_result)
+    result["handoff"] = True
+    result["sanitized"] = sanitized
+    result["worktree_removed"] = worktree_removed
+    result["queued"] = queued
+    return result
 
 
 def rollback_last_merge(payload=None, run_cmd=None, root=None):
@@ -2596,6 +2767,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           <div id="compile-output" class="status-box"></div>
           <button id="adopt-btn" class="secondary" data-i18n="adopt_btn" onclick="adoptProject()">Adopt Existing Project</button>
           <div id="adopt-output" class="status-box"></div>
+          <button id="format-prompt-btn" class="secondary" data-i18n="format_prompt_btn" onclick="formatPrompt()">Format Strict TDD Prompt</button>
+          <div id="format-prompt-output" class="status-box"></div>
           <details id="custom-arch-block">
             <summary data-i18n="project_rules">Project Rules (optional)</summary>
             <div class="field">
@@ -3099,6 +3272,25 @@ async function refreshHealthScore() {
     if (grid) grid.textContent = data.ok ? "Score: " + data.score + " / 100" : t("readiness_fail");
   } catch (err) {
     if (grid) grid.textContent = t("readiness_fail");
+  }
+}
+
+async function formatPrompt() {
+  const out = document.getElementById("format-prompt-output");
+  const btn = document.getElementById("format-prompt-btn");
+  const targetInput = document.getElementById("compile-target");
+  const chatBox = document.getElementById("chat-messages");
+  const request = (chatBox ? chatBox.textContent : "").trim();
+  if (btn) btn.disabled = true;
+  if (out) out.textContent = t("format_prompt_running");
+  try {
+    const resp = await fetch("/api/architect/format-prompt", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({request: request, target_path: targetInput ? targetInput.value : ""})});
+    const data = await resp.json();
+    if (out) out.textContent = data.ok ? (data.prompt || "") : t("format_prompt_fail");
+  } catch (err) {
+    if (out) out.textContent = t("format_prompt_fail");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -3677,6 +3869,22 @@ async function publishBlueprints() {
     btn.disabled = false;
   }
 }
+async function handoffCompiledBlueprint(data, target) {
+  try {
+    const resp = await fetch("/api/architect/handoff", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({project_path: target, branch: (data && data.branch) || null, worktree_path: (data && data.worktree_path) || null})
+    });
+    const res = await resp.json();
+    if (res && res.ok) {
+      const box = document.getElementById("compile-output");
+      if (box) box.innerHTML += "<br><span class=\"ok-text\">Blueprint handoff complete - sanitized, merged with the red-test bypass, queued; the overnight runner takes it from here.</span>";
+    }
+  } catch (e) {
+    // best effort: the enqueue below still covers the queue handoff
+  }
+}
 async function compileProject() {
   const out = document.getElementById("compile-output");
   const target = document.getElementById("compile-target").value.trim();
@@ -3765,6 +3973,12 @@ async function compileProject() {
       const parts = target.split("/").filter(function (s) { return s; });
       if (parts.length) {
         document.getElementById("queue-name").value = parts[parts.length - 1];
+      }
+      // T70 (§20): seamless blueprint handoff - sanitize + bypass merge
+      // + queue + spawn the runner in one click; the red Stage-3 tests
+      // never block. Happens before the (dedupe-safe) enqueue.
+      if (data.branch && data.branch.indexOf("agent/compile-") === 0) {
+        await handoffCompiledBlueprint(data, target);
       }
       // T65 (§14.18): seamless handoff - queue the project for
       // queue_runner right away; no manual merge or second click.
@@ -4190,7 +4404,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/visual-qa/run", "/api/visual-qa/stop",
                     "/api/doctor", "/api/models/discover",
                     "/api/models/apply-preset",
-                    "/api/architect/adopt"):
+                    "/api/architect/adopt",
+                    "/api/architect/format-prompt",
+                    "/api/architect/handoff"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -4395,6 +4611,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             try:
                 result = architect_adopt(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/architect/format-prompt":
+            payload = self._read_json_body()
+            request = (payload.get("request")
+                       if isinstance(payload, dict) else None)
+            if not isinstance(request, str) or not request.strip():
+                self._send_json(400, {"error": "request required",
+                                      "status": 400})
+                return
+            try:
+                result = architect_format_prompt(payload)
+            except write_guard.WriteGuardError as exc:
+                self._send_json(423, {"ok": False,
+                                      "write_guard_blocked": True,
+                                      "error": str(exc), "status": 423})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/architect/handoff":
+            payload = self._read_json_body()
+            project_path = (payload.get("project_path")
+                            if isinstance(payload, dict) else None)
+            if not isinstance(project_path, str) or not project_path.strip():
+                self._send_json(400, {"error": "project_path required",
+                                      "status": 400})
+                return
+            try:
+                result = handoff_compiled_blueprint(payload)
             except write_guard.WriteGuardError as exc:
                 self._send_json(423, {"ok": False,
                                       "write_guard_blocked": True,

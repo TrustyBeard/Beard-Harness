@@ -278,6 +278,61 @@ def _docs_context_cap():
                    and cap > 0) else 8000
 
 
+def build_strict_tdd_prompt(request, layers=None, read_results=None):
+    """T70 (§20): the strict Two-Step TDD prompt generator.
+
+    Composes the layered architecture rules (_rules_block), the T51
+    file-inspection protocol and the user's build request into a complete
+    engineering prompt with RED suite design, GREEN plan and gates
+    sections - the heading shape distill_approved_plan renders as the
+    Approved Plan Card, so the result is one-click handoff material.
+    Optional read_results ride the T51 inspection machinery as a grounded
+    <workspace_read_result> block. Garbage degrades gracefully; never
+    raises.
+    """
+    request_text = (request if isinstance(request, str)
+                    else "" if request is None else str(request))
+    parts = []
+    rules = _rules_block(layers)
+    if rules:
+        parts.append(rules.strip())
+    protocol = file_tools_prompt_block()
+    if protocol:
+        parts.append(protocol)
+    if isinstance(read_results, (list, tuple)):
+        joined = "\n".join(str(item) for item in read_results if item)
+    elif isinstance(read_results, str):
+        joined = read_results
+    else:
+        joined = ""
+    if joined.strip():
+        parts.append("<workspace_read_result>\n"
+                     + boa.clip(joined, READ_RESULT_CLIP, 0)
+                     + "\n</workspace_read_result>")
+    return (
+        "<strict_tdd_request>\n" + request_text.strip()
+        + "\n</strict_tdd_request>\n\n"
+        + "\n\n".join(parts) + "\n\n"
+        "Produce the complete Two-Step TDD engineering specification for "
+        "this request - red tests first, green implementation second - in "
+        "exactly these sections:\n"
+        "## RED Suite Design\n"
+        "- List every test module and test function (name + one-line "
+        "intent) the red phase must create; tests/test_<name>.py pairs "
+        "with <name>.py.\n"
+        "- Every test must be deterministic, hermetic and tmp_path-only; "
+        "no sleeps, no external network.\n"
+        "## GREEN Plan\n"
+        "- List the implementation tickets (id, title, scope_files, "
+        "verify_cmd) that turn the red suite green, ordered by "
+        "dependency; each ticket's scope_files includes its red tests.\n"
+        "## Gates\n"
+        "- List the per-ticket and full-suite verification gates "
+        "(collect-only sanity, zero-skip, coverage) that must pass "
+        "before a ticket is done.\n"
+    )
+
+
 def _existing_context_block(existing_context):
     """Render existing-artifact context for incremental prompts, or ''."""
     if not isinstance(existing_context, dict) or not existing_context:
