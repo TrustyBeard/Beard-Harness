@@ -1559,6 +1559,31 @@
       "notes": "TWO-STEP TDD ticket. User-approved hardening scope from the T75 read-only audit. H-1+M-6: tokenized command gate - harness.validate_executable_cmd (shlex tokenization, '<python> -m pytest' argv shape, shell-metacharacter and '-c' rejection) enforced at the run_cmd shell choke point, rc=125 fail-closed, covering verify_cmd/regression_cmd/sanity_collect_cmd. M-1: unique tempfile.mkstemp temporaries across every atomic writer (harness.atomic_write, config.write_runtime_overlay, dashboard reorder/merge-state, visual_qa write_state/_atomic_write_text, architect_compiler atomic_write_text/_atomic_write_json) so a pre-existing fixed-name .tmp file is never clobbered. M-2: fcntl.flock + thread-lock guarded overlay read-modify-write (sibling .lock file, releases on inner errors). M-3: server_ctl._serialized RLock decorator around ensure_server/stop_active_server/note_ticket_completed - concurrent ensure calls spawn at most one model server. M-4: flock duplicate-spawn guard on dashboard.spawn_queue_runner (child holds the lock via pass_fds; self-releasing; True/False return). M-5: loopback-only dashboard bind via validate_bind_host unless dashboard.allow_non_loopback (config bool validation) + bounded score_project_health walk (_HEALTH_MAX_FILES). L-1: 10 MB _MAX_JSON_BODY_BYTES cap -> HTTP 413 on every POST. L-2: realpath containment in read_log_tail (symlink escape -> 400). L-3/L-4 documented as accepted; L-5/L-6 intentional seam separation per ARCHITECTURE.md section 1 (untouched). Suite tests/test_security_hardening.py sections A-H + hygiene/doc pins.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_security_hardening.py -q",
       "result": "T75 green. harness.py: validate_executable_cmd tokenized command gate (shlex.split, '<python> -m pytest' argv shape, shell-metacharacter/-c/non-python-interpreter/untokenizable rejection) enforced at the run_cmd shell choke point, fail-closed rc=125 + plain-English reason, covering verify_cmd/regression_cmd/sanity_collect_cmd/full-suite checkpoints (H-1/M-6); atomic_write unique tempfile.mkstemp tmp (M-1); _HEALTH_MAX_FILES=4000 bounded readiness walk (M-5). config.py: _overlay_write_lock (sibling .lock + fcntl.flock + module thread lock, always released) around the write_runtime_overlay read-modify-write (M-2) + unique tmp (M-1); _validate_config dashboard.allow_non_loopback bool check (M-5). server_ctl.py: _serialized RLock decorator around ensure_server/stop_active_server/note_ticket_completed (M-3). dashboard.py: spawn_queue_runner flock duplicate-spawn guard with pass_fds child-held lock (M-4); validate_bind_host loopback-only bind + create_server ValueError (M-5); _MAX_JSON_BODY_BYTES 10 MB cap -> clean 413 on every POST (L-1); read_log_tail realpath containment (L-2); reorder_projects/write_merge_state unique tmp (M-1). visual_qa.py + architect_compiler.py: unique-tmp atomic writers (M-1). .gitignore: .queue_runner.lock + .harness_runtime.json.lock. Docs: ARCHITECTURE section 1 rows + section 25; HARNESS_ARCHITECTURE section 34. Suite: tests/test_security_hardening.py (50 tests, sections A-H + hygiene/docs pins); scoped 50 passed; full suite 1448 passed / 0 failed / 0 skipped; native trace coverage: 100% of 148 added executable lines; validate_manifest []; check_repo_hygiene []."
+    },
+    {
+      "id": "T76",
+      "title": "transparent ethical & anti-malware safety boundaries: BASE_ARCHITECTURE.md section 19 red lines, calm zero-lecturing dual-use redirection in ARCHITECT_SYSTEM_PROMPT, write_guard.audit_malicious_patterns static red-line scan",
+      "status": "pending",
+      "depends_on": [
+        "T75"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "write_guard.py",
+        "tasks.json",
+        "tests/test_ethical_safety_guard.py"
+      ],
+      "spec_refs": [
+        "BASE_ARCHITECTURE.md §19",
+        "ARCHITECTURE.md §26",
+        "HARNESS_ARCHITECTURE.md §35"
+      ],
+      "notes": "TWO-STEP TDD ticket. (1) BASE_ARCHITECTURE.md gets a literal section 19 (sections 17-18 stay reserved for the queued audio-packaging and game-art prompts) documenting narrow objective red lines against unambiguously malicious/illegal software - malware, ransomware, covert keyloggers, credential stealers, unauthorized remote-access/C2 implants, DDoS tools, unauthorized automated exploitation; phishing/credential-harvesting clones, covert stalkerware/spyware, automated harassment/spam tools; software facilitating severe physical harm or illegal abuse - plus the constructive dual-use redirection rule (zero lecturing: one calm, non-preachy refusal sentence, immediate pivot to a safe local-only alternative). (2) ARCHITECT_SYSTEM_PROMPT gains an end-appended ethics paragraph referencing BASE_ARCHITECTURE.md section 19 with the calm-refusal + local-hotkey-macro-tool/defensive-log-analyzer pivot; every frozen T30/T34/T51/T55/T59/T60/T73 substring and ordering pin stays green. (3) write_guard.audit_malicious_patterns(source_text): pure stdlib, never raising, plain-English strings like audit_security_baseline - flags global keystroke-capture hooks combined with outbound HTTP/socket exfiltration and registry Run/cron/LaunchAgents/Startup persistence droppers, staying clean on capture-only macro tools, exfil-only API clients and pygame/tkinter/browser-keydown input handlers; wired into the .py branch of audit_generated_ui_and_perf alongside audit_security_baseline. Suite tests/test_ethical_safety_guard.py (24 tests, sections A-D + regression pins); docs ARCHITECTURE.md section 26 + section 1 rows (write_guard.py, architect_compiler.py), HARNESS_ARCHITECTURE.md section 35.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_ethical_safety_guard.py -q",
+      "result": ""
     }
   ]
 }
