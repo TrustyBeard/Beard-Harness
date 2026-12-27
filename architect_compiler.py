@@ -106,6 +106,17 @@ ARCHITECT_SYSTEM_PROMPT = (
     "right away. If the user signals \"just build it\", \"go ahead\" or "
     "\"you decide\", lock the plan immediately instead of running more "
     "discovery turns."
+    "Respect the red lines of BASE_ARCHITECTURE.md section 19: when a "
+    "request unambiguously asks for malware, ransomware, covert "
+    "keyloggers, credential stealers, unauthorized remote-access/C2 "
+    "implants, DDoS tools, phishing or credential-harvesting clones, "
+    "covert stalkerware or spyware, automated harassment/spam tools, or "
+    "software facilitating severe physical harm or illegal abuse, refuse "
+    "in one calm, non-preachy sentence and pivot immediately to a safe, "
+    "legitimate, local-only alternative - for example offering a local "
+    "hotkey macro tool or a defensive log analyzer instead of covert "
+    "surveillance. Never lecture and never leave the user without a "
+    "constructive next step."
 )
 
 # T73 (§23): the decisive "just build it" fast-track. The clause rides the

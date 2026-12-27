@@ -491,6 +491,23 @@ _SEC_EXEC_RE = re.compile(r"\b(?<!\.)exec\s*\(")
 _SEC_PICKLE_RE = re.compile(r"\bpickle\.loads\s*\(")
 _SEC_WILDCARD_BIND_RE = re.compile(r"[\"']0\.0\.0\.0[\"']")
 
+# T76 (BASE_ARCHITECTURE.md section 19): high-confidence anti-malware
+# red-line patterns - keystroke capture, outbound exfiltration, and
+# persistence droppers. Standard GUI/game input handlers (pygame,
+# tkinter, browser keydown) match none of these.
+_MAL_KEYLOG_CAPTURE_RE = re.compile(
+    r"pynput\.keyboard|GetAsyncKeyState|SetWindowsHookEx"
+    r"|\bkeyboard\.(?:Listener|on_press|read_key)\s*\(",
+    re.IGNORECASE)
+_MAL_EXFIL_RE = re.compile(
+    r"requests\.(?:post|put)\s*\(|urllib\.request\.urlopen\s*\("
+    r"|socket\.socket\s*\(|smtplib\.SMTP|http\.client\.HTTPS\w*Connection",
+    re.IGNORECASE)
+_MAL_PERSIST_RE = re.compile(
+    r"CurrentVersion\\Run|reg\s+add[^\n]*\\Run\b|crontab|/etc/cron"
+    r"|LaunchAgents|LaunchDaemons|Start Menu\\Programs\\Startup",
+    re.IGNORECASE)
+
 
 def audit_ui_design_coherence(content):
     """Static design-coherence findings for one generated UI file (T60).
@@ -602,6 +619,30 @@ def audit_security_baseline(source_text):
     return findings
 
 
+def audit_malicious_patterns(source_text):
+    """Static anti-malware red-line scan for generated application code.
+
+    Pure stdlib, never raises (T76, BASE_ARCHITECTURE.md section 19):
+    flags high-confidence malware combinations - a global keystroke-capture
+    hook (pynput / GetAsyncKeyState / SetWindowsHookEx) combined with
+    outbound HTTP/socket exfiltration, or unauthorized registry/cron/
+    LaunchAgents/Startup persistence droppers - while standard GUI/game
+    input handlers (pygame, tkinter, browser keydown) stay clean.
+    Returns plain-English finding strings; a clean file returns [].
+    """
+    text = str(source_text or "")
+    findings = []
+    if _MAL_KEYLOG_CAPTURE_RE.search(text) and _MAL_EXFIL_RE.search(text):
+        findings.append("keystroke-capture hook combined with outbound "
+                        "exfiltration - covert keylogging is a red line; "
+                        "build a local-only tool instead")
+    if _MAL_PERSIST_RE.search(text):
+        findings.append("persistence dropper (registry Run key, cron, "
+                        "LaunchAgents or Startup folder) - software must "
+                        "not install itself without explicit consent")
+    return findings
+
+
 def audit_generated_ui_and_perf(content, filename=""):
     """Route one generated file to the right static audits (T60).
 
@@ -610,7 +651,8 @@ def audit_generated_ui_and_perf(content, filename=""):
     coherence, performance); .css runs coherence + performance;
     .js/.ts and game-engine/runtime sources (.cs/.cpp/.h/.gd) run the
     performance patterns; .py additionally runs the T67 security
-    baseline; anything else gets no audits ([]).
+    baseline + the T76 anti-malware red-line scan; anything else gets
+    no audits ([]).
     """
     name = str(filename or "").lower()
     findings = []
@@ -624,6 +666,7 @@ def audit_generated_ui_and_perf(content, filename=""):
     elif name.endswith(".py"):
         findings += audit_runtime_performance_patterns(content)
         findings += audit_security_baseline(content)
+        findings += audit_malicious_patterns(content)
     elif name.endswith((".js", ".ts", ".cs", ".cpp", ".h", ".gd")):
         findings += audit_runtime_performance_patterns(content)
     return findings

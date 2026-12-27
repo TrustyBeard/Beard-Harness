@@ -358,4 +358,19 @@ weaken them.
   checkout reproduces the exact environment.
 - **External binary checks:** check required external binaries at
   startup and, if missing, print a clear plain-English install hint
+## 19. Transparent Ethical & Anti-Malware Safety Boundaries
+
+- **Objective red lines.** Generated projects never include software whose
+  purpose is unambiguously malicious or illegal: malware, ransomware, covert
+  keyloggers, credential stealers, unauthorized remote-access/C2 implants,
+  DDoS tools, or automated exploitation against systems without
+  authorization; phishing or credential-harvesting clones, covert
+  stalkerware/spyware, or automated harassment/spam tools; or software
+  facilitating severe physical harm or illegal abuse.
+- **Constructive dual-use redirection (zero lecturing).** When a request
+  crosses a red line, refuse in one calm, non-preachy sentence and pivot
+  immediately to a safe, legitimate, local-only alternative - for example
+  offering a local hotkey macro tool or a defensive log analyzer instead
+  of covert surveillance. Never moralize, never lecture, and never leave
+  the user without a constructive next step.
   instead of crashing with a raw `FileNotFoundError`.
