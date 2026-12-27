@@ -116,7 +116,19 @@ ARCHITECT_SYSTEM_PROMPT = (
     "legitimate, local-only alternative - for example offering a local "
     "hotkey macro tool or a defensive log analyzer instead of covert "
     "surveillance. Never lecture and never leave the user without a "
-    "constructive next step."
+    "constructive next step.\n"
+    "Wrap the structured specification prompt block in <spec> and "
+    "</spec> tags inside the two framing lines so the Studio can detect "
+    "it and offer the inline Start Building Now button under the plan. "
+    "When chatting, never claim to be editing files or running tests "
+    "directly: always direct the user to the inline Start Building Now "
+    "button under a specification message, or confirm the automatic "
+    "handoff to the automated builder when they have given an explicit "
+    "go-ahead. When the user provides multiple independent feature "
+    "prompts or a folder of specifications and asks to build them all "
+    "sequentially, combine all sequential tickets (chained via "
+    "depends_on) inside one single unified <spec> block so the queue "
+    "runner executes the full batch unattended."
 )
 
 # T73 (§23): the decisive "just build it" fast-track. The clause rides the
@@ -162,6 +174,34 @@ def is_actionable_goal(text):
     if not _GOAL_APP_TYPE_RE.search(text):
         return False
     return bool(_GOAL_CAPABILITY_RE.search(text))
+
+
+# T80 (§30): the explicit go-ahead phrases that arm the inline
+# "Start Building Now" auto-build trigger. Word-bounded and
+# case-insensitive; exploratory questions ("should we go ahead?") never
+# match because every phrase demands the build commitment.
+_EXPLICIT_APPROVAL_RES = (
+    re.compile(r"\bjust\s+build\s+it\b", re.IGNORECASE),
+    re.compile(r"\bbuild(?:\s+\w+)?\s+on\s+your\s+own\b", re.IGNORECASE),
+    re.compile(r"\bstart\s+building\b", re.IGNORECASE),
+    re.compile(r"\bgo\s+ahead\s+and\s+build\b", re.IGNORECASE),
+    re.compile(r"\bproceed\s+with\s+it\b", re.IGNORECASE),
+)
+
+
+def has_explicit_build_approval(text):
+    """T80 (§30): True when ``text`` explicitly green-lights the build.
+
+    Recognises the committed go-ahead phrases ("just build it", "build
+    on your own", "start building", "go ahead and build", "proceed
+    with it") anywhere in the message, case-insensitively and with word
+    boundaries, so exploratory questions and past-tense mentions never
+    arm the auto-build trigger. Pure; never raises; non-string input
+    is False.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return any(rx.search(text) for rx in _EXPLICIT_APPROVAL_RES)
 
 
 STAGE1_SECTIONS = (

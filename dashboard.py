@@ -160,6 +160,8 @@ I18N_CATALOG = {
         "approve_plan_reset": "Approve Plan & Reset Context to Build",
         "approval_banner": "Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files",
         "build_narration_title": "Live build progress",
+        "inline_build_cta": "Start Building Now →",
+        "auto_build_notice": "Explicit go-ahead detected — starting build automatically…",
         "build_files": "2. Build Your Project Files",
         "build_files_sub": "We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.",
         "put_to_work": "3. Put It to Work",
@@ -275,6 +277,8 @@ I18N_CATALOG = {
         "approve_plan_reset": "Plan genehmigen & Kontext für den Build zurücksetzen",
         "approval_banner": "Plan genehmigt - Konversationsdetails bereinigt; Build aus destillierter Spezifikation + Live-Dateien",
         "build_narration_title": "Live Build-Fortschritt",
+        "inline_build_cta": "Jetzt bauen →",
+        "auto_build_notice": "Explizite Freigabe erkannt — der Build startet automatisch…",
         "build_files": "2. Projektdateien erstellen",
         "build_files_sub": "Wir machen aus deiner Idee einen Projektplan, eine Aufgabenliste und automatische Tests. Deine vorhandenen Dateien werden zuerst gesichert.",
         "put_to_work": "3. In Betrieb nehmen",
@@ -390,6 +394,8 @@ I18N_CATALOG = {
         "approve_plan_reset": "Aprobar el plan y restablecer el contexto para compilar",
         "approval_banner": "Plan aprobado - ruido de la conversación limpiado; compilación desde la especificación destilada + archivos del espacio de trabajo en vivo",
         "build_narration_title": "Progreso de la compilación en vivo",
+        "inline_build_cta": "Construir ahora →",
+        "auto_build_notice": "Autorización explícita detectada — la compilación comienza automáticamente…",
         "build_files": "2. Crear los archivos del proyecto",
         "build_files_sub": "Convertimos tu idea en un plan, una lista de tareas y pruebas automáticas. Tus archivos existentes se respaldan primero.",
         "put_to_work": "3. Ponerlo en marcha",
@@ -2651,6 +2657,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 #build-narration-banner .narration-status { font-weight: 600; }
 #build-narration-banner .narration-milestones .msg { margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) { .typing-dots span { animation: none; } }
+.inline-build-cta-wrap { margin-top: 10px; }
+.inline-build-cta { display: inline-block; padding: 8px 18px; border-radius: 10px; border: 1px solid rgba(63, 185, 80, 0.55); background: rgba(46, 160, 67, 0.18); color: #3fb950; font-weight: 700; font-size: 0.95rem; cursor: pointer; }
+.inline-build-cta:hover { background: rgba(46, 160, 67, 0.30); }
+.auto-build-note { margin-top: 8px; padding: 8px 12px; border-left: 3px solid #58a6ff; background: rgba(56, 139, 253, 0.10); border-radius: 6px; font-size: 0.92rem; }
 </style>
 </head>
 <body>
@@ -3922,8 +3932,13 @@ function renderChat() {
   chatHistory.forEach(function (m) {
     const cls = m.role === "user" ? "msg msg-user" : "msg msg-assistant";
     const label = m.role === "user" ? "You" : "Systems Architect";
+    let cta = "";
+    if (m.role !== "user" && m.content && m.content.indexOf("<spec>") !== -1) {
+      cta = "<div class=\"inline-build-cta-wrap\"><button class=\"inline-build-cta\" onclick=\"approvePlan()\">" +
+        esc(uiText("inline_build_cta")) + "</button></div>";
+    }
     html += "<div class=\"" + cls + "\"><div class=\"msg-role\">" + label +
-      "</div>" + esc(m.content) + "</div>";
+      "</div>" + esc(m.content) + cta + "</div>";
   });
   box.innerHTML = html;
   box.scrollTop = box.scrollHeight;
@@ -4094,6 +4109,10 @@ async function sendChat() {
       "No reply received.";
     chatHistory.push({role: "assistant", content: String(reply)});
     renderChat();
+    if (data && data.auto_build === true) {
+      approvePlan();
+      showAutoBuildNote();
+    }
   } catch (e) {
     chatHistory.push({role: "assistant", content: "Chat transport error: " + String(e)});
     renderChat();
@@ -4103,6 +4122,16 @@ async function sendChat() {
     input.focus();
   }
 }
+function showAutoBuildNote() {
+  var box = document.getElementById("chat-messages");
+  if (!box) return;
+  var note = document.createElement("div");
+  note.className = "auto-build-note";
+  note.textContent = uiText("auto_build_notice");
+  box.appendChild(note);
+  box.scrollTop = box.scrollHeight;
+}
+
 async function publishBlueprints() {
   const out = document.getElementById("compile-output");
   const target = document.getElementById("compile-target").value.trim();
@@ -4964,15 +4993,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
             reply_text = reply.get("reply") if isinstance(reply, dict) else reply
+            # T80 (§30): the explicit go-ahead auto-build flag. Emitted
+            # only when True so the frozen exact-body {"reply": ...} pins
+            # stay byte-green; the Studio UI triggers approvePlan()
+            # deterministically on data.auto_build === true.
+            auto_build = bool(isinstance(target_path, str)
+                              and target_path.strip()
+                              and isinstance(reply_text, str)
+                              and "<spec>" in reply_text
+                              and _architect_compiler_module
+                              .has_explicit_build_approval(
+                                  _last_user_text(payload["messages"])))
             if isinstance(target_path, str) and target_path.strip():
                 _architect_compiler_module.save_chat_transcript(
                     target_path.strip(),
                     list(payload["messages"])
                     + [{"role": "assistant", "content": str(reply_text)}])
             if isinstance(reply, dict) and "reply" in reply:
+                if auto_build:
+                    reply = dict(reply)
+                    reply["auto_build"] = True
                 self._send_json(200, reply)
             else:
-                self._send_json(200, {"reply": reply})
+                body = {"reply": reply}
+                if auto_build:
+                    body["auto_build"] = True
+                self._send_json(200, body)
             return
         if path == "/api/architect/adopt":
             payload = self._read_json_body()
