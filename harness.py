@@ -29,6 +29,14 @@ import repo_map
 from server_ctl import ensure_server, note_ticket_completed, stop_active_server
 
 FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)\n?</file>', re.DOTALL)
+# T71 (§21): surgical search/replace hunks alongside full-file blocks.
+EDIT_BLOCK_RE = re.compile(
+    r'<edit\s+path="([^"]+)">\s*<search>(.*?)</search>\s*'
+    r'<replace>(.*?)</replace>\s*</edit>', re.DOTALL)
+# T71 (§21): chunked reading - existing scope files over this line count ride
+# as line-numbered windows + symbol index; context.chunk_lines overrides.
+CHUNK_LINE_THRESHOLD = 400
+CHUNK_CONTEXT_MARGIN = 60
 ATTEMPTS_DIR = ".harness_attempts"
 FULL_SUITE_CMD = ".venv/bin/python -m pytest -q"
 _sleep = time.sleep  # test seam for thermal cooldowns
@@ -384,6 +392,68 @@ def extract_doc_paths(spec_refs, cfg):
     return seen
 
 
+# --- T71 (§21): chunked reading helpers -------------------------------------
+
+CHUNKED_EDIT_INSTRUCTION = (
+    " Some target files are large and shown as line-numbered windows "
+    "('N| code') plus an 'L<n>:' symbol index. For those files output "
+    "compact search/replace hunks: <edit path=\"relative/path.py\">"
+    "<search>exact existing lines</search><replace>updated lines</replace>"
+    "</edit> where the search block matches exactly one location in the "
+    "file. Never output a full <file> block for a chunked file and never "
+    "regenerate unchanged lines.")
+
+
+def _chunk_threshold(cfg):
+    """T71 (§21): positive-int context.chunk_lines override, default 400."""
+    ctx = cfg.get("context") if isinstance(cfg, dict) else None
+    value = ctx.get("chunk_lines") if isinstance(ctx, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return CHUNK_LINE_THRESHOLD
+
+
+def _symbol_index(source):
+    """T71 (§21): top-level 'L<n>: def/class' navigation index (stdlib ast)."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return []
+    out = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out.append("L%d: def %s" % (node.lineno, node.name))
+        elif isinstance(node, ast.ClassDef):
+            out.append("L%d: class %s" % (node.lineno, node.name))
+    return out
+
+
+def _render_chunked_file(rel, lines, start, end):
+    """T71 (§21): line-numbered window + symbol index for one oversized file.
+
+    The tag carries a lines= attribute, so FILE_BLOCK_RE (which requires '>'
+    directly after the path value) can never match a chunked window - an
+    echoed window is never misapplied as a full-file write.
+    """
+    total = len(lines)
+    start = max(1, start)
+    end = min(end, total)
+    window = "\n".join("%d| %s" % (i, lines[i - 1]) for i in range(start, end + 1))
+    blob = '<file path="%s" lines="%d-%d">\n%s\n</file>' % (rel, start, end, window)
+    symbols = _symbol_index("\n".join(lines))
+    if symbols:
+        blob += '\n<symbols path="%s">\n%s\n</symbols>' % (rel, "\n".join(symbols))
+    return blob
+
+
+def _parse_line_range(text):
+    """T71 (§21): first numeric 'A-B' pair inside a sub-step line_range."""
+    m = re.search(r"(\d+)\s*-\s*(\d+)", text or "")
+    if not m:
+        return None
+    return max(1, int(m.group(1))), int(m.group(2))
+
+
 def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=None, polish_only=False):
     wt_dir = Path(wt_dir)
     doc_head = cfg.get("clipping", {}).get("doc_head", 9000)
@@ -424,10 +494,25 @@ def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=Non
         static_docs.append(f'<doc path="repo-map">\n{repo_map_blob}\n</doc>')
 
     target_blobs = []
+    threshold = _chunk_threshold(cfg)
+    chunked = False
     for f_rel in ticket["scope_files"]:
         p = wt_dir / f_rel
-        body = p.read_text(encoding="utf-8") if p.exists() else "# New file"
+        if p.exists():
+            body = p.read_text(encoding="utf-8")
+            lines = body.splitlines()
+            if len(lines) > threshold:
+                # T71 (§21): oversized file -> line-numbered window + index
+                chunked = True
+                target_blobs.append(_render_chunked_file(f_rel, lines, 1, threshold))
+                continue
+        else:
+            body = "# New file"
         target_blobs.append(f'<file path="{f_rel}">\n{body}\n</file>')
+
+    if chunked:
+        # T71 (§21): chunked mode mandates compact <edit> hunks
+        system_prompt += CHUNKED_EDIT_INSTRUCTION
 
     user_parts = [
         "\n\n".join(static_docs),
@@ -444,7 +529,105 @@ def build_ticket_prompt(cfg, wt_dir, ticket, prior_summary="", repo_map_blob=Non
     ]
 
 
-def apply_file_blocks(wt_dir, response_text, allowed_files):
+def _normalize_block(part):
+    """Strip exactly one leading/trailing newline from an edit-block payload."""
+    if part.startswith("\n"):
+        part = part[1:]
+    if part.endswith("\n"):
+        part = part[:-1]
+    return part
+
+
+def _apply_edit_blocks(wt_dir, cleaned, allowed_files, problems_out):
+    """T71 (§21): apply <edit> search/replace hunks with strict safety.
+
+    Per file: edits apply sequentially to an in-memory buffer (a later
+    search may match an earlier replace); any rejection (empty/zero-match/
+    ambiguous search, failed pre-write syntax/JSON gate, no-op patch)
+    discards that file's whole buffer - the file on disk is never corrupted
+    and other files still write. Plain-English problems ride problems_out.
+    """
+    written = []
+    per_file = {}
+    order = []
+    for rel_path, search, replace in EDIT_BLOCK_RE.findall(cleaned):
+        rel_clean = rel_path.strip()
+        if rel_clean not in allowed_files:
+            continue
+        dest = (wt_dir / rel_clean).resolve()
+        if not str(dest).startswith(str(wt_dir.resolve())):
+            continue
+        if rel_clean not in per_file:
+            p = wt_dir / rel_clean
+            per_file[rel_clean] = [p.read_text(encoding="utf-8") if p.exists() else "", False]
+            order.append(rel_clean)
+        entry = per_file[rel_clean]
+        if entry[1]:
+            continue
+        search = _normalize_block(search)
+        replace = _normalize_block(replace)
+        if not search:
+            entry[1] = True
+            if problems_out is not None:
+                problems_out.append("edit to '%s': search block is empty - "
+                                    "provide the exact existing lines to replace"
+                                    % rel_clean)
+            continue
+        count = entry[0].count(search)
+        if count == 0:
+            entry[1] = True
+            if problems_out is not None:
+                problems_out.append("edit to '%s': search text not found in the "
+                                    "current file (0 matches) - re-read the file "
+                                    "and copy the exact lines" % rel_clean)
+            continue
+        if count > 1:
+            entry[1] = True
+            if problems_out is not None:
+                problems_out.append("edit to '%s': search text matches %d "
+                                    "locations (ambiguous) - include more "
+                                    "surrounding lines to make it unique"
+                                    % (rel_clean, count))
+            continue
+        entry[0] = entry[0].replace(search, replace, 1)
+    for rel_clean in order:
+        buffer, failed = per_file[rel_clean]
+        if failed:
+            continue
+        original_path = wt_dir / rel_clean
+        original_text = (original_path.read_text(encoding="utf-8")
+                         if original_path.exists() else "")
+        if buffer == original_text:
+            if problems_out is not None:
+                problems_out.append("edit to '%s': the patch made no change - "
+                                    "the replace block is identical to the "
+                                    "search block" % rel_clean)
+            continue
+        if rel_clean.endswith(".py"):
+            ok, serr = boa.syntax_gate(buffer)
+            if not ok:
+                if problems_out is not None:
+                    problems_out.append("edit to '%s': patched file is not "
+                                        "valid Python: %s - edit reverted, the "
+                                        "file is unchanged" % (rel_clean, serr))
+                continue
+        elif rel_clean.endswith(".json"):
+            try:
+                json.loads(buffer)
+            except Exception as jexc:
+                if problems_out is not None:
+                    problems_out.append("edit to '%s': patched JSON is invalid: "
+                                        "%s - edit reverted, the file is "
+                                        "unchanged" % (rel_clean, jexc))
+                continue
+        dest = (wt_dir / rel_clean).resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(dest, buffer)
+        written.append(rel_clean)
+    return written
+
+
+def apply_file_blocks(wt_dir, response_text, allowed_files, problems_out=None):
     wt_dir = Path(wt_dir)
     cleaned = re.sub(r"<think>.*?</think>", "", response_text, flags=re.DOTALL).strip()
     written = []
@@ -458,6 +641,8 @@ def apply_file_blocks(wt_dir, response_text, allowed_files):
         dest.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(dest, content + ("\n" if not content.endswith("\n") else ""))
         written.append(rel_clean)
+    # T71 (§21): surgical <edit> hunks ride alongside the full-file blocks.
+    written.extend(_apply_edit_blocks(wt_dir, cleaned, allowed_files, problems_out))
     # Fallback: standard fenced block on a single-file ticket.
     if not written and len(allowed_files) == 1:
         fenced = re.findall(r"```(?:python)?\n(.*?)\n```", cleaned, flags=re.DOTALL)
@@ -1047,9 +1232,15 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
             _sample = get_gpu_temp(cfg)
             if _sample is not None:
                 _peak[0] = _sample if _peak[0] is None else max(_peak[0], _sample)
-            written = apply_file_blocks(wt_dir, reply, set(ticket["scope_files"]))
+            problems = []
+            written = apply_file_blocks(wt_dir, reply, set(ticket["scope_files"]),
+                                        problems_out=problems)
             if not written:
-                err = "Model produced no valid <file path=...> blocks for scope_files."
+                if problems:
+                    # T71 (§21): plain-English edit rejections feed the retry
+                    err = "Edit blocks rejected: " + "; ".join(problems)
+                else:
+                    err = "Model produced no valid <file path=...> blocks for scope_files."
                 attempts.append({"temp": temp, "try": try_no, "passed": False,
                                  "passed_count": 0, "failed_count": 0, "skipped_count": 0,
                                  "error_count": 0, "fingerprint": "", "output": err, "files": ""})
@@ -1469,12 +1660,32 @@ def build_substep_prompt(cfg, wt_dir, ticket, substep, prior_summary=""):
         "Edit only the files listed for this sub-step."
     )
     slices = []
+    threshold = _chunk_threshold(cfg)
+    chunked = False
+    range_parsed = _parse_line_range(substep.get("line_range"))
     for rel in substep["files"]:
         p = wt_dir / rel
-        body = p.read_text(encoding="utf-8") if p.exists() else "# New file"
+        if p.exists():
+            body = p.read_text(encoding="utf-8")
+            lines = body.splitlines()
+            if len(lines) > threshold:
+                # T71 (§21): oversized file -> range window (± margin) or head
+                chunked = True
+                if range_parsed:
+                    start = range_parsed[0] - CHUNK_CONTEXT_MARGIN
+                    end = range_parsed[1] + CHUNK_CONTEXT_MARGIN
+                else:
+                    start, end = 1, threshold
+                slices.append(_render_chunked_file(rel, lines, start, end))
+                continue
+        else:
+            body = "# New file"
         slices.append(f'<file path="{rel}">\n{body}\n</file>')
     range_hint = (f" Focus on {substep['line_range']}."
                   if substep.get("line_range") else "")
+    if chunked:
+        # T71 (§21): chunked mode mandates compact <edit> hunks
+        system_prompt += CHUNKED_EDIT_INSTRUCTION
     user_parts = [
         f"## Sub-step {substep['id']} of ticket {ticket.get('id')}: "
         f"{ticket.get('title', '')}\n{substep['instruction']}{range_hint}",
@@ -1540,10 +1751,17 @@ def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None,
         if tok is not None:
             tok["prompt"] += estimate_prompt_tokens(messages)
             tok["completion"] += boa.estimate_token_count(reply or "")
-        written = apply_file_blocks(wt_dir, reply, set(step["files"]))
+        problems = []
+        written = apply_file_blocks(wt_dir, reply, set(step["files"]),
+                                    problems_out=problems)
         err = ""
         if not written:
-            err = f"Sub-step {step['id']}: no valid <file> blocks for {step['files']}."
+            if problems:
+                # T71 (§21): plain-English edit rejections feed the retry
+                err = (f"Sub-step {step['id']}: edit blocks rejected: "
+                       + "; ".join(problems))
+            else:
+                err = f"Sub-step {step['id']}: no valid <file> blocks for {step['files']}."
         else:
             broken = []
             for rel in written:

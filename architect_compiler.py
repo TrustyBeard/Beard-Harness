@@ -2151,6 +2151,55 @@ def _expand_done_tickets(tasks_json):
     return lines
 
 
+# T71 (§21): oversized-markdown section slicing. Above this line count the
+# studio context + Stage-1 continuation ride bounded section slices instead
+# of the full document, so large existing repos never exhaust context.
+CHUNK_LINE_THRESHOLD = 400
+# T71 (§21): per-section body cap inside chunked_section_slice.
+_SECTION_SLICE_LINES = 40
+
+
+def chunked_section_slice(text, threshold=None):
+    """T71 (§21): bounded section slices for oversized markdown documents.
+
+    At or below the threshold the text is returned verbatim (byte-identical,
+    so every small-repo pin holds). Above it: an <architecture_index> heading
+    index (L<n>: heading) plus the first _SECTION_SLICE_LINES lines of each
+    '## ' section (plus any preamble) with an explicit truncation marker.
+    """
+    if not isinstance(text, str):
+        return text
+    th = (threshold if isinstance(threshold, int)
+          and not isinstance(threshold, bool) and threshold > 0
+          else CHUNK_LINE_THRESHOLD)
+    lines = text.splitlines()
+    if len(lines) <= th:
+        return text
+    heads = [i for i, ln in enumerate(lines) if ln.startswith("## ")]
+    index = ["<architecture_index>"]
+    for i in heads:
+        index.append("L%d: %s" % (i + 1, lines[i]))
+    index.append("</architecture_index>")
+    parts = ["\n".join(index)]
+    ranges = []
+    if heads:
+        if heads[0] > 0:
+            ranges.append((0, heads[0]))  # preamble before the first heading
+        for n, start in enumerate(heads):
+            end = heads[n + 1] if n + 1 < len(heads) else len(lines)
+            ranges.append((start, end))
+    else:
+        ranges.append((0, len(lines)))
+    for start, end in ranges:
+        chunk = lines[start:end]
+        parts.append("\n".join(chunk[:_SECTION_SLICE_LINES]))
+        if len(chunk) > _SECTION_SLICE_LINES:
+            parts.append("... [section continues: %d more lines omitted - "
+                         "request a targeted slice] ..."
+                         % (len(chunk) - _SECTION_SLICE_LINES))
+    return "\n\n".join(parts)
+
+
 def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     """Bounded live-workspace context for Studio chat (T47, §8.1/§14.4).
 
@@ -2193,7 +2242,7 @@ def studio_context_block(target_dir, max_chars=STUDIO_CONTEXT_CLIP):
     if isinstance(ctx.get("architecture_md"), str):
         parts.append("<existing_architecture>\n"
                      + _section_clip(_STUDIO_ARCH_CLIP,
-                                     ctx["architecture_md"])
+                                     chunked_section_slice(ctx["architecture_md"]))
                      + "\n</existing_architecture>")
     summary = _tasks_summary(ctx.get("tasks_json"))
     if summary:
@@ -3003,6 +3052,15 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
     except Exception:
         pass
     existing_ctx = load_existing_context(dest)
+    # T71 (§21): an oversized ARCHITECTURE.md rides the continuation as
+    # bounded section slices so Stage 1 never exhausts context (the source
+    # dict is copied, never mutated; <= threshold docs stay verbatim).
+    if (isinstance(existing_ctx, dict)
+            and isinstance(existing_ctx.get("architecture_md"), str)
+            and len(existing_ctx["architecture_md"].splitlines()) > CHUNK_LINE_THRESHOLD):
+        existing_ctx = dict(existing_ctx)
+        existing_ctx["architecture_md"] = chunked_section_slice(
+            existing_ctx["architecture_md"])
     existing = {}
     if existing_ctx:
         if existing_ctx.get("architecture_md"):

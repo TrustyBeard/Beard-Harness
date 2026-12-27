@@ -141,9 +141,14 @@ class FakeChat:
         return ""
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def _seams(monkeypatch):
-    """Patch harness LLM/server seams + deterministic clock (starts 00:00)."""
+    """Patch harness LLM/server seams + deterministic clock (starts 00:00).
+
+    Opt-in (NOT autouse): the clock patch replaces datetime.datetime
+    globally, which would break architect_compiler._utc_stamp (it passes
+    timezone.utc positionally) in the continuation tests.
+    """
     import datetime as dt
 
     log = {"events": []}
@@ -612,3 +617,103 @@ def test_execute_ticket_ambiguous_edit_retry(tmp_path, _seams, monkeypatch):
     assert "ambiguous" in attempts[0]["output"]   # plain-English problem folded in
     assert attempts[1]["passed"] is True
     assert "F_002 = 3" in (wt / "mod.py").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Section E: green-phase coverage drivers (frozen-behavior branches)
+# ---------------------------------------------------------------------------
+
+def test_edit_noop_rejected(tmp_path):
+    wt = _wt(tmp_path)
+    (wt / "mod.py").write_text("VALUE: int = 1\n", encoding="utf-8")
+    problems = []
+    resp = ('<edit path="mod.py"><search>VALUE: int = 1</search>'
+            "<replace>VALUE: int = 1</replace></edit>")
+    written = harness.apply_file_blocks(wt, resp, {"mod.py"}, problems_out=problems)
+    assert written == []
+    assert (wt / "mod.py").read_text(encoding="utf-8") == "VALUE: int = 1\n"
+    assert len(problems) == 1
+    assert "no change" in problems[0]
+
+
+def test_ticket_prompt_chunked_broken_symbols(tmp_path):
+    wt = _wt(tmp_path)
+    lines = _big_py().splitlines()
+    lines[4] = "def broken(:"   # syntax error -> symbol index degrades to []
+    (wt / "big.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    t = _ticket(scope=("big.py",))
+    msgs = harness.build_ticket_prompt(_cfg(), wt, t)
+    user = msgs[-1]["content"]
+    assert 'lines="1-400"' in user      # the window still renders
+    assert "<symbols" not in user       # broken source -> no symbol index
+
+
+def _stub_substep_seams(monkeypatch, verify_rc=1):
+    monkeypatch.setattr(harness, "ensure_server", lambda cfg, role, **kw: None)
+    monkeypatch.setattr(harness, "note_ticket_completed", lambda: None)
+    monkeypatch.setattr(harness, "thermal_guard", lambda cfg: None)
+    monkeypatch.setattr(harness, "runtime_stop_requested", lambda cfg=None: False)
+    monkeypatch.setattr(harness, "past_cutoff", lambda cfg: False)
+    monkeypatch.setattr(harness, "get_gpu_temp", lambda cfg: None)
+    monkeypatch.setattr(harness, "run_scoped_verify",
+                        lambda wt, ticket, timeout=180: (verify_rc, "1 failed in 0.01s"))
+    monkeypatch.setattr(harness, "commit_scope",
+                        lambda wt, ticket, message=None, timeout=180,
+                        manifest_data=None, result_summary="": (True, "ok"))
+    monkeypatch.setattr(harness, "run_cmd", lambda *a, **kw: (0, ""))
+
+
+def test_run_substeps_edit_rejection_folds_problems(tmp_path, monkeypatch):
+    _stub_substep_seams(monkeypatch)
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "feature.py").write_text("DUP = 1\nDUP = 1\n", encoding="utf-8")
+    step = {"id": "T9_s1", "instruction": "patch", "files": ["src/feature.py"],
+            "line_range": ""}
+    ticket = _ticket()
+    ticket["scope_files"] = ["src/feature.py"]
+    monkeypatch.setattr(harness, "chat_completion",
+                        lambda *a, **kw: '<edit path="src/feature.py">'
+                        "<search>DUP = 1</search><replace>DUP = 2</replace></edit>")
+    ok, detail, attempts = harness._run_substeps(_cfg(), tmp_path, ticket, [step])
+    assert ok is False
+    assert any("ambiguous" in a["output"] for a in attempts)
+    assert (tmp_path / "src" / "feature.py").read_text(
+        encoding="utf-8") == "DUP = 1\nDUP = 1\n"
+
+
+def test_run_substeps_no_blocks_folds_generic(tmp_path, monkeypatch):
+    _stub_substep_seams(monkeypatch)
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "feature.py").write_text("A = 1\n", encoding="utf-8")
+    step = {"id": "T9_s1", "instruction": "do",
+            "files": ["src/feature.py", "src/extra.py"], "line_range": ""}
+    ticket = _ticket()
+    ticket["scope_files"] = ["src/feature.py", "src/extra.py"]
+    monkeypatch.setattr(harness, "chat_completion", lambda *a, **kw: "no blocks here")
+    ok, detail, attempts = harness._run_substeps(_cfg(), tmp_path, ticket, [step])
+    assert ok is False
+    assert any("no valid <file> blocks" in a["output"] for a in attempts)
+
+
+def test_execute_ticket_no_blocks_message(tmp_path, _seams, monkeypatch):
+    wt = _wt(tmp_path)
+    t = _ticket()
+    fake = FakeRunCmd(t["verify_cmd"], verify=(0, "1 passed in 0.01s\n"))
+    chat = FakeChat(replies=["Sorry, I cannot help with that."])
+    monkeypatch.setattr(harness, "run_cmd", fake)
+    monkeypatch.setattr(harness, "chat_completion", chat)
+    cfg = _cfg(escalation={"temperatures": [0.7], "tries_per_temp": 1})
+    ok, detail, attempts = harness.execute_ticket(cfg, wt, t)
+    assert ok is False
+    assert len(attempts) == 1
+    assert "<file" in attempts[0]["output"]
+
+
+def test_chunked_section_slice_no_headings():
+    import architect_compiler as ac
+    text = "\n".join("plain line %03d" % i for i in range(1, 402)) + "\n"
+    out = ac.chunked_section_slice(text)
+    assert "<architecture_index>\n</architecture_index>" in out  # empty index
+    assert "plain line 001" in out
+    assert "plain line 041" not in out
+    assert "omitted" in out
