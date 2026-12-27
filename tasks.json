@@ -1764,6 +1764,29 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §34, HARNESS_ARCHITECTURE.md §43). RED: tests/test_midstream_thermal_throttle.py pins the midstream thermal config keys (thermal.midstream_enabled / midstream_pause_c / midstream_resume_c / thermal_poll_sec, presence-conditional validation + pause > resume hysteresis, legacy-config compatibility), the runtime-overlay thermal keys (thermal_paused / gpu_temp_c / thermal_resume_c), server_ctl.midstream_thermal_watch (contextmanager: daemon poll thread, process-group SIGSTOP at >= pause_c / SIGCONT at <= resume_c hysteresis, __exit__ safety SIGCONT, domain-English log lines, overlay transition writes, graceful passthrough when thermal.enabled/midstream_enabled off, no live PID, no SIGSTOP support, or no temp source; injected pid_getter/temp_getter/signal_fn/sleep_fn seams keep unit tests hardware-free with zero real signals and zero real sleeps), harness wrap of the two hot chat_completion sites (BoA implementer + expansion sub-steps) behind a monkeypatchable module seam, and the additive Monitor GPU thermal badge driven by state.runtime.thermal_paused with en/de/es catalog parity. GREEN: config keys + validation + overlay validator extension; server_ctl watchdog appended after note_ticket_completed (NOT @_serialized); harness seam + 2 wrap sites; dashboard badge + i18n; docs section 34/43 + section-1 rows. Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_midstream_thermal_throttle.py -q",
       "result": "Implemented: config DEFAULT_CONFIG thermal gains midstream_enabled/midstream_pause_c (82)/midstream_resume_c (74)/thermal_poll_sec (1.5) with presence-conditional validation + strict pause>resume hysteresis (legacy configs stay valid through the defaults deep-merge); validate_runtime_overlay accepts the flat thermal_paused/gpu_temp_c/thermal_resume_c transition markers (nested thermal rejected); server_ctl.midstream_thermal_watch context manager appended after note_ticket_completed (deliberately NOT @_serialized): daemon poll thread samples the GPU every thermal_poll_sec, SIGSTOPs the model-server process group at >= pause_c / SIGCONTs at <= resume_c (hysteresis), __exit__ safety SIGCONT so a crash can never leave the server frozen, plain-English transition logs, best-effort overlay writes; default seams _default_midstream_pid (ACTIVE_PROC, pid doubles as pgid under start_new_session), _default_midstream_temp (poll_command), _default_midstream_signal (os.killpg), _sleep; every seam injectable - unit tests run zero real signals / zero real sleeps; graceful silent passthrough on disabled config, no live process, missing SIGSTOP, bad thresholds, non-dict cfg, and probe/signal/overlay failures; harness wraps the BoA implementer + expansion sub-step chat_completion sites behind the monkey-patchable harness.midstream_thermal_watch seam with _THERMAL_WATCH_ROOT overlay targeting set by run_overnight_pass; dashboard Graphics Card KPI carries the additive thermal-paused badge (thermal_badge i18n key, en/de/es parity) driven by state.runtime.thermal_paused; docs ARCHITECTURE.md section 34 + HARNESS_ARCHITECTURE.md section 43 + section-1 rows. T84 flipped to done (84 tickets, validate_manifest []). Frozen pins untouched (thermal_guard between-call cooling, zero-skip gates, builder signatures, i18n catalog parity, UI integrity)."
+    },
+    {
+      "id": "T85",
+      "title": "batch prompts/ folder builder - Studio button, preview checklist, dependency auto-ordering & universal TDD/coverage defaults",
+      "status": "pending",
+      "depends_on": [
+        "T84"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "dashboard.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_batch_prompts_folder.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §35",
+        "HARNESS_ARCHITECTURE.md §44"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §35, HARNESS_ARCHITECTURE.md §44). RED: tests/test_batch_prompts_folder.py pins the universal engineering defaults in the compiler prompts (ARCHITECT_SYSTEM_PROMPT append-only block + build_tasks_prompt rules: Two-Step TDD, sequential depends_on chaining in one tasks.json, no colliding duplicate queue entries, 100% stdlib trace coverage, zero skipped tests), architect_compiler.scan_prompts_folder (dependency-ordered prompts/ scanner: .txt/.md only, STOP/wait-for-approval directive stripping, plain-English titles, clipped summaries, filename + layer-keyword dependency inference, alphabetical tie-break, write_guard containment, total function), the dashboard scan-prompts/batch-prompts seams + POST routes (GET 405 JSON), the Studio Batch prompts/ button + preview checklist + Queue Selected Prompts batching (sequential depends_on-chained tickets appended to the target tasks.json, path-deduped single queue entry) with en/de/es parity, and the explicit-go-ahead auto-trigger chat flag. GREEN: compiler defaults + scanner; dashboard seams/routes/UI/JS; docs section 35/44 + section-1 rows. Frozen pins untouched.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_batch_prompts_folder.py -q",
+      "result": ""
     }
   ]
 }
