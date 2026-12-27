@@ -644,6 +644,70 @@ def audit_malicious_patterns(source_text):
     return findings
 
 
+# ---------------------------------------------------------------------------
+# T83 (BASE_ARCHITECTURE.md section 20): domain-language logging hygiene -
+# standalone static audit for generated projects. Pure stdlib, never raises,
+# never mutates; the frozen audit_generated_ui_and_perf routing below stays
+# untouched by design.
+# ---------------------------------------------------------------------------
+_LOG_CALL_RE = re.compile(
+    r"\b(?:logger|logging|log)\s*\.\s*(?:debug|info|warning|warn|error"
+    r"|exception|critical|log)\s*\(|\bprint\s*\(",
+    re.IGNORECASE)
+_LOG_SECRET_NAME_RE = re.compile(
+    r"\b(?:api[_-]?keys?|apikey|secrets?|pass(?:word|wd)|pwd|tokens?"
+    r"|access[_-]?keys?|private[_-]?keys?|credentials?|auth)\b",
+    re.IGNORECASE)
+_LOG_MASK_HELPER_RE = re.compile(
+    r"\b\w*(?:mask|redact|sanitiz|obfusc)\w*\s*\(", re.IGNORECASE)
+_LOG_FILE_SETUP_RE = re.compile(
+    r"FileHandler\s*\(|filename\s*=\s*[^\n)]*\.log\b"
+    r"|open\s*\([^)]*\.log[^)]*[\"']a")
+_LOG_ROTATION_RE = re.compile(
+    r"RotatingFileHandler|TimedRotatingFileHandler|maxBytes|backupCount"
+    r"|\brotate\b|when\s*=\s*[\"'][dHMS]", re.IGNORECASE)
+
+
+def audit_logging_hygiene(source_text, rel_path=""):
+    """Static domain-language logging findings for generated code (T83).
+
+    Pure stdlib, never raises, never mutates (BASE_ARCHITECTURE.md
+    section 20): flags log/print lines that write a raw secret or token
+    variable straight to the log without a mask/redact helper, log lines
+    carrying a raw secret token shape (the finding shows the masked form
+    via mask_secret), and log-file setups (FileHandler, filename=...log,
+    append-open on .log) without any rotation marker. Plain-English
+    domain-language logging passes clean. Returns plain-English finding
+    strings; a clean file returns []. When rel_path is truthy every
+    finding is prefixed with it.
+    """
+    text = str(source_text or "")
+    findings = []
+    for line in text.splitlines():
+        if not _LOG_CALL_RE.search(line):
+            continue
+        names = [match.group(0)
+                 for match in _LOG_SECRET_NAME_RE.finditer(line)]
+        if names and not _LOG_MASK_HELPER_RE.search(line):
+            findings.append(
+                "raw secret logging: %s written straight into a log line - "
+                "redact or mask it first (BASE_ARCHITECTURE.md section 20)"
+                % ", ".join(sorted(set(names))))
+        for regex in HYGIENE_SECRET_RES:
+            for match in regex.finditer(line):
+                findings.append(
+                    "log line carries a raw secret token (%s) - mask it "
+                    "before logging (BASE_ARCHITECTURE.md section 20)"
+                    % mask_secret(match.group(0)))
+    if _LOG_FILE_SETUP_RE.search(text) and not _LOG_ROTATION_RE.search(text):
+        findings.append(
+            "log file setup without rotation - cap and rotate app.log or "
+            "logs/<app>.log (BASE_ARCHITECTURE.md section 20)")
+    if rel_path and findings:
+        findings = ["%s: %s" % (rel_path, finding) for finding in findings]
+    return findings
+
+
 def audit_generated_ui_and_perf(content, filename=""):
     """Route one generated file to the right static audits (T60).
 

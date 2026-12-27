@@ -682,3 +682,9 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Dashboard (`dashboard.py`).** The T51 inspection loop dispatches `<list_dir>` rounds inside the frozen `MAX_CHAT_READ_ROUNDS = 3` cap with `<read_request>` precedence; the `target_path=None` prompt shape and the frozen T51 pins stay byte-identical.
 - **Suite.** `tests/test_studio_list_dir.py` (24 tests, sections A-C + regression pins); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
 
+
+## 42. T83 - Domain-Language Structured Logging Standard
+
+- **BASE charter (`BASE_ARCHITECTURE.md` §20).** Bounded rotated logs (`app.log` / `logs/<app>.log`, §15 <= 5 MB cap), secret + PII redaction, plain-English domain-language log lines with worked examples; `write_guard.audit_logging_hygiene` static policing; §17/§18 stay reserved.
+- **Compiler + guard (`architect_compiler.py`, `write_guard.py`).** Append-only `ARCHITECT_SYSTEM_PROMPT` logging baseline (section 20); Stage 1/2 builder Rules enforcement (section 20 criteria in ARCHITECTURE + ticket notes); standalone never-raise `audit_logging_hygiene` (raw secret logging, secret-shaped literals masked via `mask_secret`/`HYGIENE_SECRET_RES`, unrotated `.log` setups, `rel_path` prefix, non-string degradation) - frozen routing pins untouched.
+- **Suite.** `tests/test_domain_logging_standard.py` (25 tests, sections A-D + regression pins); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.

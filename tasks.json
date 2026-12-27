@@ -1719,7 +1719,7 @@
     },    {
       "id": "T83",
       "title": "domain-language structured logging standard across all generated projects",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T82"
       ],
@@ -1737,7 +1737,8 @@
         "HARNESS_ARCHITECTURE.md §42"
       ],
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §33, HARNESS_ARCHITECTURE.md §42). RED: tests/test_domain_logging_standard.py pins the BASE_ARCHITECTURE.md §20 charter (bounded rotated app.log / logs/<app>.log under the §15 cap, secret + PII redaction, plain-English domain-language log lines with worked examples, static policing via write_guard.audit_logging_hygiene), the append-only ARCHITECT_SYSTEM_PROMPT section-20 baseline, Stage 1/2 builder Rules enforcement, audit_logging_hygiene behaviour (raw secret logging, secret-shaped literals masked, unrotated .log setups, rel_path prefix, non-string degradation), docs + manifest + hygiene. GREEN: §20 charter, prompt/builder append-only text, standalone audit; frozen pins (§17/§18 reserved, ethics ordering, builder signatures, audit_generated_ui_and_perf routing) stay byte-green.",
-      "verify_cmd": ".venv/bin/python -m pytest tests/test_domain_logging_standard.py -q"
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_domain_logging_standard.py -q",
+      "result": "Implemented: BASE_ARCHITECTURE.md section 20 charter (bounded rotated app.log / logs/<app>.log under the section 15 <= 5 MB cap, secret + PII redaction, plain-English domain-language log lines with worked examples, audit_logging_hygiene static policing; sections 17/18 stay reserved); architect_compiler append-only ARCHITECT_SYSTEM_PROMPT section-20 logging baseline (rides after the frozen consensus framing) + build_architecture_prompt 'Error Handling & Invariants' rule + build_tasks_prompt acceptance-criteria rule (signatures frozen, determinism intact); write_guard.audit_logging_hygiene (raw secret/token variable logging without a mask helper, secret-shaped literals masked via mask_secret/HYGIENE_SECRET_RES, unrotated .log setups, rel_path prefix, non-string degradation - standalone, frozen audit_generated_ui_and_perf routing untouched); docs ARCHITECTURE.md section 33 + HARNESS_ARCHITECTURE.md section 42. Scoped suite tests/test_domain_logging_standard.py 25/25; full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines."
     }
   ]
 }

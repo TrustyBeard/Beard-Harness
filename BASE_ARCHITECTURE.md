@@ -374,3 +374,24 @@ weaken them.
   of covert surveillance. Never moralize, never lecture, and never leave
   the user without a constructive next step.
   instead of crashing with a raw `FileNotFoundError`.
+
+## 20. Domain-Language Structured Logging & Redaction
+
+- **Bounded, rotated log file:** every generated project writes its logs
+  to `app.log` or `logs/<app>.log` under the section 15 rotation cap
+  (<= 5 MB per file, rotated) so disk usage never grows unbounded -
+  never an uncapped append-only log.
+- **Secret & PII redaction:** never log raw home-directory paths, API keys,
+  passwords, tokens, or personal data; redact or mask every sensitive
+  value before it reaches the log.
+- **Plain-English domain language:** log lines describe user-facing
+  actions and state transitions in the project's domain vocabulary -
+  for example "Shuffled 144 Mahjong tiles for Turtle board" or
+  "Exported 18 categorized receipt rows to QuickBooks CSV" - never raw
+  internal variable dumps or bare stack traces.
+- **Self-debugging by design:** the log alone tells both the end user
+  and beard-harness self-debugging what happened, in language a
+  non-programmer can follow.
+- **Static policing:** `write_guard.audit_logging_hygiene` flags raw
+  secret/token logging, secret-shaped literals in log lines, and log
+  setups without rotation so generated projects comply by default.

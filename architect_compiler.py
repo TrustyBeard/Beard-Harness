@@ -129,6 +129,14 @@ ARCHITECT_SYSTEM_PROMPT = (
     "sequentially, combine all sequential tickets (chained via "
     "depends_on) inside one single unified <spec> block so the queue "
     "runner executes the full batch unattended."
+    "\nEvery compiled project also follows the BASE_ARCHITECTURE.md "
+    "section 20 logging baseline: logs live in app.log or logs/<app>.log "
+    "under a bounded rotation cap, secrets and personal data are redacted "
+    "before writing, and every log line speaks plain-English "
+    "domain-language about user-facing actions and state transitions - "
+    "for example \"Shuffled 144 Mahjong tiles for Turtle board\" or "
+    "\"Exported 18 categorized receipt rows to QuickBooks CSV\" - never "
+    "raw variable dumps or bare stack traces."
 )
 
 # T73 (§23): the decisive "just build it" fast-track. The clause rides the
@@ -1117,6 +1125,11 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
         "function its exact signature (arguments, annotations, return type).\n"
         "- 'Testability Rules' states the deterministic-testing rules (tmp_path "
         "only, no sleeps, no network).\n"
+        "- Logging baseline (BASE_ARCHITECTURE.md section 20): 'Error "
+        "Handling & Invariants' states the bounded rotated log file "
+        "(app.log or logs/<app>.log), secret/PII redaction, and "
+        "plain-English domain-language log lines for user-facing actions "
+        "and state transitions - never raw variable dumps.\n"
         + verbatim_rule + amendment_rule +
         "- Output contract: return the ENTIRE document inside a single "
         "```markdown fenced block and nothing else.\n"
@@ -1186,6 +1199,10 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
         "implements.\n"
+        "- Every ticket that touches logging, errors, or diagnostics "
+        "carries the BASE_ARCHITECTURE.md section 20 acceptance criteria "
+        "in its notes: domain-language log lines, bounded rotation, and "
+        "secret redaction.\n"
         + needs_block + needs_rule + ui_block + ui_rule + cap_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
