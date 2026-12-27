@@ -1716,6 +1716,28 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §32, HARNESS_ARCHITECTURE.md §41). RED: tests/test_studio_list_dir.py committed red - list_project_dir units (root/subdir listing, dir/ + byte-size rendering, LIST_DIR_SKIP_NAMES noise pruning while user folders like prompts/ stay visible, dirs-first case-insensitive sort, max_entries bound + truncation note, traversal/symlink/absolute refusal notes that never raise, validator + scandir explosion guards, dangling-symlink size-unknown rendering), <list_dir path=\"...\"/> protocol (extract_list_dir_request shapes, chat-loop listing rounds within MAX_CHAT_READ_ROUNDS with <read_request> precedence, refusal-note self-correction, tag stripping with and without an active target, prompt-block documentation, route end-to-end), distill-noise coverage, and frozen T51 contract pins. GREEN: architect_compiler.list_project_dir total never-raising workspace enumeration (write_guard.safe_workspace_read_path containment, LIST_DIR_SKIP_NAMES pruning, dirs-first sort, byte sizes, bounded entries) + extract_list_dir_request / format_list_dir_result_block + file_tools_prompt_block <list_dir> docs + strip_read_request list_dir stripping + _DISTILL_NOISE_RES coverage; dashboard.architect_chat_send loop dispatches list_dir rounds; docs ARCHITECTURE.md §1 rows + §14.6 bullet + §32, HARNESS_ARCHITECTURE.md §11 bullet + §41; frozen T51 pins stay byte-compatible; T82 flipped done.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_studio_list_dir.py -q",
       "result": "Implemented: architect_compiler.list_project_dir(target_dir, rel_path='.', max_entries=100) total never-raising single-level workspace directory enumeration - write_guard.safe_workspace_read_path containment (traversal, absolute, symlink escape, protected internals), LIST_DIR_SKIP_NAMES noise pruning (.git/.venv/venv/node_modules/__pycache__/.worktrees/.harness_backups) + is_sensitive_read_name hiding, name/ vs name (N bytes) rendering (dangling symlinks -> size unknown), dirs-first case-insensitive sort, bounded entries with '+ N more entries (capped at M)' note, (empty directory) note, validator/scandir explosion guards; <list_dir path=\"...\"/> protocol: extract_list_dir_request (empty path -> root, malformed -> None, never raises) + format_list_dir_result_block (<workspace_read_result> + <dir path=...> envelope, READ_RESULT_CLIP) + file_tools_prompt_block documentation + strip_read_request tag stripping (untagged text byte-identical) + _DISTILL_NOISE_RES <list_dir/list_project_dir coverage; dashboard.architect_chat_send loop dispatches list_dir rounds inside the frozen MAX_CHAT_READ_ROUNDS = 3 cap with <read_request> precedence; target_path=None prompt shape stays byte-identical; docs ARCHITECTURE.md §1 rows + §14.6 bullet + §32, HARNESS_ARCHITECTURE.md §11 bullet + §41; frozen T51 pins byte-compatible. Scoped suite tests/test_studio_list_dir.py 24/24; full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines."
+    },    {
+      "id": "T83",
+      "title": "domain-language structured logging standard across all generated projects",
+      "status": "pending",
+      "depends_on": [
+        "T82"
+      ],
+      "scope_files": [
+        "BASE_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "write_guard.py",
+        "tasks.json",
+        "tests/test_domain_logging_standard.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §33",
+        "HARNESS_ARCHITECTURE.md §42"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §33, HARNESS_ARCHITECTURE.md §42). RED: tests/test_domain_logging_standard.py pins the BASE_ARCHITECTURE.md §20 charter (bounded rotated app.log / logs/<app>.log under the §15 cap, secret + PII redaction, plain-English domain-language log lines with worked examples, static policing via write_guard.audit_logging_hygiene), the append-only ARCHITECT_SYSTEM_PROMPT section-20 baseline, Stage 1/2 builder Rules enforcement, audit_logging_hygiene behaviour (raw secret logging, secret-shaped literals masked, unrotated .log setups, rel_path prefix, non-string degradation), docs + manifest + hygiene. GREEN: §20 charter, prompt/builder append-only text, standalone audit; frozen pins (§17/§18 reserved, ethics ordering, builder signatures, audit_generated_ui_and_perf routing) stay byte-green.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_domain_logging_standard.py -q"
     }
   ]
 }
