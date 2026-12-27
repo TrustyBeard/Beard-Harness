@@ -1436,7 +1436,11 @@ def requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
     (best_passed_count > 0) or high complexity. Malformed verdicts fall back
     to hint-only; a split that fails revalidation is reverted.
     """
-    if pass_num >= cfg["schedule"]["max_ticket_passes"] or past_cutoff(cfg):
+    # T73 (§23): the dynamic pass cap - open v1.0 criteria raise the
+    # effective max_ticket_passes (never below the configured value).
+    budget = compute_dynamic_run_budget(
+        cfg, manifest_data, _read_vision_md(wt_dir))
+    if pass_num >= budget["max_ticket_passes"] or past_cutoff(cfg):
         return False
     tickets = manifest_data["tickets"]
     blocked = [t for t in tickets if t.get("status") == "blocked"]
@@ -2296,14 +2300,139 @@ def run_expansion_ticket(cfg, wt_dir, ticket, round_num):
             "attempts": attempts}
 
 
+# T73 (§23): vision-driven dynamic run horizon. DEFAULT_CONFIG keeps the
+# frozen rounds_max 4 / max_ticket_passes 3; an active VISION.md with
+# unchecked v1.0 ship criteria expands the effective horizon (never below
+# the configured values) until the vision is ship-ready or plan_expansion
+# reports saturation.
+DYNAMIC_ROUNDS_MAX = 12
+DYNAMIC_TICKET_PASSES_MAX = 5
+_VISION_STOPWORDS = frozenset({
+    "with", "that", "this", "from", "have", "been", "said", "does",
+    "will", "when", "what", "they", "their", "which", "about", "into",
+    "over", "then", "than", "onto", "must", "should", "would", "could"})
+
+
+def _read_vision_md(wt_dir):
+    """The target's VISION.md text, or '' when absent/unreadable (T73)."""
+    try:
+        path = Path(wt_dir) / "VISION.md"
+        if path.is_file():
+            return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    return ""
+
+
+def compute_dynamic_run_budget(cfg, manifest_data, vision_md):
+    """T73 (§23): the effective run budget for one expansion cycle.
+
+    No VISION.md (or all v1.0 criteria checked) -> the configured
+    rounds_max / max_ticket_passes ride through unchanged. At least one
+    unchecked In-Scope MVP criterion -> the effective rounds_max expands
+    up to DYNAMIC_ROUNDS_MAX and max_ticket_passes up to
+    DYNAMIC_TICKET_PASSES_MAX, never below the configured values.
+    ``manifest_data`` is accepted for call-site symmetry (ticket-status
+    aware check-off is a future refinement). Garbage cfg degrades to the
+    frozen defaults; never raises.
+    """
+    cfg = cfg if isinstance(cfg, dict) else {}
+    exp = cfg.get("expansion")
+    exp = exp if isinstance(exp, dict) else {}
+    sched = cfg.get("schedule")
+    sched = sched if isinstance(sched, dict) else {}
+    try:
+        rounds = int(exp.get("rounds_max", 0))
+    except (TypeError, ValueError):
+        rounds = 0
+    try:
+        passes = int(sched.get("max_ticket_passes", 3))
+    except (TypeError, ValueError):
+        passes = 3
+    try:
+        import architect_compiler
+        total, checked = architect_compiler.vision_ship_criteria(vision_md)
+    except Exception:
+        total = 0
+        checked = 0
+    if total - checked <= 0:
+        return {"rounds_max": rounds, "max_ticket_passes": passes}
+    return {"rounds_max": max(rounds, DYNAMIC_ROUNDS_MAX),
+            "max_ticket_passes": max(passes, DYNAMIC_TICKET_PASSES_MAX)}
+
+
+def _vision_ship_ready_safe(vision_md):
+    """True only for a VISION.md whose v1.0 criteria all exist and are
+    checked (T73); empty text or import/parse failures degrade to False."""
+    if not str(vision_md or "").strip():
+        return False
+    try:
+        import architect_compiler
+        return architect_compiler.vision_ship_ready(vision_md)
+    except Exception:
+        return False
+
+
+def check_off_vision_criteria(wt_dir, tickets):
+    """T73 (§23): check off completed VISION.md ship criteria.
+
+    Deterministic: a criterion line inside the In-Scope MVP section is
+    marked [x] when at least 2 of its significant tokens (>= 4 chars,
+    lowercased, stopwords excluded) appear in the done tickets'
+    title+notes. Guarded atomic write; missing/unreadable VISION.md -> 0;
+    never raises. Returns the number of criteria checked off.
+    """
+    try:
+        path = Path(wt_dir) / "VISION.md"
+        text = (path.read_text(encoding="utf-8", errors="replace")
+                if path.is_file() else "")
+    except OSError:
+        return 0
+    blob = " ".join(
+        "%s %s" % (t.get("title", ""), t.get("notes", ""))
+        for t in (tickets or []) if isinstance(t, dict)).lower()
+    if not blob.strip():
+        return 0
+    in_section = False
+    checked = 0
+    out_lines = []
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("## "):
+            in_section = "In-Scope MVP" in line
+            out_lines.append(line)
+            continue
+        if in_section and stripped.startswith("- [ ]"):
+            body = stripped[5:].lower()
+            toks = [tok for tok in re.split(r"[^a-z0-9]+", body)
+                    if len(tok) >= 4 and tok not in _VISION_STOPWORDS]
+            if toks and sum(1 for tok in toks if tok in blob) >= 2:
+                line = line.replace("- [ ]", "- [x]", 1)
+                checked += 1
+        out_lines.append(line)
+    if checked:
+        trailing = "\n" if text.endswith("\n") else ""
+        try:
+            atomic_write(path, "\n".join(out_lines) + trailing)
+        except OSError:
+            return 0
+    return checked
+
+
 def run_expansion_round(cfg, wt_dir, manifest_data, round_num):
     """§16.1: one full 5-stage expansion round. Returns the tickets added to
     the runtime manifest (empty on saturation, cutoff, rounds_max, gates)."""
     exp = cfg.get("expansion", {})
-    if (not exp.get("enabled", False) or cfg.get("polish_only")
-            or past_cutoff(cfg) or round_num > exp.get("rounds_max", 0)):
-        return []
     wt_dir = Path(wt_dir)
+    # T73 (§23): vision-driven dynamic horizon - open v1.0 criteria expand
+    # the effective rounds_max; a ship-ready vision stops expanding.
+    vision_md = _read_vision_md(wt_dir)
+    budget = compute_dynamic_run_budget(cfg, manifest_data, vision_md)
+    if (not exp.get("enabled", False) or cfg.get("polish_only")
+            or past_cutoff(cfg) or round_num > budget["rounds_max"]):
+        return []
+    if _vision_ship_ready_safe(vision_md):
+        return []
     cto = cfg["runtime"]["cmd_timeout_sec"]
     state = _load_expansion_state(wt_dir)
     entry = {"round": round_num, "base_sha": "", "stages": {},
@@ -2374,6 +2503,12 @@ def run_expansion_round(cfg, wt_dir, manifest_data, round_num):
     entry["stages"]["review_tests"] = (
         "ok" if review["ok"]
         else "issues: " + "; ".join(review["issues"])[:500])
+    # T73 (§23): deterministic vision check-off for the tickets completed
+    # this round (guarded atomic write; the frozen gates are unchanged).
+    done_this_round = [t for t in revised if t.get("status") == "done"]
+    checked = (check_off_vision_criteria(wt_dir, done_this_round)
+               if done_this_round else 0)
+    entry["vision_checked_off"] = checked
     _save_expansion_state(wt_dir, state)
     _append_round_trace(wt_dir, entry, round_num)
     return revised

@@ -607,3 +607,10 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Helper (`config.py`).** `normalize_manifest_ticket_ids(manifest, existing_ids=None)`: pure renumbering of pattern-invalid/in-batch-duplicate ids to sequential `T<N>` from `max(existing ∪ batch valid) + 1` in array order; `depends_on` rewritten to first replacements (deduped); kept-twin ids and non-string entries untouched; non-dict shapes pass through; never raises.
 - **Wiring (`architect_compiler.py`).** `_manifest_prior_ids` baseline helper; Stage-2 compile normalizes before validation (covers continuation/adopt); `expand_architecture_scope` normalizes before `_merge_manifest`; valid manifests stay byte-identical.
 - **Suite.** `tests/test_ticket_id_normalization.py` (17 tests, sections A-D); native trace coverage: 100% of 67 added executable lines; full suite 1316 passed / 0 failed / 0 skipped.
+
+## 32. T73 - Decisive "just build it" discovery + vision-driven dynamic run horizon
+
+- **Prompt (`architect_compiler.py`).** Append-only decisive-discovery paragraph in `ARCHITECT_SYSTEM_PROMPT` (frozen pins intact); `is_actionable_goal` heuristic + `JUST_BUILD_IT_CLAUSE` constant.
+- **Wiring (`dashboard.py`).** Fast-track clause only with an active target folder + actionable latest user message (`_last_user_text`); rounds-max input validated 0..12 with a plain-English error; DEFAULT_CONFIG rounds_max stays 4.
+- **Horizon (`harness.py`).** `compute_dynamic_run_budget`: open v1.0 criteria -> effective rounds_max max(cfg, 12) / max_ticket_passes max(cfg, 5), never lowered; `run_expansion_round` dynamic gate + ship-ready stop + `check_off_vision_criteria` (>=2 significant tokens in done tickets' title+notes -> [x], guarded atomic write, `vision_checked_off` state trace); `requeue_blocked_with_hints` dynamic pass cap.
+- **Suite.** `tests/test_dynamic_run_horizon.py` (24 tests, sections A-G); native trace coverage: 100% of 143 added executable lines; full suite 1340 passed / 0 failed / 0 skipped.

@@ -1134,6 +1134,15 @@ def _resolved_target_dir(target_path):
     return expanded if os.path.isdir(expanded) else ""
 
 
+def _last_user_text(messages):
+    """The content of the most recent user message, or '' (T73, §23)."""
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            content = m.get("content")
+            return content if isinstance(content, str) else ""
+    return ""
+
+
 def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
@@ -1165,6 +1174,14 @@ def architect_chat_send(messages, role=None, target_path=None):
     tools_block = _file_tools_block(target_path)
     if tools_block:
         system_prompt = system_prompt + "\n\n" + tools_block
+    # T73 (§23): decisive "just build it" fast-track - an actionable goal
+    # with an active target folder locks discovery immediately; the frozen
+    # target_path=None prompt shape never sees the clause.
+    if (_resolved_target_dir(target_path)
+            and _architect_compiler_module.is_actionable_goal(
+                _last_user_text(messages))):
+        system_prompt = (system_prompt
+                         + _architect_compiler_module.JUST_BUILD_IT_CLAUSE)
     full = [{"role": "system", "content": system_prompt}] + list(messages)
     role_name = role or "planner_and_triage"
     # T70 (§20): the studio_guide sidekick - lightweight chat routing
@@ -2635,7 +2652,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
             <input id="tries-per-temp" type="text" placeholder="3">
           </div>
           <div class="field">
-            <label for="rounds-max" title="expansion.rounds_max">Auto-improve rounds (max)</label>
+            <label for="rounds-max" title="expansion.rounds_max (0-12)">Auto-improve rounds (max)</label>
             <input id="rounds-max" type="text" placeholder="4">
           </div>
           <label class="toggle-line" title="expansion settings">
@@ -3425,7 +3442,13 @@ function saveTries() {
 function saveExpansion() {
   const payload = {expansion: {enabled: document.getElementById("expansion-enabled").checked}};
   const rounds = parseInt(document.getElementById("rounds-max").value, 10);
-  if (!isNaN(rounds) && rounds >= 0) payload.expansion.rounds_max = rounds;
+  if (!isNaN(rounds)) {
+    if (rounds < 0 || rounds > 12) {
+      document.getElementById("runtime-output").innerHTML = "<span class=\"err-text\">Auto-improve rounds must be a whole number from 0 to 12.</span>";
+      return;
+    }
+    payload.expansion.rounds_max = rounds;
+  }
   postRuntime("/api/runtime", payload, "Auto-improve settings saved.");
 }
 

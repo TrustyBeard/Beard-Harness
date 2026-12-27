@@ -97,8 +97,60 @@ ARCHITECT_SYSTEM_PROMPT = (
     "Boundaries & Exact Function Signatures, Error Handling & "
     "Invariants, Testability Rules), a tasks.json manifest of "
     "dependency-ordered TDD tickets with non-overlapping scope files, "
-    "and complete deterministic pytest suites."
+    "and complete deterministic pytest suites. "
+    "When the user's message already names the app type and its core "
+    "capabilities, stop over-asking minor details: take ownership of "
+    "sensible v1.0 feature decisions, draft VISION.md through a "
+    "<vision_update> block, and output the complete consensus roadmap "
+    "right away. If the user signals \"just build it\", \"go ahead\" or "
+    "\"you decide\", lock the plan immediately instead of running more "
+    "discovery turns."
 )
+
+# T73 (§23): the decisive "just build it" fast-track. The clause rides the
+# Studio system prompt only when a target folder is active AND the latest
+# user message is an actionable goal (is_actionable_goal); the frozen
+# target_path=None prompt shape never sees it.
+JUST_BUILD_IT_CLAUSE = (
+    "\n\n<just_build_it>\n"
+    "The user's latest message is an actionable goal that already names "
+    "the app type and core capabilities. Do not stall on minor "
+    "implementation details: take ownership of sensible v1.0 feature "
+    "decisions, draft VISION.md now through a <vision_update> block, and "
+    "output the complete consensus roadmap immediately. If the user "
+    "signals \"just build it\", \"go ahead\" or \"you decide\", lock the "
+    "plan immediately instead of running more discovery turns.\n"
+    "</just_build_it>"
+)
+
+_GOAL_BUILD_INTENT_RE = re.compile(
+    r"\b(build|make|create|develop|spin up|set up)\b", re.IGNORECASE)
+_GOAL_APP_TYPE_RE = re.compile(
+    r"\b(app|application|website|site|tool|game|dashboard|cli|pwa|mobile|"
+    r"program|script|bot|portal|tracker)\b", re.IGNORECASE)
+_GOAL_CAPABILITY_RE = re.compile(
+    r"\b(that|which|allow|allows|show|shows|showing|tell|tells|track|"
+    r"tracks|display|manage|remind|reminds|save|saves|note|notes|"
+    r"calculate|convert|list|play|record|records|sync|syncs|let me|"
+    r"lets me)\b", re.IGNORECASE)
+
+
+def is_actionable_goal(text):
+    """T73 (§23): True when ``text`` is a decisive build request.
+
+    An actionable goal names a build/make/create intent, an app-type noun
+    and at least one capability clause (that/shows/track/...). Greetings,
+    questions, vague asks without capabilities and non-string inputs are
+    False. Pure; never raises.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if not _GOAL_BUILD_INTENT_RE.search(text):
+        return False
+    if not _GOAL_APP_TYPE_RE.search(text):
+        return False
+    return bool(_GOAL_CAPABILITY_RE.search(text))
+
 
 STAGE1_SECTIONS = (
     "Overview",

@@ -421,3 +421,74 @@ def test_rounds_max_ui_cap_and_default_pins():
         {"expansion": {"rounds_max": 12}}) == []
     assert config.validate_runtime_overlay(
         {"expansion": {"rounds_max": -1}}) != []
+
+
+# --- Section G: green-phase coverage drivers ----------------------------------
+
+def test_is_actionable_goal_build_without_app_type():
+    assert ac.is_actionable_goal("help me build something") is False
+
+
+def test_read_vision_md_swallows_os_errors(tmp_path, monkeypatch):
+    (tmp_path / "VISION.md").write_text(VISION_OPEN, encoding="utf-8")
+
+    def boom(*a, **k):
+        raise OSError("boom")
+
+    monkeypatch.setattr(Path, "read_text", boom)
+    assert harness._read_vision_md(tmp_path) == ""
+
+
+def test_budget_degrades_when_vision_parse_raises(monkeypatch):
+    def boom(text):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ac, "vision_ship_criteria", boom)
+    assert harness.compute_dynamic_run_budget(
+        _budget_cfg(), {}, VISION_OPEN) == {
+            "rounds_max": 4, "max_ticket_passes": 3}
+
+
+def test_ship_ready_safe_degrades_on_error(monkeypatch):
+    def boom(text):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ac, "vision_ship_ready", boom)
+    assert harness._vision_ship_ready_safe(VISION_OPEN) is False
+
+
+def test_check_off_degrades_on_io_errors(tmp_path, monkeypatch):
+    (tmp_path / "VISION.md").write_text(VISION_OPEN, encoding="utf-8")
+
+    def boom(*a, **k):
+        raise OSError("boom")
+
+    monkeypatch.setattr(Path, "read_text", boom)
+    assert harness.check_off_vision_criteria(
+        tmp_path, [{"title": "New feature T39 works"}]) == 0
+    monkeypatch.undo()
+    monkeypatch.setattr(harness, "atomic_write", boom)
+    assert harness.check_off_vision_criteria(
+        tmp_path, [{"title": "New feature T39 works"}]) == 0
+    vision = (tmp_path / "VISION.md").read_text(encoding="utf-8")
+    assert "- [ ] New feature T39 works" in vision  # never written
+
+
+def test_check_off_empty_ticket_blob(tmp_path):
+    (tmp_path / "VISION.md").write_text(VISION_OPEN, encoding="utf-8")
+    assert harness.check_off_vision_criteria(tmp_path, []) == 0
+    assert harness.check_off_vision_criteria(tmp_path, ["junk"]) == 0
+    vision = (tmp_path / "VISION.md").read_text(encoding="utf-8")
+    assert vision == VISION_OPEN  # untouched
+
+
+def test_last_user_text_shapes():
+    assert dashboard._last_user_text(None) == ""
+    assert dashboard._last_user_text([]) == ""
+    assert dashboard._last_user_text(
+        [{"role": "assistant", "content": "x"}]) == ""
+    assert dashboard._last_user_text(
+        [{"role": "user", "content": 42}]) == ""
+    assert dashboard._last_user_text(
+        [{"role": "user", "content": "a"},
+         {"role": "user", "content": "b"}]) == "b"
