@@ -368,8 +368,11 @@ def test_docs_sections_and_rows():
 def test_t87_ticket_shape():
     data = json.loads((ROOT / "tasks.json").read_text(encoding="utf-8"))
     tickets = data["tickets"]
-    assert len(tickets) == 87
-    t87 = [t for t in tickets if t["id"] == "T87"][0]
+    # T88: count-independent per the T86 pattern - appending a later
+    # ticket must never break this pin.
+    matches = [t for t in tickets if t.get("id") == "T87"]
+    assert len(matches) == 1
+    t87 = matches[0]
     assert t87["depends_on"] == ["T86"]
     assert "dashboard.py" in t87["scope_files"]
     assert "tests/test_verified_handoff_autostart.py" in t87["scope_files"]
