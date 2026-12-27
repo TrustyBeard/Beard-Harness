@@ -205,19 +205,48 @@ _EXPLICIT_APPROVAL_RES = (
 )
 
 
+# T86 (§36): quoted spans and meta-descriptive framings must not arm the
+# trigger. Paired double quotes and contraction-safe single quotes (the
+# opening quote must not follow a word character, so let's / don't
+# apostrophes never pair) are stripped before matching, and a phrase
+# match is only honoured when the sentence fragment preceding it carries
+# no spec-framing marker - so a spec DISCUSSING "just build it" stays
+# False while a bare "Just build it!" closing the message stays True.
+_QUOTED_DOUBLE_RE = re.compile(r'"[^"\n]*"')
+_QUOTED_SINGLE_RE = re.compile(r"(?<![\w])'[^'\n]*'")
+_META_FRAMING_RE = re.compile(
+    r"\b(?:triggerable\s+by|when\s+i\s+say|when\s+the\s+user\s+says"
+    r"|if\s+i\s+say|phrases\s+like|button\s+for)\b",
+    re.IGNORECASE)
+_META_FRAGMENT_SPLIT_RE = re.compile(r"[.!?;\n]")
+
+
 def has_explicit_build_approval(text):
-    """T80 (§30): True when ``text`` explicitly green-lights the build.
+    """T80 (§30) / T86 (§36): True when ``text`` explicitly green-lights
+    the build.
 
     Recognises the committed go-ahead phrases ("just build it", "build
     on your own", "start building", "go ahead and build", "proceed
     with it") anywhere in the message, case-insensitively and with word
     boundaries, so exploratory questions and past-tense mentions never
-    arm the auto-build trigger. Pure; never raises; non-string input
-    is False.
+    arm the auto-build trigger. T86 tightens the scan: paired quoted
+    spans are stripped first and a match whose preceding sentence
+    fragment carries a meta-descriptive framing ("triggerable by",
+    "when the user says", "if I say", "phrases like", "button for", ...)
+    is skipped, while a genuine standalone go-ahead in a later sentence
+    still counts. Pure; never raises; non-string input is False.
     """
     if not isinstance(text, str) or not text.strip():
         return False
-    return any(rx.search(text) for rx in _EXPLICIT_APPROVAL_RES)
+    stripped = _QUOTED_DOUBLE_RE.sub(" ", text)
+    stripped = _QUOTED_SINGLE_RE.sub(" ", stripped)
+    for rx in _EXPLICIT_APPROVAL_RES:
+        for match in rx.finditer(stripped):
+            fragment = _META_FRAGMENT_SPLIT_RE.split(
+                stripped[:match.start()])[-1]
+            if not _META_FRAMING_RE.search(fragment):
+                return True
+    return False
 
 
 STAGE1_SECTIONS = (
