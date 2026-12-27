@@ -2605,6 +2605,11 @@ def strip_read_request(text):
 # (§14.8) adds the git-ignored VISION.md north-star to the hidden set.
 BLUEPRINT_FILES = ("ARCHITECTURE.md", "tasks.json", "LESSONS.md",
                    "VISION.md")
+# T78 (§28): the persistent Studio transcript archive. Deliberately NOT a
+# blueprint file - publish-commit stays blueprint-only - but the fork
+# .git/info/exclude writer below adds it so forks never track it.
+CHAT_HISTORY_FILE = ".harness_chat_history.json"
+CHAT_HISTORY_MAX_TURNS = 200
 PUBLISH_COMMIT_MESSAGE = "docs: publish validated beard-harness blueprints"
 _UPSTREAM_REMOTE_RE = re.compile(r'\[remote\s+"upstream"\]')
 
@@ -2671,7 +2676,8 @@ def configure_local_blueprint_exclude(target_dir, enabled=True,
             if exclude.is_file() else ""
         (gitdir / "info").mkdir(parents=True, exist_ok=True)
         present = {ln.strip() for ln in existing.splitlines()}
-        added = [name for name in BLUEPRINT_FILES if name not in present]
+        added = [name for name in BLUEPRINT_FILES + (CHAT_HISTORY_FILE,)
+                 if name not in present]
         if added:
             chunk = existing
             if chunk and not chunk.endswith("\n"):
@@ -4070,6 +4076,393 @@ def _existing_suite_collect_ok(cfg, manifest, target, run_cmd, timeout):
     cmd = normalize_verify_cmd(cmd, str(target))
     rc, _out = run_cmd(cmd, str(target), timeout)
     return sorted(rels) if rc == 0 else None
+
+
+# ---------------------------------------------------------------------------
+# T78 (§28): Live plain-English build narration, self-calibrating ETA,
+# cross-project timing baseline, <live_build_status> context block and the
+# persistent Studio chat transcript archive.
+# ---------------------------------------------------------------------------
+
+_ETA_TERMINAL_STATUSES = frozenset({
+    "done", "complete", "completed", "blocked", "failed", "stopped", "idle",
+})
+_ETA_DEFAULT_SEC_PER_TICKET = 300
+_ETA_VISION_CRITERION_SEC = 60
+_ETA_STEP_AWAY_SEC = 1200
+_ETA_HOURS_THRESHOLD_SEC = 5400
+_ETA_BLOCK_BOUND_SEC = 1600
+
+
+def _eta_median(values):
+    """Median of a numeric sample list; None for an empty sample."""
+    nums = sorted(float(v) for v in values)
+    if not nums:
+        return None
+    mid = len(nums) // 2
+    if len(nums) % 2:
+        return nums[mid]
+    return (nums[mid - 1] + nums[mid]) / 2.0
+
+
+def _eta_tasks_counts(directory):
+    """(done, pending, blocked, total, titles, done_titles, pending_titles)
+    from the target tasks.json; zeros for missing/corrupt files."""
+    try:
+        raw = json.loads((Path(directory) / "tasks.json").read_text(
+            encoding="utf-8"))
+    except Exception:
+        return 0, 0, 0, 0, {}, [], []
+    tickets = raw.get("tickets") if isinstance(raw, dict) else raw
+    if not isinstance(tickets, list):
+        return 0, 0, 0, 0, {}, [], []
+    done = pending = blocked = total = 0
+    titles = {}
+    done_titles = []
+    pending_titles = []
+    for ticket in tickets:
+        if not isinstance(ticket, dict):
+            continue
+        total += 1
+        tid = str(ticket.get("id", ""))
+        title = str(ticket.get("title", ""))
+        status = str(ticket.get("status", "")).strip().lower()
+        if tid:
+            titles[tid] = title
+        if status == "done":
+            done += 1
+            if title:
+                done_titles.append((tid, title))
+        elif status == "pending":
+            pending += 1
+            if title:
+                pending_titles.append((tid, title))
+        elif status == "blocked":
+            blocked += 1
+    return done, pending, blocked, total, titles, done_titles, pending_titles
+
+
+def _eta_analytics_samples(directory):
+    """Per-ticket mean elapsed_sec samples from .harness_analytics.json."""
+    try:
+        raw = json.loads((Path(directory) / ".harness_analytics.json")
+                         .read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    samples = []
+    for entry in raw.values():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            elapsed = float(entry.get("elapsed_sec", 0))
+            runs = int(entry.get("runs", 0))
+        except (TypeError, ValueError):
+            continue
+        if runs > 0 and elapsed > 0:
+            samples.append(elapsed / runs)
+    return samples
+
+
+def _eta_vision_unchecked(directory):
+    """Count of unchecked '- [ ]' / '* [ ]' ship-criteria lines."""
+    try:
+        text = (Path(directory) / "VISION.md").read_text(encoding="utf-8")
+    except Exception:
+        return 0
+    return sum(1 for line in text.splitlines()
+               if line.strip().startswith("- [ ]")
+               or line.strip().startswith("* [ ]"))
+
+
+def _eta_label(eta_min, eta_max):
+    """Plain human-unit range label; never vague for long builds."""
+    if eta_max <= _ETA_HOURS_THRESHOLD_SEC:
+        m1 = max(1, int(eta_min / 60.0 + 0.5))
+        m2 = max(m1 + 1, int(eta_max / 60.0 + 0.5))
+        return "~%d–%d minutes" % (m1, m2)
+    h1 = int(eta_min / 360.0 + 0.5) / 10.0
+    h2 = max(h1 + 0.1, int(eta_max / 360.0 + 0.5) / 10.0)
+    h1_text = ("%.1f" % h1).rstrip("0").rstrip(".")
+    h2_text = ("%.1f" % h2).rstrip("0").rstrip(".")
+    return "~%s–%s hours" % (h1_text, h2_text)
+
+
+def load_cross_project_eta_baseline(root=None):
+    """T78 (§28): cross-project hardware timing baseline - numeric only.
+
+    Scans .harness_analytics.json across the harness root and every known
+    project in projects_queue.json, reading only numeric elapsed_sec/runs
+    telemetry and scope_files counts (BASE_ARCHITECTURE.md §4 /
+    HARNESS_ARCHITECTURE.md §5 memory isolation: never copies code,
+    prompts or LESSONS.md text across projects). Pure stdlib, never
+    raises; calibrated once at least 3 ticket samples exist.
+    """
+    root_path = Path(root) if root is not None \
+        else Path(__file__).resolve().parent
+    dirs = [root_path]
+    try:
+        queue = json.loads((root_path / "projects_queue.json")
+                           .read_text(encoding="utf-8"))
+        projects = queue.get("projects") if isinstance(queue, dict) else None
+        if isinstance(projects, list):
+            for entry in projects:
+                if (isinstance(entry, dict)
+                        and isinstance(entry.get("path"), str)):
+                    candidate = Path(entry["path"].strip())
+                    if str(candidate) and candidate.is_dir():
+                        dirs.append(candidate)
+    except Exception:
+        pass
+    seen = set()
+    scanned = []
+    for directory in dirs:
+        key = str(directory)
+        if key not in seen:
+            seen.add(key)
+            if directory.is_dir():
+                scanned.append(directory)
+    samples = []
+    scope_counts = []
+    for directory in scanned:
+        samples.extend(_eta_analytics_samples(directory))
+        try:
+            tasks = json.loads((directory / "tasks.json")
+                               .read_text(encoding="utf-8"))
+            tickets = (tasks.get("tickets")
+                       if isinstance(tasks, dict) else tasks)
+            if isinstance(tickets, list):
+                for ticket in tickets:
+                    if (isinstance(ticket, dict)
+                            and isinstance(ticket.get("scope_files"), list)):
+                        scope_counts.append(len(ticket["scope_files"]))
+        except Exception:
+            pass
+    return {
+        "median_sec_per_ticket": _eta_median(samples),
+        "sample_count": len(samples),
+        "projects_scanned": len(scanned),
+        "calibrated": len(samples) >= 3,
+        "avg_scope_files": (sum(scope_counts) / len(scope_counts)
+                            if scope_counts else None),
+    }
+
+
+def estimate_build_eta(target_dir, root=None):
+    """T78 (§28): self-calibrating build ETA for the remaining scope.
+
+    Reuses .harness_analytics.json per-ticket elapsed_sec medians when
+    available (root then target), blends the cross-project baseline while
+    no ticket has finished yet, and falls back to a scope-size heuristic
+    from pending tickets + unchecked VISION.md ship criteria. Recalibrates
+    on every call, so completed tickets tighten or loosen the estimate
+    live. Pure stdlib, never raises.
+    """
+    root_path = Path(root) if root is not None \
+        else Path(__file__).resolve().parent
+    target_path = Path(target_dir)
+    _done, pending, _blocked, _total, _titles, _done_t, _pend_t = \
+        _eta_tasks_counts(target_path)
+    samples = (_eta_analytics_samples(root_path)
+               + _eta_analytics_samples(target_path))
+    median_sec = None
+    calibrated = False
+    if samples:
+        median_sec = _eta_median(samples)
+        calibrated = True
+    else:
+        baseline = load_cross_project_eta_baseline(root_path)
+        if baseline.get("median_sec_per_ticket") is not None:
+            median_sec = float(baseline["median_sec_per_ticket"])
+            calibrated = bool(baseline.get("calibrated"))
+    if median_sec is not None:
+        eta_min = max(60, int(median_sec * pending * 0.75))
+        eta_max = max(eta_min + 60, int(median_sec * pending * 1.5))
+    else:
+        estimate = (pending * _ETA_DEFAULT_SEC_PER_TICKET
+                    + _eta_vision_unchecked(target_path)
+                    * _ETA_VISION_CRITERION_SEC)
+        if estimate <= 0:
+            estimate = _ETA_DEFAULT_SEC_PER_TICKET
+        eta_min = max(60, estimate // 2)
+        eta_max = max(eta_min + 60, int(estimate * 1.5))
+    step_away = eta_max > _ETA_STEP_AWAY_SEC
+    note = ("Every completed piece is saved automatically—feel free to "
+            "step away; I'll keep building and verifying while you're gone."
+            if step_away else "")
+    return {
+        "eta_min_sec": int(eta_min),
+        "eta_max_sec": int(eta_max),
+        "eta_label": _eta_label(eta_min, eta_max),
+        "calibrated": calibrated,
+        "step_away_recommended": step_away,
+        "step_away_note": note,
+    }
+
+
+def narrate_build_progress(target_dir, root=None):
+    """T78 (§28): plain-English live build narration for the Studio feed.
+
+    Reads the target tasks.json (done/pending/blocked counts + titles) and
+    the .harness_runtime.json current overlay (target first, then root)
+    and returns {active, completed_count, total_count,
+    current_step_plain, milestone_updates, pacing_note, eta}. Pure stdlib,
+    never raises; missing/corrupt files degrade to idle narration.
+    """
+    root_path = Path(root) if root is not None \
+        else Path(__file__).resolve().parent
+    target_path = Path(target_dir)
+    (done, pending, _blocked, total, titles, done_titles,
+     pending_titles) = _eta_tasks_counts(target_path)
+    current = None
+    for base in (target_path, root_path):
+        try:
+            raw = json.loads((base / ".harness_runtime.json")
+                             .read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if (isinstance(raw, dict) and isinstance(raw.get("current"), dict)
+                and raw["current"].get("ticket_id")):
+            current = raw["current"]
+            break
+    active = False
+    if current is not None:
+        status = str(current.get("status", "")).strip().lower()
+        active = status not in _ETA_TERMINAL_STATUSES
+    tid = str(current.get("ticket_id", "")) if current is not None else ""
+    if active:
+        title = sanitize_machine_facts(titles.get(tid, ""))
+        title_text = ('"%s"' % title) if title else (tid or "the next piece")
+        current_step_plain = (
+            "Right now I am building %s (%s) - automated tests are running "
+            "to prove each piece works before we move on." % (title_text, tid))
+    elif pending > 0:
+        next_title = (sanitize_machine_facts(pending_titles[0][1])
+                      if pending_titles else "next in line")
+        current_step_plain = (
+            'The build is paused between pieces - the next planned piece is '
+            '"%s"; automated tests verify every piece as it lands.'
+            % next_title)
+    else:
+        current_step_plain = (
+            "Nothing is being built right now - the workspace is idle and "
+            "ready when you are.")
+    milestone_updates = [
+        'Finished "%s" (%s) - its tests passed and the piece is saved.'
+        % (sanitize_machine_facts(done_title), done_tid)
+        for done_tid, done_title in done_titles[-5:]
+    ]
+    eta = estimate_build_eta(target_dir, root=root)
+    pacing_note = ("Real tested software is built one verified piece at a "
+                   "time—feel free to ask me what I'm working on while it "
+                   "builds.")
+    if eta.get("calibrated") and eta.get("eta_label"):
+        pacing_note += (" Current pace suggests %s remaining."
+                        % eta["eta_label"])
+    return {
+        "active": active,
+        "completed_count": done,
+        "total_count": total,
+        "current_step_plain": current_step_plain,
+        "milestone_updates": milestone_updates,
+        "pacing_note": pacing_note,
+        "eta": eta,
+    }
+
+
+def live_build_context_block(target_dir, root=None):
+    """T78 (§28): bounded <live_build_status> block for Studio chat.
+
+    Renders the narrator's state so the user can ask "What are you doing
+    right now?" mid-build without interrupting the queue; '' when no build
+    is active. Pure stdlib, never raises.
+    """
+    try:
+        if not Path(target_dir).is_dir():
+            return ""
+        data = narrate_build_progress(target_dir, root=root)
+        if not data.get("active"):
+            return ""
+        eta = data.get("eta") or {}
+        lines = ["<live_build_status>",
+                 "Build in progress on this project folder.",
+                 "Current step: " + str(data.get("current_step_plain", "")),
+                 "Progress: %d of %d pieces verified."
+                 % (data.get("completed_count", 0),
+                    data.get("total_count", 0))]
+        if eta.get("eta_label"):
+            lines.append("Time estimate: " + str(eta["eta_label"]))
+        if eta.get("step_away_note"):
+            lines.append(str(eta["step_away_note"]))
+        for milestone in data.get("milestone_updates", [])[-2:]:
+            lines.append("Recently finished: " + str(milestone))
+        lines.append("Answer the user's plain-English questions about the "
+                     "build from this block only; never invent steps that "
+                     "are not listed here.")
+        lines.append("</live_build_status>")
+        text = "\n".join(lines)
+        if len(text) > _ETA_BLOCK_BOUND_SEC:
+            text = (text[:_ETA_BLOCK_BOUND_SEC - 21]
+                    + "\n</live_build_status>")
+        return text
+    except Exception:
+        return ""
+
+
+def save_chat_transcript(target_dir, messages):
+    """T78 (§28): persist the Studio conversation in the target dir.
+
+    Atomic write of .harness_chat_history.json, sanitized via
+    sanitize_machine_facts and bounded to the most recent
+    CHAT_HISTORY_MAX_TURNS turns; the conversation survives page reloads
+    and stays available to models via the read-request protocol. Pure
+    stdlib, never raises; False when nothing valid could be stored.
+    """
+    try:
+        if not isinstance(messages, list) or not messages:
+            return False
+        path = Path(target_dir) / CHAT_HISTORY_FILE
+        if not path.parent.is_dir():
+            return False
+        clean = []
+        for message in messages[-CHAT_HISTORY_MAX_TURNS:]:
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            content = message.get("content")
+            if role not in ("user", "assistant") or not isinstance(content,
+                                                                    str):
+                continue
+            clean.append({"role": role,
+                          "content": sanitize_machine_facts(content)[:4000]})
+        if not clean:
+            return False
+        atomic_write_text(path, json.dumps({"messages": clean}, indent=2))
+        return True
+    except Exception:
+        return False
+
+
+def load_chat_transcript(target_dir):
+    """T78 (§28): the stored transcript, or [] when missing/corrupt."""
+    try:
+        raw = json.loads((Path(target_dir) / CHAT_HISTORY_FILE)
+                         .read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    messages = raw.get("messages") if isinstance(raw, dict) else None
+    if not isinstance(messages, list):
+        return []
+    clean = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if (message.get("role") not in ("user", "assistant")
+                or not isinstance(message.get("content"), str)):
+            continue
+        clean.append({"role": message["role"], "content": message["content"]})
+    return clean[-CHAT_HISTORY_MAX_TURNS:]
 
 
 def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,

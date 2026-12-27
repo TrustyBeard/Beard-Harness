@@ -10,7 +10,7 @@ handoff artifact), and .gitignore coverage. Loopback probes and static
 marker checks only - no server sleeps, no network (§6.5). The frozen
 marker suites (test_dashboard_ui_integrity, test_dashboard_ux,
 test_i18n_and_analytics, test_studio_consensus) stay untouched and
-green; the approve handoff resets via chatHistory.length = 0 so the
+green; the approve handoff snapshots the thread and appends a plain-English divider bubble (T78 §28) so the
 frozen two-occurrence "chatHistory = []" integrity pin stays exact.
 """
 import copy
@@ -147,14 +147,18 @@ def test_consensus_renders_plan_card_and_preamble_stays_frozen():
         r"function renderChat\(\)\s*\{\s*updateConsensusNotice\(\);", script)
 
 
-# --- T50: approve handoff (frozen literal pin stays exact) -----------------------
+# --- T50/T78: approve handoff preserves the thread (divider bubble) -----------
 
 
-def test_approve_plan_snapshots_then_resets_buffer():
+def test_approve_plan_snapshots_then_appends_divider():
     script = _script()
     body = _js_fn("approvePlan")
     assert "chatHistory.slice()" in body
-    assert "chatHistory.length = 0" in body  # NOT the frozen literal
+    # T78 (§28): the visible thread is preserved - a plain-English divider
+    # bubble joins chatHistory instead of wiping it, so builders can scroll
+    # back and keep asking questions mid-build.
+    assert "Scroll up anytime to review our discussion" in body
+    assert "chatHistory.length = 0" not in body
     assert 'setStudioMode("act")' in body
     # The integrity gate pins exactly two "chatHistory = []" occurrences
     # (declaration + clearChat); the handoff must not add a third.

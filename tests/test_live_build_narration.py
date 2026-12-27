@@ -198,6 +198,11 @@ def test_narrate_corrupt_files_never_raise(tmp_path):
     result = ac.narrate_build_progress(str(target), root=str(tmp_path))
     assert result["active"] is False
     assert result["completed_count"] == 0
+    # a list with non-dict tickets degrades ticket-by-ticket
+    (target / "tasks.json").write_text('{"tickets": [42]}', encoding="utf-8")
+    result2 = ac.narrate_build_progress(str(target), root=str(tmp_path))
+    assert result2["total_count"] == 0
+    assert result2["active"] is False
 
 
 def test_narrate_missing_dir_safe(tmp_path):
@@ -418,7 +423,8 @@ def test_baseline_never_raises_on_corrupt_files(tmp_path):
     assert result["projects_scanned"] == 1
     # junk analytics entries and queue entries degrade gracefully
     (tmp_path / ".harness_analytics.json").write_text(json.dumps(
-        {"T1": "junk", "T2": {"runs": 0, "elapsed_sec": 5.0}}),
+        {"T1": "junk", "T2": {"runs": 0, "elapsed_sec": 5.0},
+         "T3": {"runs": "abc", "elapsed_sec": 5.0}}),
         encoding="utf-8")
     (tmp_path / "projects_queue.json").write_text(json.dumps(
         {"projects": [{"name": "gone", "path": str(tmp_path / "gone")},
@@ -427,6 +433,10 @@ def test_baseline_never_raises_on_corrupt_files(tmp_path):
     result2 = ac.load_cross_project_eta_baseline(str(tmp_path))
     assert result2["sample_count"] == 0
     assert result2["projects_scanned"] == 1
+    # a valid-JSON non-mapping analytics file degrades to zero samples
+    (tmp_path / ".harness_analytics.json").write_text("5", encoding="utf-8")
+    result3 = ac.load_cross_project_eta_baseline(str(tmp_path))
+    assert result3["sample_count"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -535,6 +545,15 @@ def test_chat_send_block_helper_never_raises(monkeypatch, tmp_path):
     dashboard.architect_chat_send(
         [{"role": "user", "content": "hi"}],
         role="planner_and_triage", target_path=str(target))
+    sys_prompt = captured["messages"][0]["content"]
+    assert "<live_build_status>" not in sys_prompt
+
+
+def test_chat_send_missing_target_no_block(monkeypatch, tmp_path):
+    captured = _capture_system_prompt(monkeypatch)
+    dashboard.architect_chat_send(
+        [{"role": "user", "content": "hi"}],
+        role="planner_and_triage", target_path=str(tmp_path / "nope"))
     sys_prompt = captured["messages"][0]["content"]
     assert "<live_build_status>" not in sys_prompt
 
@@ -698,6 +717,9 @@ def test_transcript_filters_junk(tmp_path):
     assert ac.load_chat_transcript(str(tmp_path)) == \
         [{"role": "user", "content": "ok"}]
     assert ac.save_chat_transcript(str(tmp_path), []) is False
+    # an all-junk batch stores nothing
+    assert ac.save_chat_transcript(
+        str(tmp_path), [{"role": "boss", "content": "x"}]) is False
 
 
 def test_transcript_load_missing_and_corrupt(tmp_path):

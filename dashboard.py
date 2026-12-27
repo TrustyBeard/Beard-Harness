@@ -118,6 +118,14 @@ QUEUE_FILE = "projects_queue.json"
 _QUEUE_RUNNER_LOCK = Path(__file__).resolve().parent / ".queue_runner.lock"
 _MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
 ANALYTICS_FILENAME = ".harness_analytics.json"
+# T78 (§28): live build narration feed + preserved-chat approve divider.
+_INACTIVE_BUILD_FEED = {"active": False, "completed_count": 0,
+                        "total_count": 0, "current_step_plain": "",
+                        "milestone_updates": [], "pacing_note": "",
+                        "eta": None}
+_APPROVE_DIVIDER = ("Plan approved — building your project now. "
+                    "Scroll up anytime to review our discussion or ask "
+                    "questions below.")
 NEXT_STEP_HEADER = "## Next-Step Upgrade & Polish Prompt"
 
 # §17.3: pure-stdlib localization catalog (en/de/es). Embedded as JSON in
@@ -151,6 +159,7 @@ I18N_CATALOG = {
         "revise_plan": "Revise Plan",
         "approve_plan_reset": "Approve Plan & Reset Context to Build",
         "approval_banner": "Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files",
+        "build_narration_title": "Live build progress",
         "build_files": "2. Build Your Project Files",
         "build_files_sub": "We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.",
         "put_to_work": "3. Put It to Work",
@@ -265,6 +274,7 @@ I18N_CATALOG = {
         "revise_plan": "Plan überarbeiten",
         "approve_plan_reset": "Plan genehmigen & Kontext für den Build zurücksetzen",
         "approval_banner": "Plan genehmigt - Konversationsdetails bereinigt; Build aus destillierter Spezifikation + Live-Dateien",
+        "build_narration_title": "Live Build-Fortschritt",
         "build_files": "2. Projektdateien erstellen",
         "build_files_sub": "Wir machen aus deiner Idee einen Projektplan, eine Aufgabenliste und automatische Tests. Deine vorhandenen Dateien werden zuerst gesichert.",
         "put_to_work": "3. In Betrieb nehmen",
@@ -379,6 +389,7 @@ I18N_CATALOG = {
         "revise_plan": "Revisar el plan",
         "approve_plan_reset": "Aprobar el plan y restablecer el contexto para compilar",
         "approval_banner": "Plan aprobado - ruido de la conversación limpiado; compilación desde la especificación destilada + archivos del espacio de trabajo en vivo",
+        "build_narration_title": "Progreso de la compilación en vivo",
         "build_files": "2. Crear los archivos del proyecto",
         "build_files_sub": "Convertimos tu idea en un plan, una lista de tareas y pruebas automáticas. Tus archivos existentes se respaldan primero.",
         "put_to_work": "3. Ponerlo en marcha",
@@ -1184,6 +1195,22 @@ def _user_profile_context(target_path, goal_text=""):
         return ""
 
 
+def _live_build_context(target_path):
+    """T78 (§28): <live_build_status> block for Studio chat while a build
+    is active on the target folder; '' when no target folder is active or
+    nothing is being built (the frozen target_path=None prompt shape never
+    sees it). Never raises."""
+    if not target_path:
+        return ""
+    try:
+        expanded = os.path.expanduser(str(target_path).strip())
+        if not os.path.isdir(expanded):
+            return ""
+        return _architect_compiler_module.live_build_context_block(expanded)
+    except Exception:
+        return ""
+
+
 def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
@@ -1222,6 +1249,12 @@ def architect_chat_send(messages, role=None, target_path=None):
                                           _last_user_text(messages))
     if profile_block:
         system_prompt = system_prompt + "\n\n" + profile_block
+    # T78 (§28): live build narration rides the Studio system prompt only
+    # when a build is active on the target folder; the frozen
+    # target_path=None prompt shape never sees it.
+    live_block = _live_build_context(target_path)
+    if live_block:
+        system_prompt = system_prompt + "\n\n" + live_block
     # T73 (§23): decisive "just build it" fast-track - an actionable goal
     # with an active target folder locks discovery immediately; the frozen
     # target_path=None prompt shape never sees the clause.
@@ -2301,6 +2334,25 @@ def architect_pre_release_audit(target_path):
     return write_guard.run_pre_release_audit(target_path)
 
 
+def architect_build_feed(target_path):
+    """T78 (§28): live build narration seam (monkeypatch-friendly, never
+    raises).
+
+    The Studio narration poll GETs the build-feed route; this indirection
+    keeps the dashboard -> architect_compiler narration dependency to a
+    single call (§1 charter: modules reach each other through injected
+    seams).
+    """
+    try:
+        expanded = os.path.expanduser(str(target_path).strip()) \
+            if target_path else ""
+        if not expanded or not os.path.isdir(expanded):
+            return dict(_INACTIVE_BUILD_FEED)
+        return _architect_compiler_module.narrate_build_progress(expanded)
+    except Exception:
+        return dict(_INACTIVE_BUILD_FEED)
+
+
 def index_html():
     """The single-page Monitor + Architect Studio app (§5, §8.1, §10.4, §11.4).
 
@@ -2591,6 +2643,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .write-guard-overlay[hidden] { display: none !important; }
 .write-guard-card { max-width: 560px; background: #161b22; border: 1px solid rgba(240, 246, 252, 0.1); border-radius: 14px; padding: 22px 26px; }
 .write-guard-card h3 { margin-top: 0; color: #d29922; }
+.typing-dots { display: inline-block; margin-right: 6px; vertical-align: middle; }
+.typing-dots span { display: inline-block; width: 5px; height: 5px; margin-right: 3px; background: currentColor; border-radius: 50%; animation: typing-bounce 1.2s infinite ease-in-out; }
+.typing-dots span:nth-child(2) { animation-delay: 0.2s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes typing-bounce { 0%, 80%, 100% { transform: scale(0.6); opacity: 0.5; } 40% { transform: scale(1); opacity: 1; } }
+#build-narration-banner .narration-status { font-weight: 600; }
+#build-narration-banner .narration-milestones .msg { margin-top: 4px; }
+@media (prefers-reduced-motion: reduce) { .typing-dots span { animation: none; } }
 </style>
 </head>
 <body>
@@ -2816,6 +2876,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
         </div>
         <div id="consensus-notice" class="status-box" style="display:none">Your architect wrote up the plan. Click Build Project Files to build it, or ask for a plain-language breakdown first.</div>
         <div id="studio-approval-banner" class="status-box" role="status" aria-live="polite" style="display:none" data-i18n="approval_banner">Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files</div>
+        <div id="build-narration-banner" class="status-box" role="status" aria-live="polite" style="display:none"></div>
         <div id="studio-plan-card" class="status-box" style="display:none">
           <h4 data-i18n="plan_card_title">Your Approved Plan</h4>
           <p class="muted" data-i18n="plan_card_goal">What we are building</p>
@@ -2834,7 +2895,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
             <button id="approve-plan-btn" class="primary" data-i18n="approve_plan_reset" onclick="approvePlan()">Approve Plan &amp; Reset Context to Build</button>
           </div>
         </div>
-        <div id="chat-thinking" class="muted" style="display:none">Thinking...</div>
+        <div id="chat-thinking" class="muted" role="status" aria-live="polite" style="display:none"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Thinking...</div>
         <div class="field">
           <label for="chat-role">Helper</label>
           <select id="chat-role" title="Model Role routing"></select>
@@ -3897,17 +3958,14 @@ function doClearChat() {
 function approvePlan() {
   if (!chatHistory.length) return;
   approvedPlanMessages = chatHistory.slice();
-  chatHistory.length = 0;
+  chatHistory.push({role: "assistant", content: "Plan approved — building your project now. Scroll up anytime to review our discussion or ask questions below."});
   setStudioMode("act");
   var banner = document.getElementById("studio-approval-banner");
   if (banner) banner.style.display = "";
   var card = document.getElementById("studio-plan-card");
   if (card) card.style.display = "none";
   updateConsensusNotice();
-  var box = document.getElementById("chat-messages");
-  if (box) {
-    box.innerHTML = "<div class=\"msg msg-assistant\"><div class=\"msg-role\">Systems Architect</div>Plan approved - building your project files in an isolated worktree now.</div>";
-  }
+  renderChat();
   approveAndBuild();
 }
 
@@ -3949,6 +4007,64 @@ function revisePlan() {
   setStudioMode("plan");
   var input = document.getElementById("chat-input");
   if (input) input.focus();
+}
+
+let narrationSeenKeys = {};
+let narrationPollTimer = null;
+async function refreshBuildNarration() {
+  const targetInput = document.getElementById("compile-target");
+  const banner = document.getElementById("build-narration-banner");
+  if (!targetInput || !banner) return;
+  const target = targetInput.value.trim();
+  if (!target) { banner.style.display = "none"; return; }
+  let data;
+  try {
+    const resp = await fetch("/api/architect/build-feed?target_path=" + encodeURIComponent(target));
+    if (!resp.ok) return;
+    data = await resp.json();
+  } catch (e) { return; }
+  if (!data || !data.active) { banner.style.display = "none"; return; }
+  banner.style.display = "";
+  let status = banner.querySelector(".narration-status");
+  if (!status) {
+    status = document.createElement("div");
+    status.className = "narration-status";
+    banner.appendChild(status);
+  }
+  const eta = data.eta || {};
+  const etaText = eta.eta_label ? " (" + eta.eta_label + ")" : "";
+  status.textContent = uiText("build_narration_title") + ": " + String(data.current_step_plain || "") + etaText;
+  let list = banner.querySelector(".narration-milestones");
+  if (!list) {
+    list = document.createElement("div");
+    list.className = "narration-milestones";
+    banner.appendChild(list);
+  }
+  const updates = data.milestone_updates || [];
+  for (let i = 0; i < updates.length; i++) {
+    const key = String(updates[i]);
+    if (narrationSeenKeys[key]) continue;
+    narrationSeenKeys[key] = true;
+    const row = document.createElement("div");
+    row.className = "msg msg-assistant";
+    row.textContent = key;
+    list.appendChild(row);
+  }
+  let note = banner.querySelector(".narration-note");
+  if (eta.step_away_recommended && eta.step_away_note) {
+    if (!note) {
+      note = document.createElement("div");
+      note.className = "narration-note muted";
+      banner.appendChild(note);
+    }
+    note.textContent = eta.step_away_note;
+  } else if (note) {
+    note.textContent = "";
+  }
+}
+function startBuildNarrationPoll() {
+  if (narrationPollTimer) return;
+  narrationPollTimer = setInterval(refreshBuildNarration, 3000);
 }
 
 async function sendChat() {
@@ -4220,6 +4336,7 @@ async function loadAll() {
 initLanguage();
 loadAll();
 setInterval(function () { loadState(); }, 5000);
+startBuildNarrationPoll();
 
 // ---- GUI Tester (visual QA) + write-guard warning modal (section 15) ----
 let visualQaTimer = null;
@@ -4608,6 +4725,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             })
             return
         root = getattr(self.server, "root_dir", Path.cwd())
+        if path == "/api/architect/build-feed":
+            qs = parse_qs(parsed.query)
+            raw_target = (qs.get("target_path") or [""])[0].strip()
+            self._send_json(200, architect_build_feed(raw_target or str(root)))
+            return
         if path == "/api/health-score":
             qs = parse_qs(parsed.query)
             raw_target = (qs.get("target") or [str(root)])[0]
@@ -4761,6 +4883,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, architect_pre_release_audit(
                 target.strip()))
             return
+        if path == "/api/architect/build-feed":
+            self._send_json(405, {"error": "method not allowed",
+                                  "method": self.command,
+                                  "path": path,
+                                  "status": 405})
+            return
         if path == "/api/runtime":
             root = getattr(self.server, "root_dir", Path.cwd())
             payload = self._read_json_body()
@@ -4835,6 +4963,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
+            reply_text = reply.get("reply") if isinstance(reply, dict) else reply
+            if isinstance(target_path, str) and target_path.strip():
+                _architect_compiler_module.save_chat_transcript(
+                    target_path.strip(),
+                    list(payload["messages"])
+                    + [{"role": "assistant", "content": str(reply_text)}])
             if isinstance(reply, dict) and "reply" in reply:
                 self._send_json(200, reply)
             else:
@@ -4943,6 +5077,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
+            _approve_target = str(
+                payload.get("target_path") or "").strip() \
+                if isinstance(payload, dict) else ""
+            if _approve_target:
+                _architect_compiler_module.save_chat_transcript(
+                    _approve_target,
+                    _architect_compiler_module.load_chat_transcript(
+                        _approve_target)
+                    + [{"role": "assistant", "content": _APPROVE_DIVIDER}])
             self._send_json(200, result)
             return
         if path == "/api/architect/publish-blueprints":

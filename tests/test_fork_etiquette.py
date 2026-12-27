@@ -93,7 +93,10 @@ def test_exclude_idempotent_and_preserves_existing(tmp_path):
     (info / "exclude").write_text("# my local notes\n*.tmp\n", encoding="utf-8")
     first = ac.configure_local_blueprint_exclude(str(root))
     assert first["ok"] is True and first["configured"] is True
-    assert sorted(first["added"]) == sorted(BLUEPRINTS)
+    # T78 (§28): the exclude writer also hides the transcript archive,
+    # while the BLUEPRINT_FILES tuple itself stays publish-safe.
+    assert sorted(first["added"]) == sorted(
+        BLUEPRINTS + (".harness_chat_history.json",))
     second = ac.configure_local_blueprint_exclude(str(root))
     assert second["added"] == []  # idempotent - nothing new to add
     lines = (root / ".git" / "info" / "exclude").read_text(
