@@ -182,6 +182,11 @@ def test_extract_first_parseable_span_wins():
     assert ac.extract_fenced_json(text) == {"k": 6}
 
 
+def test_extract_balanced_scan_handles_escaped_quotes():
+    text = 'note {"msg": "say \\"hi\\""} end'
+    assert ac.extract_fenced_json(text) == {"msg": 'say "hi"'}
+
+
 def test_extract_non_string_is_none():
     assert ac.extract_fenced_json(42) is None
     assert ac.extract_fenced_json(None) is None
@@ -197,8 +202,9 @@ def test_extract_json_fence_stays_terminal():
 # --- B. One-shot Stage-2 format-repair retry (T79 §29) -----------------------
 
 def test_stage2_repair_retry_succeeds(tmp_path):
-    replies = stage_replies()
-    replies[1] = md_fence("{not json", lang="json")
+    replies = [md_fence(ARCH_MD), md_fence("{not json", lang="json"),
+               md_fence(json.dumps(make_manifest()), lang="json"),
+               file_block("tests/test_demo.py", CLEAN_TEST_SRC)]
     ok, manifest, errors, written, chat, target = _compile(
         tmp_path, FakeChat(replies), transcript="idea")
     assert ok is True, errors
@@ -211,8 +217,9 @@ def test_stage2_repair_retry_succeeds(tmp_path):
 def test_stage2_repair_on_invalid_manifest(tmp_path):
     bad = make_manifest()
     bad["tickets"][1]["scope_files"] = ["core.py", "tests/test_demo.py"]
-    replies = stage_replies()
-    replies[1] = md_fence(json.dumps(bad), lang="json")
+    replies = [md_fence(ARCH_MD), md_fence(json.dumps(bad), lang="json"),
+               md_fence(json.dumps(make_manifest()), lang="json"),
+               file_block("tests/test_demo.py", CLEAN_TEST_SRC)]
     ok, manifest, errors, written, chat, target = _compile(
         tmp_path, FakeChat(replies), transcript="idea")
     assert ok is True, errors
@@ -238,8 +245,9 @@ def test_stage2_retry_seam_exception_is_best_effort(tmp_path):
         tmp_path, FakeChat(replies), transcript="idea")
     assert ok is False
     assert errors[0].startswith("stage 2")
-    # the exhausted-script IndexError is absorbed by the repair guard
-    assert len(chat.prompts) == 2
+    # the retry IS sent; the exhausted-script IndexError is absorbed by
+    # the repair guard (stage 1 + stage 2 initial + retry)
+    assert len(chat.prompts) == 3
 
 
 def test_stage2_retry_adopts_only_clean_manifests(tmp_path):
@@ -501,6 +509,32 @@ def test_reject_log_stage3_offenders(tmp_path):
     assert len(entries) == 1
     assert entries[0]["stage"] == "stage 3"
     assert "sleep" in entries[0]["reason"]
+
+
+def test_reject_log_stage3_retry_blocks_adopted(tmp_path):
+    replies = [md_fence(ARCH_MD),
+               md_fence(json.dumps(make_manifest()), lang="json"),
+               "no blocks here",
+               file_block("tests/test_demo.py", CLEAN_TEST_SRC)]
+    chat = FakeChat(replies)
+    ok, _, errors, _, _, target = _compile(tmp_path, chat, transcript="idea")
+    assert ok is True, errors
+    entries = _reject_log(target)
+    assert len(entries) == 1  # only the initial no-blocks reject logged
+
+
+def test_reject_log_stage3_retry_still_offending(tmp_path):
+    bad = file_block("tests/test_bad.py",
+                     "import time\n\n\ndef test_a():\n    time.sleep(1)\n")
+    replies = [md_fence(ARCH_MD),
+               md_fence(json.dumps(make_manifest()), lang="json"), bad, bad]
+    chat = FakeChat(replies)
+    ok, _, errors, _, _, target = _compile(tmp_path, chat, transcript="idea")
+    assert ok is False
+    entries = _reject_log(target)
+    assert len(entries) == 2
+    assert "sleep" in entries[0]["reason"]
+    assert "sleep" in entries[1]["reason"]
 
 
 def test_reject_log_stage3_collect_failure(tmp_path):

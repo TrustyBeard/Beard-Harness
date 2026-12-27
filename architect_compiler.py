@@ -1281,15 +1281,83 @@ def extract_architecture_md(raw):
     return None, False
 
 
+# T79 (§29): <think>...</think> reasoning blocks (an unclosed opener
+# consumes the rest of the reply) are stripped before any extraction.
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_OPEN_RE = re.compile(r"<think>.*", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_think_blocks(text):
+    """T79 (§29): drop reasoning blocks from a model reply (only ever
+    called with str input - extract_fenced_json guards the type)."""
+    cleaned = _THINK_BLOCK_RE.sub(" ", text)
+    return _THINK_OPEN_RE.sub(" ", cleaned)
+
+
+def _balanced_json_spans(text):
+    """Yield the outermost balanced {...}/[...] spans of ``text`` in order
+    (string/escape-aware depth counting - T79 §29)."""
+    depth = 0
+    start = -1
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char in "}]":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    yield text[start:index + 1]
+                    start = -1
+
+
 def extract_fenced_json(text):
-    block = extract_fenced_block(text, "json")
-    if block is None:
+    """Resilient manifest extraction (T79, §29).
+
+    <think> reasoning is stripped first; the ```json fence stays
+    authoritative (a dict when it parses to one, None otherwise - the
+    frozen T13 contract); when no json fence exists the reply falls back
+    to any fenced block and then to the outermost balanced JSON spans.
+    The public contract is unchanged: a JSON object or None (arrays are
+    never returned)."""
+    if not isinstance(text, str):
         return None
-    try:
-        data = json.loads(block)
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
+    cleaned = _strip_think_blocks(text)
+    block = extract_fenced_block(cleaned, "json")
+    if block is not None:
+        try:
+            data = json.loads(block)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+    for match in _FENCE_RE.finditer(cleaned):
+        try:
+            data = json.loads(match.group(2))
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    for span in _balanced_json_spans(cleaned):
+        try:
+            data = json.loads(span)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def extract_file_blocks(text):
@@ -4465,6 +4533,76 @@ def load_chat_transcript(target_dir):
     return clean[-CHAT_HISTORY_MAX_TURNS:]
 
 
+# ---------------------------------------------------------------------------
+# T79 (§29): Stage-2 context distilling, the one-shot Stage-2 format-repair
+# retry prompt & the rejected-reply diagnostics log.
+# ---------------------------------------------------------------------------
+
+_STAGE_REJECT_LOG_MAX_LINES = 200
+_STAGE_REJECT_CLIP_HEAD = 150
+_STAGE_REJECT_CLIP_TAIL = 150
+_STAGE_DISTILL_MAX_CHARS = 12000
+_STAGE_DISTILL_TAIL = 3000
+
+STAGE2_REPAIR_NOTE = (
+    "\n\nREPAIR NOTE: your previous Stage-2 reply did not produce a single "
+    "valid ```json fenced manifest block. Output ONLY one ```json fenced "
+    "block containing the tasks.json manifest object - no prose, no "
+    "reasoning, no <think> blocks.")
+
+
+def _bounded_plan_text(transcript):
+    """T79 (§29): the bounded build-spec payload for the Stage 1/2 prompts.
+
+    ``distill_approved_plan`` output is clipped to
+    ``_STAGE_DISTILL_MAX_CHARS`` (head keeps Goal/Requirements, tail keeps
+    the verbatim Agreed Specification, the boa clip separator accounted
+    for in the exact budget); an empty distill - junk or zero-transcript
+    callers - falls back to the raw transcript so the frozen adopt/
+    empty-transcript prompt shape stays byte-identical. Never raises."""
+    try:
+        distilled = distill_approved_plan(transcript)
+    except Exception:
+        distilled = ""
+    if not (isinstance(distilled, str) and distilled.strip()):
+        return transcript
+    if len(distilled) <= _STAGE_DISTILL_MAX_CHARS:
+        return distilled
+    head = (_STAGE_DISTILL_MAX_CHARS - _STAGE_DISTILL_TAIL
+            - len(boa.MIDDLE_SEPARATOR))
+    return boa.clip(distilled, head, _STAGE_DISTILL_TAIL)
+
+
+def _log_stage_reject(target, stage, reason, reply) -> None:
+    """T79 (§29): persist one sanitized JSONL diagnostic line for a
+    rejected model reply under ``<target>/.harness_backups/
+    stage_reject.log`` (gitignored via the .harness_backups/ pattern).
+
+    Bounded to the last ``_STAGE_REJECT_LOG_MAX_LINES`` lines, appended
+    atomically (atomic_write_text) and wrapped in a blanket never-raise
+    guard - a diagnostics failure must never break the compile."""
+    try:
+        log_path = Path(target) / ".harness_backups" / "stage_reject.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        previous = ""
+        if log_path.is_file():
+            previous = log_path.read_text(encoding="utf-8")
+        entry = json.dumps(
+            {"ts": _stamp(), "stage": stage,
+             "reason": boa.clip(str(reason), _STAGE_REJECT_CLIP_HEAD,
+                                _STAGE_REJECT_CLIP_TAIL),
+             "excerpt": boa.clip(
+                 sanitize_machine_facts(str(reply)),
+                 _STAGE_REJECT_CLIP_HEAD, _STAGE_REJECT_CLIP_TAIL)},
+            ensure_ascii=False)
+        lines = [ln for ln in previous.splitlines() if ln.strip()]
+        lines.append(entry)
+        atomic_write_text(log_path, "\n".join(
+            lines[-_STAGE_REJECT_LOG_MAX_LINES:]) + "\n")
+    except Exception:
+        pass  # diagnostics never break the compile
+
+
 def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                     existing_context=None, custom_architecture=None,
                     layers=None, extra_blocks=""):
@@ -4507,12 +4645,18 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     ui_design_spec = synthesize_ui_design_spec(
         _transcript_goal_text(transcript), load_vision_md(target_dir),
         implicit_needs=implicit_needs) or {}
+    # T79 (§29): the bounded distilled build spec rides the Stage 1/2
+    # prompts instead of the raw multi-turn transcript (which can balloon
+    # past 170k tokens once workspace files were read during chat); goal
+    # derivation above keeps the raw transcript, and an empty distill
+    # falls back to the raw transcript (frozen adopt/empty shape).
+    plan_text = _bounded_plan_text(transcript)
 
     # Stage 1 - ARCHITECTURE.md (T48: nested-fence-aware extraction; a
     # truncated reply never reaches the validator - plain-English guidance
     # instead of a raw section dump).
     raw = _chat(build_architecture_prompt(
-        transcript, existing_context=existing_context, layers=layers,
+        plan_text, existing_context=existing_context, layers=layers,
         implicit_needs=implicit_needs, ui_design_spec=ui_design_spec,
         extra_blocks=extra_blocks))
     arch, truncated = extract_architecture_md(raw)
@@ -4520,12 +4664,17 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     if isinstance(existing_context, dict):
         existing_md = str(existing_context.get("architecture_md") or "")
     if arch is None:
+        _log_stage_reject(target, "stage 1",
+                          "reply contained no markdown block or section "
+                          "headings", raw)
         return (False, None,
                 ["stage 1: the model's reply did not contain the required "
                  "```markdown block or '## ' section headings. Try "
                  "building again, or simplify the spec so the model can "
                  "return the document in one fenced block."], written)
     if truncated:
+        _log_stage_reject(target, "stage 1",
+                          "reply was truncated before completion", raw)
         return (False, None,
                 ["stage 1: the model's response was cut off before it could "
                  "finish. Try a smaller spec, or raise the output limit "
@@ -4541,17 +4690,22 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         merged = merge_architecture_amendments(existing_md, arch)
         if not validate_architecture_md(merged):
             arch, arch_errors = merged, []
+    section_logged = False
     if _missing_section_only(arch_errors):
         # T56 (§14.10): one automatic heading-repair retry - name the
         # exact missing sections and re-ask; the retry replaces the
         # document only when it validates cleanly. Empty/mixed errors are
         # content issues and never retry.
+        # T79 (§29): the rejected reply logs at the trigger, and a failed
+        # repair reply logs its own entry.
+        _log_stage_reject(target, "stage 1", "; ".join(arch_errors), raw)
+        section_logged = True
         missing = [e[len(_MISSING_SECTION_PREFIX):-1]
                    for e in arch_errors
                    if e.startswith(_MISSING_SECTION_PREFIX)]
         repair_prompt = (
             build_architecture_prompt(
-                transcript, existing_context=existing_context,
+                plan_text, existing_context=existing_context,
                 layers=layers, implicit_needs=implicit_needs,
                 ui_design_spec=ui_design_spec,
                 extra_blocks=extra_blocks)
@@ -4571,7 +4725,16 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                 retry_errors = validate_architecture_md(arch2)
                 if not retry_errors:
                     arch, arch_errors = arch2, []
+                else:
+                    _log_stage_reject(target, "stage 1",
+                                      "; ".join(retry_errors), raw2)
+            else:
+                _log_stage_reject(target, "stage 1",
+                                  "repair reply was unusable", raw2)
     if arch_errors:
+        if not section_logged:
+            _log_stage_reject(target, "stage 1", "; ".join(arch_errors),
+                              raw)
         return (False, None,
                 [f"stage 1: {e}" for e in arch_errors]
                 + ["stage 1: the document arrived complete but some required "
@@ -4586,22 +4749,62 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         arch.rstrip("\n") + "\n", encoding="utf-8")
     written.append("ARCHITECTURE.md")
 
-    # Stage 2 - tasks.json
-    raw = _chat(build_tasks_prompt(
-        arch, transcript, existing_context=existing_context,
+    # Stage 2 - tasks.json (T79 §29: the bounded distilled spec rides the
+    # prompt; a rejected reply gets exactly one format-repair retry before
+    # the stage error surfaces, and every rejected reply is logged).
+    tasks_prompt = build_tasks_prompt(
+        arch, plan_text, existing_context=existing_context,
         layers=layers, implicit_needs=implicit_needs,
-        ui_design_spec=ui_design_spec, test_cap=_ticket_test_cap(cfg)))
+        ui_design_spec=ui_design_spec, test_cap=_ticket_test_cap(cfg))
+    raw = _chat(tasks_prompt)
     manifest = extract_fenced_json(raw)
+    manifest_errors = []
     if manifest is None:
-        return (False, None,
-                ["stage 2: model reply contains no valid ```json block"], written)
-    # T72 (§22): id collisions never revert stage 2 - invalid/duplicate
-    # model ids are reassigned before the validators run.
-    manifest = config.normalize_manifest_ticket_ids(
-        manifest, existing_ids=_manifest_prior_ids(existing_context))
-    manifest_errors = validate_project_manifest(manifest)
-    if manifest_errors:
-        return False, None, [f"stage 2: {e}" for e in manifest_errors], written
+        _log_stage_reject(target, "stage 2",
+                          "reply contained no valid json manifest object",
+                          raw)
+    if manifest is not None:
+        # T72 (§22): id collisions never revert stage 2 - invalid/duplicate
+        # model ids are reassigned before the validators run.
+        manifest = config.normalize_manifest_ticket_ids(
+            manifest, existing_ids=_manifest_prior_ids(existing_context))
+        manifest_errors = validate_project_manifest(manifest)
+        if manifest_errors:
+            _log_stage_reject(target, "stage 2",
+                              "; ".join(manifest_errors), raw)
+    if manifest is None or manifest_errors:
+        # T79 (§29): one bounded format-repair retry - mirroring the T56
+        # heading repair and the T64 stage-3 repair - spelling the output
+        # contract out; the retry replaces the result only when it
+        # validates cleanly.
+        try:
+            raw2 = _chat(tasks_prompt + STAGE2_REPAIR_NOTE)
+        except Exception:
+            raw2 = None  # best-effort: a seam failure degrades to the
+            # original stage-2 errors instead of crashing the compile.
+        if raw2 is not None:
+            retry_manifest = extract_fenced_json(raw2)
+            if retry_manifest is None:
+                _log_stage_reject(target, "stage 2",
+                                  "reply contained no valid json manifest "
+                                  "object", raw2)
+            else:
+                retry_manifest = config.normalize_manifest_ticket_ids(
+                    retry_manifest,
+                    existing_ids=_manifest_prior_ids(existing_context))
+                retry_errors = validate_project_manifest(retry_manifest)
+                if retry_errors:
+                    _log_stage_reject(target, "stage 2",
+                                      "; ".join(retry_errors), raw2)
+                else:
+                    manifest, manifest_errors = retry_manifest, []
+        if manifest is None:
+            return (False, None,
+                    ["stage 2: model reply contains no valid ```json block"],
+                    written)
+        if manifest_errors:
+            return (False, None,
+                    [f"stage 2: {e}" for e in manifest_errors], written)
     _atomic_write_json(target / "tasks.json", manifest)
     written.append("tasks.json")
 
@@ -4611,6 +4814,7 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         implicit_needs=implicit_needs, ui_design_spec=ui_design_spec,
         test_cap=_ticket_test_cap(cfg))
     raw = _chat(tests_prompt)
+    last_raw = raw
     blocks = extract_file_blocks(raw)
     if not blocks:
         # T64 (§14.17): one-shot format-repair retry - mirroring the T56
@@ -4618,6 +4822,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         # markdown fences instead of <file path="tests/..."> XML blocks
         # gets exactly one corrective re-ask with the output contract
         # spelled out verbatim.
+        _log_stage_reject(target, "stage 3",
+                          "reply contained no <file path=...> blocks", raw)
         repair_prompt = (
             tests_prompt
             + "\n\nREPAIR NOTE: your previous Stage-3 reply contained no "
@@ -4630,7 +4836,14 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
             raw2 = None  # best-effort: a seam failure degrades to the
             # original stage-3 errors instead of crashing the compile.
         if raw2 is not None:
-            blocks = extract_file_blocks(raw2)
+            retry_blocks = extract_file_blocks(raw2)
+            if retry_blocks:
+                blocks = retry_blocks
+                last_raw = raw2
+            else:
+                _log_stage_reject(target, "stage 3",
+                                  "repair reply contained no <file "
+                                  "path=...> blocks", raw2)
     if not blocks and existing_context:
         # T64 (§14.17): existing-tests continuation fallback - when
         # continuing an existing project and Stage 3 still produced no
@@ -4652,6 +4865,12 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                     for rel, content in blocks.items()}
     offenders = {rel: errs for rel, errs in block_errors.items() if errs}
     if offenders:
+        _log_stage_reject(
+            target, "stage 3",
+            "; ".join("%s: %s" % (rel, err)
+                      for rel, errs in sorted(offenders.items())
+                      for err in errs),
+            last_raw)
         repair_lines = "\n".join(
             "- %s: %s" % (rel, "; ".join(errs))
             for rel, errs in sorted(offenders.items()))
@@ -4677,6 +4896,11 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                     if not retry_errors:
                         blocks[rel] = content2
                         del block_errors[rel]
+                    else:
+                        _log_stage_reject(
+                            target, "stage 3",
+                            "%s: %s" % (rel, "; ".join(retry_errors)),
+                            raw2)
     stage3_written = []
     for rel, content in blocks.items():
         source_errors = block_errors.get(rel) or []
@@ -4708,6 +4932,9 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
             errors.append(
                 f"stage 3: pytest --collect-only failed (rc={rc}): "
                 + out.strip()[-400:])
+            _log_stage_reject(target, "stage 3",
+                              f"pytest --collect-only failed (rc={rc})",
+                              last_raw)
             return False, manifest, errors, written
     if errors:
         return False, manifest, errors, written
