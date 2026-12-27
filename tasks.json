@@ -1502,13 +1502,13 @@
     {
       "id": "T72",
       "title": "automatic ticket-id normalization for compiler-emitted manifests",
-      "status": "pending",
+      "status": "done",
       "depends_on": ["T71"],
       "scope_files": ["config.py", "architect_compiler.py", "ARCHITECTURE.md", "HARNESS_ARCHITECTURE.md", "tasks.json", "tests/test_ticket_id_normalization.py"],
       "spec_refs": ["ARCHITECTURE.md §22", "HARNESS_ARCHITECTURE.md §31"],
       "notes": "TWO-STEP TDD ticket; RED suite tests/test_ticket_id_normalization.py (15 tests, sections A-C): A pure helper config.normalize_manifest_ticket_ids(manifest, existing_ids=None) - detects pattern-invalid (^T\\d+$), in-batch duplicate and non-string ids, reassigns them to the next sequential T<N> from max(existing ∪ batch valid numbers) + 1 in array order, rewrites (and first-occurrence-dedupes) depends_on references to renamed ids, never mutates the input, never raises, passes non-dict/tickets-shape inputs through for the validators to report; B compile_project stage-2 wiring - invalid/duplicate model ids are normalized BEFORE validate_project_manifest so stage 2 never reverts on id collisions, existing_context tasks_json ids set the replacement baseline, a fully valid manifest stays byte-stable; C adopt_existing_project (via compile_project_continuation) + expand_architecture_scope wiring - merged manifests keep unique valid ids beyond the existing sequence. Docs: ARCHITECTURE.md §22 + §1 rows; HARNESS_ARCHITECTURE.md §31.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_ticket_id_normalization.py -q",
-      "result": ""
+      "result": "T72 green. config.py: normalize_manifest_ticket_ids(manifest, existing_ids=None) - pure (fresh manifest, input never mutated, never raises); pattern-invalid (^T\\d+$), in-batch-duplicate and non-string ids reassigned to sequential T<N> from max(existing_ids ∪ batch valid numbers) + 1 in array order; depends_on references to renamed ids rewritten to the first replacement (first-occurrence dedupe); ids kept by an earlier twin never rewritten; non-string deps entries and non-list deps pass through; non-dict manifests / bad tickets shapes pass through for the validators; a fully valid manifest is byte-stable. architect_compiler.py: _manifest_prior_ids(existing_context) baseline helper; compile_project Stage 2 normalizes before validate_project_manifest (id collisions never revert a compile; covers compile_project_continuation and adopt_existing_project); expand_architecture_scope normalizes before _merge_manifest (merged manifests stay unique beyond the existing sequence). Docs: ARCHITECTURE §1 rows (config/architect_compiler) + §22; HARNESS §31. Suite: tests/test_ticket_id_normalization.py (17 tests, sections A-D incl. green-phase coverage drivers); native trace coverage: 100% of 67 added executable lines; frozen sweep 509 passed; full suite 1316 passed / 0 failed / 0 skipped."
     }
   ]
 }

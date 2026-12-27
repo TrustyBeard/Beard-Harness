@@ -447,6 +447,74 @@ def validate_manifest(manifest, allow_subticket_suffix=False):
     return errs
 
 
+def normalize_manifest_ticket_ids(manifest, existing_ids=None):
+    """T72 (§22): reassign invalid/duplicate ticket ids so id collisions
+    never fail validate_manifest.
+
+    Pure: a fresh manifest comes back and the input is never mutated. A
+    ticket whose id is not a ^T\\d+$ string, or that repeats an earlier
+    batch id, is reassigned to the next sequential T<N> starting at
+    max(existing_ids ∪ batch valid numbers) + 1 in array order. depends_on
+    references to a renamed id are rewritten to its first replacement
+    (first-occurrence dedupe); an id kept by an earlier twin is never
+    rewritten, and non-string deps entries pass through untouched.
+    Non-dict manifests and bad tickets shapes pass through for the
+    validators to report. Never raises.
+    """
+    if not isinstance(manifest, dict):
+        return manifest
+    tickets = manifest.get("tickets")
+    if not isinstance(tickets, list):
+        return manifest
+    numbers = set()
+    for tid in (existing_ids or ()):
+        if isinstance(tid, str) and TICKET_ID_RE.fullmatch(tid):
+            numbers.add(int(tid[1:]))
+    out_tickets = []
+    kept = set()
+    renames = []  # (index in out_tickets, old id string or None)
+    for t in tickets:
+        if not isinstance(t, dict):
+            out_tickets.append(t)
+            continue
+        tid = t.get("id")
+        if isinstance(tid, str) and TICKET_ID_RE.fullmatch(tid):
+            numbers.add(int(tid[1:]))
+            if tid in kept:
+                renames.append((len(out_tickets), tid))
+            else:
+                kept.add(tid)
+            out_tickets.append(dict(t))
+        else:
+            renames.append((len(out_tickets),
+                            tid if isinstance(tid, str) else None))
+            out_tickets.append(dict(t))
+    mapping = {}
+    next_num = max(numbers, default=0) + 1
+    for idx, old in renames:
+        new = "T%d" % next_num
+        next_num += 1
+        if isinstance(old, str) and old not in kept:
+            mapping.setdefault(old, new)
+        out_tickets[idx]["id"] = new
+    if mapping:
+        for t in out_tickets:
+            deps = t.get("depends_on") if isinstance(t, dict) else None
+            if not isinstance(deps, list):
+                continue
+            if not any(isinstance(d, str) and d in mapping for d in deps):
+                continue
+            rewritten = []
+            for d in deps:
+                nd = mapping.get(d, d) if isinstance(d, str) else d
+                if nd not in rewritten:
+                    rewritten.append(nd)
+            t["depends_on"] = rewritten
+    out = dict(manifest)
+    out["tickets"] = out_tickets
+    return out
+
+
 RUNTIME_FILE = ".harness_runtime.json"
 
 

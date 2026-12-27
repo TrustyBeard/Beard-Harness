@@ -329,3 +329,28 @@ def test_adopt_normalizes_beyond_existing_sequence(tmp_path, monkeypatch):
     # baseline max{1,2 (existing), 4 (batch)} -> the replacement starts at T5
     assert "T4" in ids and "T5" in ids
     assert ac.validate_project_manifest(data) == []
+
+
+# --- Section D: green-phase coverage drivers ----------------------------------
+
+def test_normalize_mixed_batch_and_odd_deps_shapes():
+    odd = _ticket("T5", scope="mod4.py")
+    odd["depends_on"] = "not-a-list"
+    m = _manifest([_ticket("T9a", deps=("T1", "T9a", 7), scope="mod2.py"),
+                   "junk-entry", _ticket("T1", scope="mod3.py"), odd])
+    out = config.normalize_manifest_ticket_ids(m)
+    # batch valid numbers {1, 5} -> T9a renumbers to T6; the depends_on
+    # reference follows it, the non-string entry passes through untouched
+    assert out["tickets"][0]["id"] == "T6"
+    assert out["tickets"][0]["depends_on"] == ["T1", "T6", 7]
+    assert out["tickets"][1] == "junk-entry"   # non-dict entry untouched
+    assert out["tickets"][3]["depends_on"] == "not-a-list"  # non-list kept
+
+
+def test_manifest_prior_ids_shapes():
+    assert ac._manifest_prior_ids(None) is None
+    assert ac._manifest_prior_ids({}) is None
+    assert ac._manifest_prior_ids({"tasks_json": "junk"}) is None
+    assert ac._manifest_prior_ids({"tasks_json": {"tickets": []}}) is None
+    assert ac._manifest_prior_ids(
+        {"tasks_json": {"tickets": [{"id": "T3"}, "junk"]}}) == ["T3"]
