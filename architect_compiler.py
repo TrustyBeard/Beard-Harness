@@ -3979,6 +3979,40 @@ def append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False
     return {"projects": data["projects"], "duplicate": duplicate}
 
 
+def remove_queue_entry(queue_path, target_path):
+    """T81 (§31): atomically remove one queued project by path.
+
+    Returns True when an entry with ``item["path"] == target_path`` was
+    removed and the queue file rewritten (dict {"projects": [...]} or
+    bare-list shape, normalized to the dict shape on write), False when
+    the path is not queued, the target is not a usable string, or the
+    file is missing, corrupt or unwritable. Never raises.
+    """
+    if not isinstance(target_path, str) or not target_path.strip():
+        return False
+    target = Path(queue_path)
+    if not target.exists():
+        return False
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if isinstance(loaded, list):
+        projects = [p for p in loaded if isinstance(p, dict)]
+    elif isinstance(loaded, dict) and isinstance(loaded.get("projects"), list):
+        projects = [p for p in loaded["projects"] if isinstance(p, dict)]
+    else:
+        return False
+    kept = [p for p in projects if p.get("path") != target_path.strip()]
+    if len(kept) == len(projects):
+        return False
+    try:
+        _atomic_write_json(target, {"projects": kept})
+    except OSError:
+        return False
+    return True
+
+
 def _cmd_timeout(cfg) -> int:
     try:
         return int(cfg["runtime"]["cmd_timeout_sec"])

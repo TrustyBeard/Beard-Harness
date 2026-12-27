@@ -521,6 +521,20 @@ def normalize_manifest_ticket_ids(manifest, existing_ids=None):
     return out
 
 
+def effective_ticket_status(ticket):
+    """T81 (§31): the status a ticket should be treated as having.
+
+    Pure + total: a dict ticket whose "status" is missing, None or empty
+    reads as "pending", so compiled Stage-2 manifests that omit the
+    status key never stall the overnight loop or render as ``[?]`` in
+    the morning report; "done"/"blocked"/"skipped_dep"/"pending" pass
+    through untouched. Non-dict input returns "" (never raises).
+    """
+    if not isinstance(ticket, dict):
+        return ""
+    return ticket.get("status") or "pending"
+
+
 RUNTIME_FILE = ".harness_runtime.json"
 
 _OVERLAY_THREAD_LOCK = threading.Lock()

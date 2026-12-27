@@ -2676,7 +2676,7 @@ def _build_next_step_prompt(cfg, wt_dir, manifest_data):
         url, model = config.resolve_endpoint(cfg, "planner_and_triage")
         role_temp = config.get_role(cfg, "planner_and_triage").get("temperature", 0.3)
         blob = "\n".join(
-            "- %s [%s]: %s" % (t.get("id", "?"), t.get("status", "?"),
+            "- %s [%s]: %s" % (t.get("id", "?"), config.effective_ticket_status(t),
                                boa.clip(str(t.get("result", "") or ""), 0, 200))
             for t in candidates) or "- (no open tickets)"
         lessons_blob = "\n".join(lessons) or "- (none)"
@@ -2714,14 +2714,17 @@ def write_morning_report(cfg, wt_dir, manifest_data, branch):
     done = [t for t in tickets if t.get("status") == "done"]
     blocked = [t for t in tickets if t.get("status") == "blocked"]
     skipped = [t for t in tickets if t.get("status") == "skipped_dep"]
+    pending = [t for t in tickets
+               if config.effective_ticket_status(t) == "pending"]
     lines = ["# Morning Report", "", f"Branch: {branch}", "",
              "## Run Summary", "",
              f"- done: {len(done)}",
              f"- blocked: {len(blocked)}",
-             f"- skipped: {len(skipped)}", ""]
+             f"- skipped: {len(skipped)}",
+             f"- pending: {len(pending)}", ""]
     for t in tickets:
         lines.append("- %s [%s]: %s" % (
-            t.get("id", "?"), t.get("status", "?"),
+            t.get("id", "?"), config.effective_ticket_status(t),
             boa.clip(str(t.get("result", "") or ""), 0, 300)))
     lines += ["", "## Expansion Rounds", ""]
     rounds = _load_expansion_state(wt_dir).get("rounds") or []
@@ -2771,7 +2774,8 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
               f"{len(suite_baseline)} pre-existing failure key(s) "
               f"will be ignored")
     while not past_cutoff(cfg):
-        pending = [t for t in tickets if t.get("status") == "pending"]
+        pending = [t for t in tickets
+                  if config.effective_ticket_status(t) == "pending"]
         if not pending:
             if requeue_blocked_with_hints(cfg, wt_dir, manifest_data, pass_num):
                 pass_num += 1

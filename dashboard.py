@@ -34,6 +34,7 @@ the user-chosen target folder.
 from __future__ import annotations
 
 import argparse
+import atexit
 import config
 import copy
 import fcntl
@@ -42,6 +43,7 @@ import inspect
 import json
 import os
 import re
+import server_ctl
 import shlex
 import shutil
 import subprocess
@@ -116,6 +118,7 @@ REPORT_FILENAME = "MORNING_REPORT.md"
 TASKS_FILENAME = "tasks.json"
 QUEUE_FILE = "projects_queue.json"
 _QUEUE_RUNNER_LOCK = Path(__file__).resolve().parent / ".queue_runner.lock"
+_SHUTDOWN_GRACE_SEC = 0.3  # T81 (§31): flush grace before server.shutdown
 _MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
 ANALYTICS_FILENAME = ".harness_analytics.json"
 # T78 (§28): live build narration feed + preserved-chat approve divider.
@@ -157,11 +160,15 @@ I18N_CATALOG = {
         "plan_card_files": "Files and modules we will touch",
         "plan_card_tests": "Tests we will write first",
         "revise_plan": "Revise Plan",
-        "approve_plan_reset": "Approve Plan & Reset Context to Build",
+        "approve_plan_reset": "Approve & Start Full Build →",
         "approval_banner": "Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files",
         "build_narration_title": "Live build progress",
         "inline_build_cta": "Start Building Now →",
         "auto_build_notice": "Explicit go-ahead detected — starting build automatically…",
+        "run_now_btn": "Start / Resume Code Build",
+        "view_build_banner": "View Live Code Build in Monitor →",
+        "remove_project": "Remove",
+        "stop_all_unload": "Stop All & Unload Model",
         "build_files": "2. Build Your Project Files",
         "build_files_sub": "We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.",
         "put_to_work": "3. Put It to Work",
@@ -181,7 +188,7 @@ I18N_CATALOG = {
         "pre_release_audit_sub": "One-click audit of the target project: security, secrets, concurrency, resource leaks, licensing, privacy and cold-start resilience.",
         "pre_release_audit_btn": "Run Pre-Release Audit",
         "pre_release_audit_autofix_btn": "Auto-Fix Findings",
-        "build_project_files": "Build Project Files",
+        "build_project_files": "Generate Plan & Tests",
         "publish_blueprints": "Publish Blueprints",
         "project_vision": "Project Vision",
         "vision_load": "Load Vision",
@@ -274,11 +281,15 @@ I18N_CATALOG = {
         "plan_card_files": "Dateien und Module, die wir anfassen",
         "plan_card_tests": "Tests, die wir zuerst schreiben",
         "revise_plan": "Plan überarbeiten",
-        "approve_plan_reset": "Plan genehmigen & Kontext für den Build zurücksetzen",
+        "approve_plan_reset": "Genehmigen & Vollständigen Build starten →",
         "approval_banner": "Plan genehmigt - Konversationsdetails bereinigt; Build aus destillierter Spezifikation + Live-Dateien",
         "build_narration_title": "Live Build-Fortschritt",
         "inline_build_cta": "Jetzt bauen →",
         "auto_build_notice": "Explizite Freigabe erkannt — der Build startet automatisch…",
+        "run_now_btn": "Code-Build starten / fortsetzen",
+        "view_build_banner": "Live-Code-Build im Monitor ansehen →",
+        "remove_project": "Entfernen",
+        "stop_all_unload": "Alle stoppen & Modell entladen",
         "build_files": "2. Projektdateien erstellen",
         "build_files_sub": "Wir machen aus deiner Idee einen Projektplan, eine Aufgabenliste und automatische Tests. Deine vorhandenen Dateien werden zuerst gesichert.",
         "put_to_work": "3. In Betrieb nehmen",
@@ -298,7 +309,7 @@ I18N_CATALOG = {
         "pre_release_audit_sub": "Ein-Klick-Prüfung des Zielprojekts: Sicherheit, Secrets, Nebenläufigkeit, Ressourcen-Lecks, Lizenzen, Privatsphäre und Start-Robustheit.",
         "pre_release_audit_btn": "Pre-Release-Prüfung starten",
         "pre_release_audit_autofix_btn": "Befunde automatisch beheben",
-        "build_project_files": "Projektdateien erstellen",
+        "build_project_files": "Plan & Tests erstellen",
         "publish_blueprints": "Blueprints veröffentlichen",
         "project_vision": "Projektvision",
         "vision_load": "Vision laden",
@@ -391,11 +402,15 @@ I18N_CATALOG = {
         "plan_card_files": "Archivos y módulos que tocaremos",
         "plan_card_tests": "Pruebas que escribiremos primero",
         "revise_plan": "Revisar el plan",
-        "approve_plan_reset": "Aprobar el plan y restablecer el contexto para compilar",
+        "approve_plan_reset": "Aprobar e iniciar la compilación completa →",
         "approval_banner": "Plan aprobado - ruido de la conversación limpiado; compilación desde la especificación destilada + archivos del espacio de trabajo en vivo",
         "build_narration_title": "Progreso de la compilación en vivo",
         "inline_build_cta": "Construir ahora →",
         "auto_build_notice": "Autorización explícita detectada — la compilación comienza automáticamente…",
+        "run_now_btn": "Iniciar / reanudar la compilación de código",
+        "view_build_banner": "Ver la compilación en vivo en el Monitor →",
+        "remove_project": "Eliminar",
+        "stop_all_unload": "Detener todo y descargar el modelo",
         "build_files": "2. Crear los archivos del proyecto",
         "build_files_sub": "Convertimos tu idea en un plan, una lista de tareas y pruebas automáticas. Tus archivos existentes se respaldan primero.",
         "put_to_work": "3. Ponerlo en marcha",
@@ -415,7 +430,7 @@ I18N_CATALOG = {
         "pre_release_audit_sub": "Audición de un clic del proyecto destino: seguridad, secretos, concurrencia, fugas de recursos, licencias, privacidad y resiliencia de arranque.",
         "pre_release_audit_btn": "Ejecutar revisión previa al lanzamiento",
         "pre_release_audit_autofix_btn": "Corrección automática de hallazgos",
-        "build_project_files": "Crear archivos del proyecto",
+        "build_project_files": "Generar plan y pruebas",
         "publish_blueprints": "Publicar blueprints",
         "project_vision": "Visión del proyecto",
         "vision_load": "Cargar visión",
@@ -2661,6 +2676,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .inline-build-cta { display: inline-block; padding: 8px 18px; border-radius: 10px; border: 1px solid rgba(63, 185, 80, 0.55); background: rgba(46, 160, 67, 0.18); color: #3fb950; font-weight: 700; font-size: 0.95rem; cursor: pointer; }
 .inline-build-cta:hover { background: rgba(46, 160, 67, 0.30); }
 .auto-build-note { margin-top: 8px; padding: 8px 12px; border-left: 3px solid #58a6ff; background: rgba(56, 139, 253, 0.10); border-radius: 6px; font-size: 0.92rem; }
+.build-handoff-banner { margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(63, 185, 80, 0.45); border-radius: 10px; background: rgba(46, 160, 67, 0.08); }
 </style>
 </head>
 <body>
@@ -2786,7 +2802,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
     <section class="card">
       <h2>
         <span>Project Queue</span>
-        <button class="secondary" id="runner-btn" onclick="startQueueRunner()" title="Start queue runner">Start the Run</button>
+        <button class="secondary" id="runner-btn" data-i18n="run_now_btn" onclick="startQueueRunner()" title="Start queue runner - Start the Run">Start / Resume Code Build</button>
       </h2>
       <div id="queue-list"></div>
     </section>
@@ -2832,6 +2848,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           <button class="secondary" onclick="saveTries()">Save Retry Settings</button>
           <button class="secondary" onclick="saveExpansion()">Save Auto-Improve</button>
           <button class="secondary danger" id="stop-btn" onclick="askStopConfirm()">Stop After Current Attempt</button>
+          <button class="secondary danger" id="stop-all-btn" data-i18n="stop_all_unload" onclick="stopAllAndUnload()">Stop All &amp; Unload Model</button>
         </div>
         <div id="stop-confirm" class="confirm-panel" style="display:none">
           <p class="muted" style="margin:0 0 8px;">Stop after current attempt? The run pauses once the current task finishes. You can start it again from the queue.</p>
@@ -2902,7 +2919,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           </div>
           <div class="row">
             <button id="revise-plan-btn" class="secondary" data-i18n="revise_plan" onclick="revisePlan()">Revise Plan</button>
-            <button id="approve-plan-btn" class="primary" data-i18n="approve_plan_reset" onclick="approvePlan()">Approve Plan &amp; Reset Context to Build</button>
+            <button id="approve-plan-btn" class="primary" data-i18n="approve_plan_reset" onclick="approvePlan()">Approve &amp; Start Full Build →</button>
           </div>
         </div>
         <div id="chat-thinking" class="muted" role="status" aria-live="polite" style="display:none"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Thinking...</div>
@@ -2945,7 +2962,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
             <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app" onchange="detectSelfTarget()" onblur="detectSelfTarget()">
           </div>
           <div id="self-badge" class="status-box" style="display:none">Self-upgrade detected — beard-harness strict rules active</div>
-          <button id="compile-btn" class="primary" data-i18n="build_project_files" onclick="compileProject()">Build Project Files</button>
+          <button id="compile-btn" class="primary" data-i18n="build_project_files" onclick="compileProject()">Generate Plan &amp; Tests</button>
           <button id="publish-blueprints-btn" class="secondary" data-i18n="publish_blueprints" onclick="publishBlueprints()">Publish Blueprints</button>
           <div id="compile-output" class="status-box"></div>
           <button id="adopt-btn" class="secondary" data-i18n="adopt_btn" onclick="adoptProject()">Adopt Existing Project</button>
@@ -3063,6 +3080,7 @@ let showCompleted = false;
 let dragging = false;
 let typing = false;
 let queueOrder = [];
+let queuePaths = [];
 let dragName = null;
 let lastState = null;
 let currentLang = "en";
@@ -3295,6 +3313,7 @@ function renderTickets(tasks) {
 
 function renderQueue(projects) {
   queueOrder = projects.map(function (p) { return String(p.name || ""); });
+  queuePaths = projects.map(function (p) { return String(p.path || ""); });
   const box = document.getElementById("queue-list");
   if (!projects.length) {
     box.innerHTML = "<p class=\"muted\">Nothing queued yet - describe an idea in the Architect Studio.</p>" +
@@ -3310,6 +3329,7 @@ function renderQueue(projects) {
       "<span class=\"qbtns\">" +
       "<button class=\"secondary\" aria-label=\"Move up\" onclick=\"moveQueue('" + esc(name) + "', -1)\">&#8593;</button>" +
       "<button class=\"secondary\" aria-label=\"Move down\" onclick=\"moveQueue('" + esc(name) + "', 1)\">&#8595;</button>" +
+      "<button class=\"secondary danger\" aria-label=\"" + esc(uiText("remove_project")) + "\" title=\"" + esc(uiText("remove_project")) + "\" onclick=\"removeQueueProject(" + i + ")\">&#10005;</button>" +
       "</span></div>";
   });
   box.innerHTML = html;
@@ -3675,6 +3695,20 @@ function doStopAfterCurrent() {
     "Stopping after the current attempt.");
 }
 
+function stopAllAndUnload() {
+  const out = document.getElementById("runtime-output");
+  out.textContent = "Stopping the run and unloading the model...";
+  fetch("/api/shutdown", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({confirm: true})
+  }).then(function () {
+    out.textContent = "Run stopped - the dashboard is shutting down.";
+  }).catch(function (e) {
+    out.textContent = String(e);
+  });
+}
+
 function toggleShowCompleted() {
   showCompleted = !showCompleted;
   if (lastState) renderTickets(lastState.tasks || []);
@@ -3700,6 +3734,20 @@ function submitQueueOrder(runNow) {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(body)
+  }).then(function (resp) { return resp.json(); })
+    .then(function () { loadState(); })
+    .catch(function (e) {
+      document.getElementById("runtime-output").textContent = String(e);
+    });
+}
+
+function removeQueueProject(i) {
+  const path = queuePaths[i];
+  if (!path) return;
+  fetch("/api/queue/remove", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({path: path})
   }).then(function (resp) { return resp.json(); })
     .then(function () { loadState(); })
     .catch(function (e) {
@@ -4283,6 +4331,7 @@ async function compileProject() {
       // T65 (§14.18): seamless handoff - queue the project for
       // queue_runner right away; no manual merge or second click.
       enqueueProject();
+      out.innerHTML += "<br><div class=\"build-handoff-banner\"><button class=\"primary\" onclick=\"switchTab('monitor')\">" + esc(uiText("view_build_banner")) + "</button></div>";
     } else {
       const errMsg = (data && data.error) || "";
       const errList = (data && Array.isArray(data.errors)) ? data.errors.join("; ") : "";
@@ -4738,7 +4787,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/architect/queue", "/api/architect/detect-self",
                     "/api/architect/custom-architecture",
                     "/api/architect/expand-scope", "/api/schedule",
-                    "/api/queue/reorder", "/api/merge", "/api/merge/rollback",
+                    "/api/queue/reorder", "/api/queue/remove",
+                    "/api/shutdown", "/api/merge", "/api/merge/rollback",
                     "/api/visual-qa/run", "/api/visual-qa/stop",
                     "/api/doctor", "/api/models/discover",
                     "/api/models/apply-preset",
@@ -4970,6 +5020,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
             self._send_json(200, {"ok": True, "projects": result["projects"],
                                   "order": result["order"]})
+            return
+        if path == "/api/queue/remove":
+            payload = self._read_json_body()
+            target = payload.get("path") if isinstance(payload, dict) else None
+            if not isinstance(target, str) or not target.strip():
+                self._send_json(400, {"error": "path must be a "
+                                      "non-empty string",
+                                      "status": 400})
+                return
+            removed = _remove_queue_project(target.strip())
+            remaining = len(_queue_projects_from(
+                _load_json_file(QUEUE_FILE, None)))
+            self._send_json(200, {"ok": True, "removed": removed,
+                                  "projects": remaining})
+            return
+        if path == "/api/shutdown":
+            payload = self._read_json_body()
+            if (not isinstance(payload, dict)
+                    or payload.get("confirm") is not True):
+                self._send_json(400, {"error": "confirm must be true",
+                                      "status": 400})
+                return
+            self._send_json(200, {"ok": True, "stopping": True})
+            shutdown_hook(self.server)
             return
         if path == "/api/architect/chat":
             payload = self._read_json_body()
@@ -5573,6 +5647,54 @@ def validate_bind_host(host, allow_non_loopback=False):
             "dashboard.allow_non_loopback=true to opt in explicitly")
 
 
+def _remove_queue_project(path_str):
+    """T81 (§31): remove one queued project by path via the compiler seam.
+
+    Returns True when an entry was removed, False when the path is not
+    queued, the queue file is unreadable, or the compiler module is
+    unavailable. Never raises.
+    """
+    if _architect_compiler_module is None:
+        return False
+    try:
+        return bool(_architect_compiler_module.remove_queue_entry(
+            QUEUE_FILE, path_str))
+    except Exception:
+        return False
+
+
+def shutdown_hook(server, _timer=threading.Timer):
+    """T81 (§31): stop the run, unload the resident model, shut down.
+
+    Writes ``stop_requested`` into the runtime overlay (the queue runner
+    halts at the next ticket boundary), stops any resident model server
+    via ``server_ctl.stop_active_server`` so VRAM is never orphaned, and
+    schedules a clean ``server.shutdown`` after the HTTP response has
+    been sent. Module-level seam: tests monkeypatch this (or inject
+    ``_timer``) instead of letting a real shutdown end the test runner.
+    """
+    cfg = getattr(server, "config", None)
+    root = Path(getattr(server, "root_dir", None) or Path.cwd())
+    try:
+        config.write_runtime_overlay(
+            root / config.RUNTIME_FILE, {"stop_requested": True})
+    except Exception:
+        pass
+    try:
+        server_ctl.stop_active_server(cfg if isinstance(cfg, dict) else {})
+    except Exception:
+        pass
+    _timer(_SHUTDOWN_GRACE_SEC, server.shutdown).start()
+
+
+def _atexit_cleanup(cfg):
+    """T81 (§31): atexit guard - never orphan a resident model server."""
+    try:
+        server_ctl.stop_active_server(cfg if isinstance(cfg, dict) else {})
+    except Exception:
+        pass
+
+
 def create_server(*args, **kwargs):
     """Create (but do not start) a ThreadingHTTPServer bound to host:port.
 
@@ -5608,6 +5730,7 @@ def create_server(*args, **kwargs):
         raise ValueError(host_err)
     root_path = Path(root) if root else Path.cwd()
     resolved_state = _resolve_state_file(cfg, root_path, state_file)
+    atexit.register(_atexit_cleanup, cfg)
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.config = cfg
     server.root_dir = root_path

@@ -221,6 +221,12 @@ def test_remove_queue_entry_write_failure_false(tmp_path, monkeypatch):
     assert len(json.loads(q.read_text(encoding="utf-8"))["projects"]) == 2
 
 
+def test_remove_queue_entry_scalar_json_false(tmp_path):
+    q = tmp_path / "projects_queue.json"
+    q.write_text("42", encoding="utf-8")
+    assert ac.remove_queue_entry(str(q), "~/x") is False
+
+
 # --- Section C: /api/queue/remove route + Monitor UI -------------------------
 
 def test_queue_remove_route_removes_and_counts(monkeypatch, base_url, tmp_path):
