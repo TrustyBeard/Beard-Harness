@@ -193,7 +193,7 @@ def test_list_dir_never_raises_when_sandbox_or_scan_explodes(tmp_path,
 
     monkeypatch.setattr(write_guard, "safe_workspace_read_path",
                         validator_boom)
-    out = ac.list_project_dir(str(root))
+    out = ac.list_project_dir(str(root), "prompts")
     assert "could not list" in out and "validator down" in out
 
     monkeypatch.setattr(write_guard, "safe_workspace_read_path",
@@ -264,7 +264,7 @@ def test_format_list_dir_result_block_wraps_listing(tmp_path):
     assert '<dir path="prompts">' in block
     assert "system.txt (8 bytes)" in block
     assert block.endswith("Continue with your final answer grounded in "
-                          "excerpts.")
+                          "these excerpts.")
     refused = ac.format_list_dir_result_block("../escape", str(root))
     assert "could not list" in refused
     assert "<workspace_read_result>" in refused

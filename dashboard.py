@@ -1299,16 +1299,24 @@ def architect_chat_send(messages, role=None, target_path=None):
 
     reply = _route_chat(full)
     # T51 (§14.6): bounded read-only inspection loop - purely reads, zero
-    # mutations; the protocol block never reaches the user.
+    # mutations; the protocol block never reaches the user. T82 (§32):
+    # <list_dir> rounds ride the same cap; <read_request> keeps precedence
+    # when a reply carries both tags.
     target_dir = _resolved_target_dir(target_path)
     rounds = 0
     max_rounds = getattr(_architect_compiler_module, "MAX_CHAT_READ_ROUNDS", 3)
     while target_dir and rounds < max_rounds:
         request = _architect_compiler_module.extract_read_request(reply)
+        list_path = None
         if not request:
+            list_path = _architect_compiler_module.extract_list_dir_request(reply)
+        if not request and list_path is None:
             break
         rounds += 1
-        result = _architect_compiler_module.format_read_result_block(request, target_dir)
+        if request:
+            result = _architect_compiler_module.format_read_result_block(request, target_dir)
+        else:
+            result = _architect_compiler_module.format_list_dir_result_block(list_path, target_dir)
         full = full + [{"role": "assistant", "content": reply},
                        {"role": "user", "content": result}]
         reply = _route_chat(full)

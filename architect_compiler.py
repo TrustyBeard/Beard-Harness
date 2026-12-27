@@ -2685,6 +2685,8 @@ def file_tools_prompt_block():
         '"grep": "symbol"}</read_request>\n'
         "The files list takes relative paths with optional 1-based line "
         "ranges (default 1-200); grep takes a literal search string. "
+        "To list a folder, emit <list_dir path=\"prompts\"/> "
+        "(empty = root; 100 entries max, dirs first). "
         "Results come back clipped and sandboxed inside the project "
         "folder; secrets, .git internals, and other protected files are "
         "refused. You get up to 3 inspection rounds per turn, then must "
@@ -2695,14 +2697,132 @@ def file_tools_prompt_block():
 
 
 def strip_read_request(text):
-    """Remove any <read_request> protocol block from a reply (T51).
+    """Remove <read_request> blocks and <list_dir> tags from a reply
+    (T51/T82).
 
     Plain text passes through byte-identical (no whitespace changes);
     tagged replies are cleaned and stripped. Never raises.
     """
-    if not isinstance(text, str) or "<read_request>" not in text:
+    if not isinstance(text, str):
         return text
-    return _READ_REQUEST_RE.sub("", text).strip()
+    if "<read_request>" not in text and "<list_dir" not in text:
+        return text  # byte-identical passthrough for untagged replies
+    cleaned = _READ_REQUEST_RE.sub("", text)
+    cleaned = _LIST_DIR_ANY_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+# T82 (§32): workspace directory enumeration - the <list_dir> protocol
+# sibling of the T51 read tools. Single-level, sandbox-contained and
+# bounded: noisy internals are pruned, user folders stay visible, and
+# every refusal becomes a note string instead of an exception.
+LIST_DIR_SKIP_NAMES = frozenset({".git", ".venv", "venv", "node_modules",
+                                 "__pycache__", ".worktrees",
+                                 ".harness_backups"})
+LIST_DIR_DEFAULT_ENTRIES = 100
+
+_LIST_DIR_TAG_RE = re.compile(r"<list_dir\s+path\s*=\s*\"([^\"]*)\"\s*/?>",
+                              re.IGNORECASE)
+_LIST_DIR_ANY_RE = re.compile(
+    r"</?list_dir(?:\s+path\s*=\s*\"[^\"]*\")?\s*/?>", re.IGNORECASE)
+
+
+def list_project_dir(target_dir, rel_path=".",
+                     max_entries=LIST_DIR_DEFAULT_ENTRIES):
+    """Single-level directory listing strictly inside target_dir (T82, §32).
+
+    Total function: every refusal, failure and bad input becomes a short
+    note string; it never raises. Containment and the protected-name
+    policy come from write_guard.safe_workspace_read_path (traversal,
+    absolute paths, symlink escapes, .git/.venv internals, secret-named
+    files). LIST_DIR_SKIP_NAMES are pruned and secret-named entries stay
+    hidden; directories render as ``name/`` and files as ``name (N
+    bytes)``; directories sort first, then files, case-insensitive
+    alphabetical; at most max_entries entries are shown with a
+    truncation note. An empty rel_path lists the project root.
+    """
+    rel = str(rel_path or "").strip() or "."
+    if not str(target_dir or "").strip():
+        return "could not list %r: missing target directory" % (rel,)
+    if rel == ".":
+        # The T51 validator refuses an empty relative path ("."), so the
+        # project root is resolved directly; containment is trivial at
+        # the root itself and every subpath goes through the validator.
+        resolved = Path(str(target_dir).strip()).resolve()
+    else:
+        try:
+            resolved = write_guard.safe_workspace_read_path(target_dir, rel)
+        except Exception as exc:
+            return "could not list %r: %s" % (rel, exc)
+    if not resolved.is_dir():
+        return "could not list %r: not a directory" % (rel,)
+    try:
+        max_entries = max(1, int(max_entries))
+    except (TypeError, ValueError):
+        max_entries = LIST_DIR_DEFAULT_ENTRIES
+    dirs, files = [], []
+    try:
+        with os.scandir(str(resolved)) as scan:
+            for entry in scan:
+                name = entry.name
+                if name in LIST_DIR_SKIP_NAMES:
+                    continue
+                if write_guard.is_sensitive_read_name(name):
+                    continue
+                if entry.is_dir():
+                    dirs.append(name)
+                else:
+                    try:
+                        size = entry.stat().st_size
+                    except OSError:
+                        size = None
+                    files.append((name, size))
+    except OSError as exc:
+        return "could not list %r: %s" % (rel, exc)
+    if not dirs and not files:
+        return "(empty directory)"
+    dirs.sort(key=str.lower)
+    files.sort(key=lambda pair: str(pair[0]).lower())
+    entries = ["%s/" % name for name in dirs]
+    for name, size in files:
+        entries.append("%s (%s bytes)" % (name, size) if size is not None
+                       else "%s (size unknown)" % (name,))
+    shown = entries[:max_entries]
+    if len(entries) > max_entries:
+        shown.append("+ %d more entries (capped at %d)"
+                     % (len(entries) - max_entries, max_entries))
+    return "\n".join(shown)
+
+
+def extract_list_dir_request(text):
+    """Parse the first <list_dir path="..."/> tag (T82, §32).
+
+    Total function: absent, malformed or attribute-less tags return
+    None; never raises. An empty or whitespace path attribute means the
+    project root ("."); the path is returned stripped.
+    """
+    if not isinstance(text, str):
+        return None
+    match = _LIST_DIR_TAG_RE.search(text)
+    if not match:
+        return None
+    return match.group(1).strip() or "."
+
+
+def format_list_dir_result_block(rel_path, target_dir):
+    """Execute one <list_dir> request read-only and format the bounded
+    <workspace_read_result> block (T82, §32).
+
+    Total function: list_project_dir refusals become inline notes the
+    model can correct against; the whole block is clipped via boa.clip.
+    """
+    body = list_project_dir(target_dir, rel_path)
+    path_attr = str(rel_path).replace('"', "'")
+    return boa.clip("<workspace_read_result>\n<dir path=\"%s\">\n%s\n</dir>\n"
+                    "</workspace_read_result>\n"
+                    "Continue with your final answer grounded in these "
+                    "excerpts." % (path_attr, body),
+                    READ_RESULT_CLIP, 0)
 
 
 # T52 (§14.7): upstream-friendly fork etiquette - local-only blueprint
@@ -2903,10 +3023,12 @@ _DISTILL_NOISE_RES = (
     re.compile(r"\b(would you like|do you want|shall we|let me know|"
                r"feel free|happy to)\b", re.IGNORECASE),
     # T57 (§14.12): file-inspection protocol chatter is scaffolding, not
-    # content - even when the line quotes a path or a count.
+    # content - even when the line quotes a path or a count. T82 (§32)
+    # adds the <list_dir> enumeration artifacts to the same rule.
     re.compile(r"<read_request>|</read_request>|read_workspace_slice|"
                r"search_workspace_text|<file_inspection_tools>|"
-               r"</file_inspection_tools>", re.IGNORECASE),
+               r"</file_inspection_tools>|<list_dir|list_project_dir",
+               re.IGNORECASE),
 )
 
 _DISTILL_KEEP_RES = (

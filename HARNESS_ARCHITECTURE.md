@@ -147,6 +147,13 @@ them.
 - The user-pasted-complete-spec fast path is an additive
   `ARCHITECT_SYSTEM_PROMPT` clause that preserves every frozen substring
   and ordering pin; T51 ships no new routes, ids, or HTML.
+- T82 (ARCHITECTURE.md §32) extends the same loop with
+  `<list_dir path="..."/>` directory listings: `list_project_dir` is a
+  total never-raising single-level reader (sandbox-contained, noisy
+  internals pruned, byte sizes, bounded entries), the tag rides the same
+  round cap with `<read_request>` precedence, and protocol stripping +
+  distill-noise coverage keep tags and listings out of user-visible
+  replies.
 
 ## 12. Fork & publish etiquette (ARCHITECTURE.md §14.7)
 
@@ -668,4 +675,10 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Compiler + dashboard.** `remove_queue_entry` atomic by-path removal; `POST /api/queue/remove` + per-row ✕ Remove button (`queuePaths` seam, `remove_project` en/de/es); Studio labels clarified (`Generate Plan & Tests` / `Approve & Start Full Build →` / `Start / Resume Code Build` on the frozen ids) + `build-handoff-banner` (`switchTab('monitor')`) after `enqueueProject()`.
 - **Shutdown.** `shutdown_hook(server, _timer)` seam (overlay `stop_requested` + `server_ctl.stop_active_server` + scheduled `server.shutdown`, exception-guarded), confirm-gated `POST /api/shutdown`, `create_server` atexit cleanup, Monitor `#stop-all-btn` (`stop_all_unload` en/de/es).
 - **Suite.** `tests/test_workflow_ux_polish.py` (34 tests, sections A-F + regression pins); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
+
+## 41. T82 - Workspace Directory Enumeration (`<list_dir>`) for Studio Chat Inspection
+
+- **Compiler (`architect_compiler.py`).** `list_project_dir` total never-raising single-level workspace enumeration (sandbox containment via `safe_workspace_read_path`, `LIST_DIR_SKIP_NAMES` noise pruning, `name/` vs `name (N bytes)` rendering with dangling-symlink `size unknown`, dirs-first case-insensitive sort, bounded entries with truncation note); `extract_list_dir_request` + `format_list_dir_result_block` for the `<list_dir path="..."/>` tag; `file_tools_prompt_block` documentation; `strip_read_request` tag stripping; `_DISTILL_NOISE_RES` chatter coverage.
+- **Dashboard (`dashboard.py`).** The T51 inspection loop dispatches `<list_dir>` rounds inside the frozen `MAX_CHAT_READ_ROUNDS = 3` cap with `<read_request>` precedence; the `target_path=None` prompt shape and the frozen T51 pins stay byte-identical.
+- **Suite.** `tests/test_studio_list_dir.py` (24 tests, sections A-C + regression pins); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
 
