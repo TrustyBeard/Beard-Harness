@@ -4356,6 +4356,32 @@ def remove_queue_entry(queue_path, target_path):
     return True
 
 
+def queue_entry_present(queue_path, target_path):
+    """T87 (§37): pure read-back verifier for the queue handoff.
+
+    Returns True when an entry with ``item["path"] == target_path``
+    (stripped) exists in the queue file - dict ``{"projects": [...]}``
+    or bare-list shape. Never raises: a non-string/blank target, a
+    missing or corrupt file, or an unusable shape all return False.
+    """
+    if not isinstance(target_path, str) or not target_path.strip():
+        return False
+    target = Path(queue_path)
+    if not target.exists():
+        return False
+    try:
+        loaded = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if isinstance(loaded, list):
+        projects = [p for p in loaded if isinstance(p, dict)]
+    elif isinstance(loaded, dict) and isinstance(loaded.get("projects"), list):
+        projects = [p for p in loaded["projects"] if isinstance(p, dict)]
+    else:
+        return False
+    return any(p.get("path") == target_path.strip() for p in projects)
+
+
 def _cmd_timeout(cfg) -> int:
     try:
         return int(cfg["runtime"]["cmd_timeout_sec"])

@@ -172,6 +172,7 @@ I18N_CATALOG = {
         "inline_build_cta": "Start Building Now →",
         "auto_build_notice": "Explicit go-ahead detected — starting build automatically…",
         "run_now_btn": "Start / Resume Code Build",
+        "queue_empty_hint": "No projects in the queue yet — add one from Architect Studio",
         "view_build_banner": "View Live Code Build in Monitor →",
         "remove_project": "Remove",
         "stop_all_unload": "Stop All & Unload Model",
@@ -299,6 +300,7 @@ I18N_CATALOG = {
         "inline_build_cta": "Jetzt bauen →",
         "auto_build_notice": "Explizite Freigabe erkannt — der Build startet automatisch…",
         "run_now_btn": "Code-Build starten / fortsetzen",
+        "queue_empty_hint": "Noch keine Projekte in der Warteschlange — füge eines im Architect Studio hinzu",
         "view_build_banner": "Live-Code-Build im Monitor ansehen →",
         "remove_project": "Entfernen",
         "stop_all_unload": "Alle stoppen & Modell entladen",
@@ -426,6 +428,7 @@ I18N_CATALOG = {
         "inline_build_cta": "Construir ahora →",
         "auto_build_notice": "Autorización explícita detectada — la compilación comienza automáticamente…",
         "run_now_btn": "Iniciar / reanudar la compilación de código",
+        "queue_empty_hint": "Aún no hay proyectos en la cola — añade uno desde Architect Studio",
         "view_build_banner": "Ver la compilación en vivo en el Monitor →",
         "remove_project": "Eliminar",
         "stop_all_unload": "Detener todo y descargar el modelo",
@@ -1600,6 +1603,13 @@ def architect_enqueue(payload):
         )
     except TypeError:
         result = _architect_compiler_module.append_queue_entry(QUEUE_FILE, name, path, priority, allow_expansion)
+    # T87 §37: read-back verification - the entry must be confirmable on
+    # disk before the route reports success (a seam predating the verifier
+    # keeps the legacy trust-the-append behavior).
+    verify = getattr(_architect_compiler_module, "queue_entry_present", None)
+    if callable(verify) and not verify(QUEUE_FILE, path):
+        raise ValueError("the queue entry for " + str(path)
+                         + " could not be confirmed in the queue file")
     # Extract duplicate flag, if the compiler reports one.
     result_duplicate = False
     if isinstance(result, dict) and "duplicate" in result:
@@ -2267,7 +2277,8 @@ def handoff_compiled_blueprint(payload, run_cmd=None, root=None):
     (approved plan + ARCHITECTURE.md, committing on the agent branch),
     merges with the strictly opt-in blueprint bypass (the intentionally
     red Stage-3 tests never block), removes the compile worktree,
-    appends the queue entry and spawns the queue runner. The merge
+    appends the queue entry, reads it back through the compiler seam
+    and only then spawns the queue runner (T87 §37). The merge
     backup stays intact. Never raises on bad payloads."""
     run = run_cmd or _merge_default_run_cmd
     if not isinstance(payload, dict):
@@ -2340,8 +2351,10 @@ def handoff_compiled_blueprint(payload, run_cmd=None, root=None):
             worktree_removed = (rc == 0)
         except Exception:
             pass
-    # 4) queue the project + spawn the runner (dedupe-safe)
+    # 4) queue the project (T87 §37: the write is read back through the
+    #    compiler seam; the runner only starts once the entry is confirmed)
     queued = False
+    queue_verified = False
     try:
         name = payload.get("name")
         if not (isinstance(name, str) and name.strip()):
@@ -2351,14 +2364,30 @@ def handoff_compiled_blueprint(payload, run_cmd=None, root=None):
             queue_path, name, str(project), priority=1,
             allow_expansion=False)
         queued = True
+        verify = getattr(_architect_compiler_module, "queue_entry_present",
+                         None)
+        if callable(verify):
+            queue_verified = bool(verify(queue_path, str(project)))
+        else:
+            queue_verified = True  # seam predates T87: trust the append
     except Exception:
         pass
-    spawn_queue_runner()
+    runner_started = False
+    if queue_verified:
+        runner_started = bool(spawn_queue_runner())
     result = dict(merge_result)
     result["handoff"] = True
     result["sanitized"] = sanitized
     result["worktree_removed"] = worktree_removed
     result["queued"] = queued
+    result["queue_verified"] = queue_verified
+    result["runner_started"] = runner_started
+    if not queue_verified:
+        result["handoff_warning"] = (
+            "The blueprint merge completed, but the queue entry for "
+            + str(project) + " could not be confirmed in the queue file - "
+            "the runner was not started. Retry the handoff or add the "
+            "project from the Monitor queue.")
     return result
 
 
@@ -3479,10 +3508,13 @@ function renderTickets(tasks) {
 function renderQueue(projects) {
   queueOrder = projects.map(function (p) { return String(p.name || ""); });
   queuePaths = projects.map(function (p) { return String(p.path || ""); });
+  const runnerBtn = document.getElementById("runner-btn");
+  if (runnerBtn) runnerBtn.disabled = !projects.length;
   const box = document.getElementById("queue-list");
   if (!projects.length) {
     box.innerHTML = "<p class=\"muted\">Nothing queued yet - describe an idea in the Architect Studio.</p>" +
-      "<button class=\"secondary\" onclick=\"switchTab('architect')\">Open the Architect Studio</button>";
+      "<button class=\"secondary\" onclick=\"switchTab('architect')\">Open the Architect Studio</button>" +
+      "<p class=\"muted\">" + esc(uiText("queue_empty_hint")) + "</p>";
     return;
   }
   let html = "";
@@ -4486,6 +4518,9 @@ async function handoffCompiledBlueprint(data, target) {
     if (res && res.ok) {
       const box = document.getElementById("compile-output");
       if (box) box.innerHTML += "<br><span class=\"ok-text\">Blueprint handoff complete - sanitized, merged with the red-test bypass, queued; the overnight runner takes it from here.</span>";
+    } else if (res && res.error) {
+      const box = document.getElementById("compile-output");
+      if (box) box.innerHTML += "<br><span class=\"err-text\">" + esc(res.error) + "</span>";
     }
   } catch (e) {
     // best effort: the enqueue below still covers the queue handoff
@@ -5422,6 +5457,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            if (isinstance(result, dict)
+                    and result.get("queue_verified") is False):
+                self._send_json(409, dict(result, ok=False,
+                                          error=(result.get("handoff_warning")
+                                                 or "The queue handoff failed."),
+                                          status=409))
                 return
             self._send_json(200, result)
             return

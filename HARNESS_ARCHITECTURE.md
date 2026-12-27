@@ -706,3 +706,10 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Compiler guard.** `has_explicit_build_approval` strips paired quoted spans before matching (double-quoted `"..."` plus contraction-safe single-quoted `'...'` via a non-word lookbehind so `let's` / `don't` apostrophes never pair) and skips any go-ahead match whose preceding sentence fragment (split on `. ! ? ;` newline) carries a meta framing marker (`triggerable by`, `when I say`, `when the user says`, `if I say`, `phrases like`, `button for`); a genuine standalone go-ahead - including a bare "Just build it!" closing a multi-sentence spec - stays True. Purity/totality contract and all five T80 phrase regexes unchanged.
 - **Studio.** Both chat auto-triggers (T80 `auto_build`, T85 `batch_prompts`) ride the same compiler seam, so quoted/meta mentions no longer arm a build or a batch; the frozen exact-body `{"reply": ...}` pins stay byte-green.
 - **Suite.** `tests/test_tighten_autobuild_trigger.py` (24 tests, sections A-D + regression pins); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
+
+## 46. T87 - Verified Blueprint Queue Handoff & Automatic Runner Start
+
+- **Handoff.** `handoff_compiled_blueprint` verifies the queue entry on disk (`queue_entry_present`) before spawning the queue runner; `queue_verified` + `runner_started` ride the response, and a failed verification answers HTTP 409 with a plain-English warning (project folder + phases) instead of the false-green success banner.
+- **Queue-add.** `architect_enqueue` reads the entry back after the append (HTTP 502 when unconfirmed); the frozen exact-body success shape is unchanged; stub seams predating the verifier keep the legacy trust-the-append behavior.
+- **Monitor.** `renderQueue` disables the Run button on an empty queue and shows the localized `queue_empty_hint` (en/de/es parity); the 409 handoff warning renders as `err-text` beside the frozen success banner path.
+- **Suite.** `tests/test_verified_handoff_autostart.py` (20 tests, sections A-F); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
