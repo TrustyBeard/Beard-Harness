@@ -1739,6 +1739,31 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §33, HARNESS_ARCHITECTURE.md §42). RED: tests/test_domain_logging_standard.py pins the BASE_ARCHITECTURE.md §20 charter (bounded rotated app.log / logs/<app>.log under the §15 cap, secret + PII redaction, plain-English domain-language log lines with worked examples, static policing via write_guard.audit_logging_hygiene), the append-only ARCHITECT_SYSTEM_PROMPT section-20 baseline, Stage 1/2 builder Rules enforcement, audit_logging_hygiene behaviour (raw secret logging, secret-shaped literals masked, unrotated .log setups, rel_path prefix, non-string degradation), docs + manifest + hygiene. GREEN: §20 charter, prompt/builder append-only text, standalone audit; frozen pins (§17/§18 reserved, ethics ordering, builder signatures, audit_generated_ui_and_perf routing) stay byte-green.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_domain_logging_standard.py -q",
       "result": "Implemented: BASE_ARCHITECTURE.md section 20 charter (bounded rotated app.log / logs/<app>.log under the section 15 <= 5 MB cap, secret + PII redaction, plain-English domain-language log lines with worked examples, audit_logging_hygiene static policing; sections 17/18 stay reserved); architect_compiler append-only ARCHITECT_SYSTEM_PROMPT section-20 logging baseline (rides after the frozen consensus framing) + build_architecture_prompt 'Error Handling & Invariants' rule + build_tasks_prompt acceptance-criteria rule (signatures frozen, determinism intact); write_guard.audit_logging_hygiene (raw secret/token variable logging without a mask helper, secret-shaped literals masked via mask_secret/HYGIENE_SECRET_RES, unrotated .log setups, rel_path prefix, non-string degradation - standalone, frozen audit_generated_ui_and_perf routing untouched); docs ARCHITECTURE.md section 33 + HARNESS_ARCHITECTURE.md section 42. Scoped suite tests/test_domain_logging_standard.py 25/25; full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines."
+    },
+    {
+      "id": "T84",
+      "title": "mid-stream GPU thermal throttling - SIGSTOP/SIGCONT watchdog around in-flight model requests",
+      "status": "pending",
+      "depends_on": [
+        "T83"
+      ],
+      "scope_files": [
+        "config.py",
+        "server_ctl.py",
+        "harness.py",
+        "dashboard.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_midstream_thermal_throttle.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §34",
+        "HARNESS_ARCHITECTURE.md §43"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §34, HARNESS_ARCHITECTURE.md §43). RED: tests/test_midstream_thermal_throttle.py pins the midstream thermal config keys (thermal.midstream_enabled / midstream_pause_c / midstream_resume_c / thermal_poll_sec, presence-conditional validation + pause > resume hysteresis, legacy-config compatibility), the runtime-overlay thermal keys (thermal_paused / gpu_temp_c / thermal_resume_c), server_ctl.midstream_thermal_watch (contextmanager: daemon poll thread, process-group SIGSTOP at >= pause_c / SIGCONT at <= resume_c hysteresis, __exit__ safety SIGCONT, domain-English log lines, overlay transition writes, graceful passthrough when thermal.enabled/midstream_enabled off, no live PID, no SIGSTOP support, or no temp source; injected pid_getter/temp_getter/signal_fn/sleep_fn seams keep unit tests hardware-free with zero real signals and zero real sleeps), harness wrap of the two hot chat_completion sites (BoA implementer + expansion sub-steps) behind a monkeypatchable module seam, and the additive Monitor GPU thermal badge driven by state.runtime.thermal_paused with en/de/es catalog parity. GREEN: config keys + validation + overlay validator extension; server_ctl watchdog appended after note_ticket_completed (NOT @_serialized); harness seam + 2 wrap sites; dashboard badge + i18n; docs section 34/43 + section-1 rows. Frozen pins untouched.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_midstream_thermal_throttle.py -q",
+      "result": ""
     }
   ]
 }
