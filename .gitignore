@@ -20,3 +20,5 @@ projects_queue.json
 .harness_backups/
 .worktrees/
 *.log
+USER_PROFILE.md
+USER_PROFILE_*.md

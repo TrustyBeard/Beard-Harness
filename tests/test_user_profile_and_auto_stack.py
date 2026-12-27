@@ -131,6 +131,24 @@ def test_load_user_profile_never_raises(tmp_path):
         str(tmp_path / "missing"))
 
 
+def test_load_user_profile_read_failure_degrades(tmp_path, monkeypatch):
+    (tmp_path / "USER_PROFILE.md").write_text("body\n", encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise OSError("read down")
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    assert ac.load_user_profile(str(tmp_path)) == ac.USER_PROFILE_SCAFFOLD
+
+
+def test_save_user_profile_write_failure_returns_false(tmp_path, monkeypatch):
+    def _boom(*args, **kwargs):
+        raise OSError("write down")
+
+    monkeypatch.setattr(ac, "atomic_write_text", _boom)
+    assert ac.save_user_profile(str(tmp_path), "body\n") is False
+
+
 # --- Section B: observe_user_turn_signals ------------------------------------
 
 def test_confusion_cue_adds_friction_bullet():
@@ -187,7 +205,7 @@ def test_plain_message_without_signals_returns_none():
 
 def test_cap_enforced_with_oldest_bullet_dropped():
     filler = "\n".join("- filler %d (confusion/friction signal)" % i
-                       for i in range(27))
+                       for i in range(28))
     base = ac.USER_PROFILE_SCAFFOLD.replace(
         "## Confusion & Friction Triggers\n- (nothing observed yet)",
         "## Confusion & Friction Triggers\n" + filler)
@@ -412,6 +430,21 @@ def test_user_profile_context_block_never_raises(tmp_path, monkeypatch):
     assert ac.user_profile_context_block(str(proj)) == ""
 
 
+def test_user_profile_context_non_dir_target(tmp_path):
+    assert dashboard._user_profile_context(str(tmp_path / "missing")) == ""
+
+
+def test_user_profile_context_seam_never_raises(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(ac, "user_profile_context_block", _boom)
+    assert dashboard._user_profile_context(str(proj)) == ""
+
+
 def test_chat_send_target_active_injects_blocks(tmp_path, monkeypatch):
     proj = _seed_proj(tmp_path)
     recorded = _scripted_chat(monkeypatch, ["done"])
@@ -462,6 +495,28 @@ def test_compile_project_forwards_extra_blocks(tmp_path):
         extra_blocks="<ecosystem_defaults>\nX\n</ecosystem_defaults>")
     assert ok is False  # the empty stage-1 reply fails the compile cleanly
     assert "<ecosystem_defaults>" in captured["prompt"]
+
+
+def test_compile_project_repair_retry_carries_extra_blocks(tmp_path):
+    captured = []
+
+    def chat(prompt):
+        captured.append(prompt)
+        if len(captured) == 1:
+            # stage 1: a markdown block missing the required sections
+            return ("```markdown\n# Broken\n\n"
+                    "## Overview\nonly one section\n```")
+        return ""  # the heading-repair retry fails cleanly
+
+    cfg = {"runtime": {"chat_timeout_sec": 30, "cmd_timeout_sec": 60}}
+    ok, manifest, errors, written = ac.compile_project(
+        cfg, [{"role": "user", "content": "build a todo app"}],
+        str(tmp_path), chat,
+        extra_blocks="<ecosystem_defaults>\nX\n</ecosystem_defaults>")
+    assert ok is False
+    assert len(captured) == 2  # stage 1 + the T56 heading-repair retry
+    assert "REPAIR NOTE" in captured[1]
+    assert "<ecosystem_defaults>" in captured[1]
 
 
 def test_continuation_injects_profile_into_stage1(tmp_path):

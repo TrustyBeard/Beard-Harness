@@ -979,8 +979,18 @@ def _compile_context_blocks(transcript, implicit_needs=None,
     return needs_block, ui_block
 
 
+def _extra_blocks_tail(extra_blocks):
+    """T74 (§24): render optional Stage-1 context blocks (the T74
+    <user_profile>/<ecosystem_defaults> pair); '' keeps every existing
+    caller byte-identical."""
+    if not isinstance(extra_blocks, str) or not extra_blocks.strip():
+        return ""
+    return "\n\n" + extra_blocks.strip() + "\n"
+
+
 def build_architecture_prompt(transcript, existing_context=None, layers=None,
-                              implicit_needs=None, ui_design_spec=None) -> str:
+                              implicit_needs=None, ui_design_spec=None,
+                              extra_blocks="") -> str:
     sections = "\n".join(f"  - {name}" for name in STAGE1_SECTIONS)
     # T48 (§8.2): extending a document whose existing sections differ from
     # the six mandated ones ("exactly" vs "preserve the existing structure")
@@ -1061,6 +1071,7 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
         + "\n</scale_tier_rubric>\n"
         + _rules_block(layers)
         + _existing_context_block(existing_context)
+        + _extra_blocks_tail(extra_blocks)
     )
 
 
@@ -2915,6 +2926,406 @@ def sanitize_machine_facts(text):
     return "\n".join(_sanitize_machine_line(ln) for ln in text.split("\n"))
 
 
+# ---------------------------------------------------------------------------
+# T74 (§24): Adaptive USER_PROFILE.md communication memory, household
+# profile switcher & autonomous ecosystem/stack resolution.
+# ---------------------------------------------------------------------------
+
+USER_PROFILE_FILE = "USER_PROFILE.md"
+USER_PROFILE_PROFILES = ("default", "family", "guest")
+USER_PROFILE_MAX_LINES = 40
+TECHNICAL_COMFORT_LEVELS = ("non-technical", "guided-builder",
+                            "technical-architect")
+USER_PROFILE_DEFAULT_COMFORT = "non-technical"
+USER_PROFILE_SECTIONS = (
+    "## Technical Comfort Level",
+    "## Communication & Pacing Preferences",
+    "## What Works Well",
+    "## Confusion & Friction Triggers",
+)
+USER_PROFILE_SCAFFOLD = (
+    "# USER_PROFILE\n"
+    "\n"
+    "## Technical Comfort Level\n" + USER_PROFILE_DEFAULT_COMFORT + "\n"
+    "\n"
+    "## Communication & Pacing Preferences\n"
+    "- (nothing observed yet)\n"
+    "\n"
+    "## What Works Well\n"
+    "- (nothing observed yet)\n"
+    "\n"
+    "## Confusion & Friction Triggers\n"
+    "- (nothing observed yet)\n"
+)
+_PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,19}$")
+_USER_PROFILE_CLIP = 2000
+_PROFILE_PLACEHOLDER = "- (nothing observed yet)"
+
+_PROFILE_CONFUSION_CUES = (
+    "huh?", "break this down", "i'm lost", "im lost", "too technical",
+    "don't understand", "do not understand", "what does that mean",
+    "over my head", "no idea what",
+)
+_PROFILE_CLARITY_CUES = (
+    "perfect", "exactly", "that's it", "thats it", "makes sense",
+    "very clear", "crystal clear", "love it",
+)
+_UNCERTAIN_MARKERS = ("?", "hmm", "not sure", "unclear", "maybe",
+                      "i think", "sorry", "wait")
+_DENSE_TECH_TOKENS = ("json", "api", "config", "module", "schema",
+                      "sqlite", "server", "endpoint", "function",
+                      "pytest", "python", "database", "class",
+                      "regex", "cli")
+
+ECOSYSTEM_SPECS = (
+    ("foundry-vtt", ("foundry", "vtt")),
+    ("browser-game", ("mahjong", "board game", "browser game",
+                      "solitaire", "tile matching")),
+    ("stream-tools", ("obs", "vod", "clipper", "twitch")),
+    ("discord-bot", ("discord",)),
+)
+ECOSYSTEM_STACKS = {
+    "foundry-vtt": {
+        "runtime": "client-side ES modules (no build step)",
+        "manifest": "module.json",
+        "settings": "game.settings",
+        "backend": "none (zero backend server)",
+    },
+    "browser-game": {
+        "runtime": "zero-build HTML5 Canvas/CSS/ES modules",
+        "persistence": "localStorage",
+        "theme": "60-30-10 color tokens",
+    },
+    "stream-tools": {
+        "runtime": "local Python CLI + FFmpeg",
+        "persistence": "atomic JSON state files",
+        "workers": "bounded worker pool",
+    },
+    "discord-bot": {
+        "runtime": "discord.py",
+        "persistence": "SQLite",
+    },
+}
+_ECOSYSTEM_CUE_RES = tuple(
+    (name, tuple(
+        (cue, re.compile(r"\b" + re.escape(cue).replace(" ", r"[\s_-]+")
+                         + r"\b", re.IGNORECASE))
+        for cue in cues))
+    for name, cues in ECOSYSTEM_SPECS)
+
+
+def normalize_profile_name(profile_name):
+    """T74 (§24): the canonical household profile name, or None.
+
+    Lowercased, trimmed and restricted to ``[a-z0-9_-]`` (max 20
+    chars) so a profile selector can never escape the project root.
+    Never raises.
+    """
+    if not isinstance(profile_name, str):
+        return None
+    text = profile_name.strip().lower()
+    return text if _PROFILE_NAME_RE.match(text) else None
+
+
+def user_profile_path(root, profile_name="default"):
+    """Filesystem path of a household profile document (T74, §24).
+
+    The default profile is ``USER_PROFILE.md``; every other household
+    profile lives in ``USER_PROFILE_<name>.md``. Invalid names fall
+    back to the default profile file.
+    """
+    name = normalize_profile_name(profile_name) or "default"
+    filename = (USER_PROFILE_FILE if name == "default"
+                else "USER_PROFILE_" + name + ".md")
+    return Path(str(root or "")) / filename
+
+
+def _profile_root_text(root):
+    """T74 (§24): the trimmed root string for profile IO; '' for
+    unusable roots (never raises)."""
+    if isinstance(root, (str, Path)):
+        return str(root).strip()
+    return ""
+
+
+def load_user_profile(root, profile_name="default"):
+    """T74 (§24): the household communication profile as markdown.
+
+    A missing/unreadable document degrades to the deterministic
+    scaffold; every read is sanitized through sanitize_machine_facts
+    so a raw machine fact can never ride a prompt. Never raises.
+    """
+    try:
+        root_text = _profile_root_text(root)
+        if not root_text:
+            return USER_PROFILE_SCAFFOLD
+        root_path = Path(root_text)
+        if not root_path.is_dir():
+            return USER_PROFILE_SCAFFOLD
+        profile_file = user_profile_path(root_path, profile_name)
+        if not profile_file.is_file():
+            return USER_PROFILE_SCAFFOLD
+        return sanitize_machine_facts(
+            profile_file.read_text(encoding="utf-8"))
+    except Exception:
+        return USER_PROFILE_SCAFFOLD
+
+
+def _cap_profile_lines(text, max_lines=USER_PROFILE_MAX_LINES):
+    """T74 (§24): hard line cap - the oldest '- ' bullet lines are
+    dropped first, then a hard truncation; headings survive whenever
+    the document still has bullets to give."""
+    lines = text.split("\n")
+    if len(lines) <= max_lines:
+        return text
+    while lines and lines[-1] == "":
+        lines.pop()
+    while len(lines) > max_lines:
+        drop = next((i for i, ln in enumerate(lines)
+                     if ln.startswith("- ")), None)
+        if drop is None:
+            lines = lines[:max_lines]
+            break
+        lines.pop(drop)
+    return "\n".join(lines)
+
+
+def save_user_profile(root, content, profile_name="default"):
+    """T74 (§24): atomically persist a household communication profile.
+
+    The content is sanitized (sanitize_machine_facts), capped at
+    USER_PROFILE_MAX_LINES and normalized to a trailing newline before
+    atomic_write_text. Returns False - never raises - on an invalid
+    profile name, non-string content or any I/O failure.
+    """
+    name = normalize_profile_name(profile_name)
+    if name is None or not isinstance(content, str):
+        return False
+    try:
+        root_text = _profile_root_text(root)
+        if not root_text:
+            return False
+        root_path = Path(root_text)
+        if not root_path.is_dir():
+            return False
+        body = _cap_profile_lines(sanitize_machine_facts(content))
+        if not body.endswith("\n"):
+            body += "\n"
+        atomic_write_text(user_profile_path(root_path, name), body)
+        return True
+    except Exception:
+        return False
+
+
+def _dense_technical(text):
+    """T74 (§24): True when ``text`` is a long, jargon-heavy turn."""
+    if not isinstance(text, str) or len(text) < 200:
+        return False
+    low = text.lower()
+    return any(token in low for token in _DENSE_TECH_TOKENS)
+
+
+def _terse_uncertain(text):
+    """T74 (§24): a short, hesitant user reply."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 24:
+        return False
+    low = stripped.lower()
+    return any(marker in low for marker in _UNCERTAIN_MARKERS)
+
+
+def _profile_signal(user_message, prev_assistant_message):
+    """T74 (§24): (snippet, kind) for the dominant turn signal, or None.
+
+    Confusion cues win; a terse uncertain reply only counts as friction
+    after a dense technical assistant turn; clarity engagement is the
+    fallback. Pure; never raises.
+    """
+    if not isinstance(user_message, str):
+        return None
+    low = user_message.lower()
+    for cue in _PROFILE_CONFUSION_CUES:
+        if cue in low:
+            return (cue, "friction")
+    if (_terse_uncertain(user_message)
+            and _dense_technical(prev_assistant_message)):
+        return ("terse uncertain reply after a dense technical turn",
+                "friction")
+    for cue in _PROFILE_CLARITY_CUES:
+        if cue in low:
+            return (cue, "clarity")
+    return None
+
+
+def _profile_append_bullet(base, bullet):
+    """T74 (§24): insert ``bullet`` into its section - replacing the
+    placeholder, appending after the last non-blank body line, or
+    appending the whole section when it is missing."""
+    section = ("## Confusion & Friction Triggers" if "friction" in bullet
+               else "## What Works Well")
+    lines = base.split("\n")
+    idx = next((i for i, ln in enumerate(lines)
+                if ln.strip() == section), None)
+    if idx is None:
+        return base.rstrip("\n") + "\n\n" + section + "\n" + bullet + "\n"
+    end = len(lines)
+    for i in range(idx + 1, len(lines)):
+        if lines[i].startswith("## "):
+            end = i
+            break
+    for i in range(idx + 1, end):
+        if lines[i].strip() == _PROFILE_PLACEHOLDER:
+            lines[i] = bullet
+            return "\n".join(lines)
+    insert_at = idx + 1
+    for i in range(end - 1, idx, -1):
+        if lines[i].strip():
+            insert_at = i + 1
+            break
+    lines.insert(insert_at, bullet)
+    return "\n".join(lines)
+
+
+def observe_user_turn_signals(user_message, prev_assistant_message,
+                              current_profile_md, chat_fn=None):
+    """T74 (§24): incremental USER_PROFILE.md communication memory.
+
+    Detects confusion cues (huh? / break this down / I'm lost / too
+    technical, or a terse uncertain reply after a dense technical
+    turn) and high-clarity engagement, then records a deduplicated
+    bullet in the matching plain-English section. The result is
+    sanitized and capped at USER_PROFILE_MAX_LINES - chat_fn may
+    condense the document first when the cap is hit (a chat_fn
+    failure falls back to dropping the oldest bullet). Returns the
+    updated markdown, or None when there is nothing new to record.
+    Pure; never raises.
+    """
+    signal = _profile_signal(user_message, prev_assistant_message)
+    if signal is None:
+        return None
+    snippet, kind = signal
+    bullet = ("- " + snippet
+              + (" (confusion/friction signal)" if kind == "friction"
+                 else " (clarity/engagement signal)"))
+    base = (current_profile_md
+            if isinstance(current_profile_md, str)
+            and current_profile_md.strip()
+            else USER_PROFILE_SCAFFOLD)
+    if bullet.strip().casefold() in [ln.strip().casefold()
+                                     for ln in base.split("\n")]:
+        return None
+    updated = sanitize_machine_facts(_profile_append_bullet(base, bullet))
+    if len(updated.split("\n")) > USER_PROFILE_MAX_LINES:
+        if callable(chat_fn):
+            try:
+                condensed = chat_fn(updated)
+            except Exception:
+                condensed = None
+            if isinstance(condensed, str) and condensed.strip():
+                updated = condensed
+        if len(updated.split("\n")) > USER_PROFILE_MAX_LINES:
+            updated = _cap_profile_lines(updated)
+    return updated
+
+
+def infer_ecosystem_and_stack(goal_text, target_dir=None):
+    """T74 (§24): deterministic ecosystem/stack resolution.
+
+    Recognizes the autonomous ecosystem cues in ``goal_text`` (Foundry
+    VTT -> module.json + client-side ES modules + game.settings + zero
+    backend; Mahjong/board/browser game -> zero-build HTML5 Canvas/
+    CSS/ES modules + localStorage + 60-30-10 tokens; OBS/VOD/clipper
+    -> local Python/FFmpeg CLI + atomic JSON + bounded worker pool;
+    Discord bot -> discord.py + SQLite) and - when ``target_dir`` is
+    an existing directory - bounded top-level markers (module.json,
+    discord.py in pyproject.toml/requirements.txt). Returns
+    {ecosystem, stack, signals, known}; the highest signal count wins,
+    ties break by ECOSYSTEM_SPECS order. Pure; never raises.
+    """
+    text = goal_text if isinstance(goal_text, str) else ""
+    low = text.lower()
+    scores = {}
+    signals = []
+    for name, cue_pairs in _ECOSYSTEM_CUE_RES:
+        for cue, rx in cue_pairs:
+            if rx.search(low):
+                scores[name] = scores.get(name, 0) + 1
+                signals.append(cue)
+    if isinstance(target_dir, (str, Path)) and str(target_dir).strip():
+        try:
+            dir_path = Path(str(target_dir).strip())
+            if dir_path.is_dir():
+                names = {p.name for p in list(dir_path.iterdir())[:200]}
+                if "module.json" in names:
+                    scores["foundry-vtt"] = scores.get("foundry-vtt", 0) + 2
+                    signals.append("module.json marker")
+                for marker in ("pyproject.toml", "requirements.txt"):
+                    marker_path = dir_path / marker
+                    if marker_path.is_file():
+                        head = marker_path.read_text(
+                            encoding="utf-8",
+                            errors="replace")[:4000].lower()
+                        if "discord" in head:
+                            scores["discord-bot"] = scores.get(
+                                "discord-bot", 0) + 2
+                            signals.append(marker + " discord.py marker")
+        except Exception:
+            pass
+    best_name, best_score = None, 0
+    for name, _cue_pairs in _ECOSYSTEM_CUE_RES:
+        score = scores.get(name, 0)
+        if score > best_score:
+            best_name, best_score = name, score
+    known = best_name is not None
+    return {"ecosystem": best_name,
+            "stack": dict(ECOSYSTEM_STACKS[best_name]) if known else {},
+            "signals": signals,
+            "known": known}
+
+
+def _ecosystem_defaults_block(eco):
+    """T74 (§24): render the <ecosystem_defaults> block, or ''."""
+    if not isinstance(eco, dict) or not eco.get("known"):
+        return ""
+    lines = ["<ecosystem_defaults>",
+             "Detected ecosystem: " + str(eco.get("ecosystem")) + ".",
+             "Apply these autonomous defaults when planning this "
+             "project:"]
+    stack = eco.get("stack") or {}
+    for key in sorted(stack):
+        lines.append("- " + key + ": " + str(stack[key]))
+    lines.append("</ecosystem_defaults>")
+    return "\n".join(lines)
+
+
+def user_profile_context_block(root, goal_text="", profile_name="default"):
+    """T74 (§24): the <user_profile> + <ecosystem_defaults> context
+    blocks for an existing target directory, or '' for anything else.
+
+    The profile document is sanitized/clipped; the ecosystem defaults
+    are inferred from ``goal_text`` plus bounded target-dir markers.
+    Never raises.
+    """
+    try:
+        root_text = _profile_root_text(root)
+        if not root_text:
+            return ""
+        root_path = Path(root_text)
+        if not root_path.is_dir():
+            return ""
+        profile = load_user_profile(root_path, profile_name)
+        parts = ["<user_profile>\n"
+                 + boa.clip(profile.strip(), _USER_PROFILE_CLIP, 0)
+                 + "\n</user_profile>"]
+        eco_block = _ecosystem_defaults_block(
+            infer_ecosystem_and_stack(goal_text, target_dir=root_text))
+        if eco_block:
+            parts.append(eco_block)
+        return "\n\n".join(parts)
+    except Exception:
+        return ""
+
+
 def commit_workflow_branch(worktree, written, branch, run_cmd=None,
                            message=None):
     """Commit only ``written`` files on the workflow branch in ``worktree``."""
@@ -3130,6 +3541,11 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
         existing_ctx = dict(existing_ctx)
         existing_ctx["architecture_md"] = chunked_section_slice(
             existing_ctx["architecture_md"])
+    # T74 (§24): communication memory + ecosystem defaults ride the Stage 1
+    # context of an existing target; the profile is read from the source
+    # checkout (git-ignored, so a fresh worktree never carries it).
+    extra_blocks = user_profile_context_block(
+        source, _transcript_goal_text(transcript))
     existing = {}
     if existing_ctx:
         if existing_ctx.get("architecture_md"):
@@ -3144,7 +3560,7 @@ def compile_project_continuation(cfg, transcript, target_dir, chat,
         custom = resolve_custom_architecture(dest, source)
     ok, manifest, errors, written = compile_project(
         cfg, transcript, dest, chat, run_cmd=run, existing_context=existing_ctx,
-        custom_architecture=custom)
+        custom_architecture=custom, extra_blocks=extra_blocks)
     if not ok or manifest is None:
         _cleanup_failed_worktree(source, worktree_path, branch, run)
         return {"ok": False, "manifest": manifest, "errors": errors,
@@ -3642,7 +4058,7 @@ def _existing_suite_collect_ok(cfg, manifest, target, run_cmd, timeout):
 
 def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
                     existing_context=None, custom_architecture=None,
-                    layers=None):
+                    layers=None, extra_blocks=""):
     """Run the 3-stage compile; return (ok, manifest|None, errors, written).
 
     chat(prompt) -> str is the injected LLM seam; run_cmd(cmd, cwd, timeout)
@@ -3688,7 +4104,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
     # instead of a raw section dump).
     raw = _chat(build_architecture_prompt(
         transcript, existing_context=existing_context, layers=layers,
-        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec))
+        implicit_needs=implicit_needs, ui_design_spec=ui_design_spec,
+        extra_blocks=extra_blocks))
     arch, truncated = extract_architecture_md(raw)
     existing_md = ""
     if isinstance(existing_context, dict):
@@ -3727,7 +4144,8 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
             build_architecture_prompt(
                 transcript, existing_context=existing_context,
                 layers=layers, implicit_needs=implicit_needs,
-                ui_design_spec=ui_design_spec)
+                ui_design_spec=ui_design_spec,
+                extra_blocks=extra_blocks)
             + "\n\nREPAIR NOTE: your previous ARCHITECTURE.md reply was "
               "missing these required section headings: "
               + ", ".join(missing)

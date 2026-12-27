@@ -227,6 +227,8 @@ I18N_CATALOG = {
         "format_prompt_btn": "Format Strict TDD Prompt",
         "format_prompt_running": "Formatting strict TDD prompt...",
         "format_prompt_fail": "Prompt formatting failed - try again.",
+        "user_profile_label": "Profile",
+        "user_profile_save": "Save",
     },
     "de": {
         "lang_label": "Sprache",
@@ -335,6 +337,8 @@ I18N_CATALOG = {
         "format_prompt_btn": "Strengen TDD-Prompt formatieren",
         "format_prompt_running": "Strenger TDD-Prompt wird formatiert...",
         "format_prompt_fail": "Prompt-Formatierung fehlgeschlagen - erneut versuchen.",
+        "user_profile_label": "Profil",
+        "user_profile_save": "Speichern",
     },
     "es": {
         "lang_label": "Idioma",
@@ -443,6 +447,8 @@ I18N_CATALOG = {
         "format_prompt_btn": "Formatear prompt TDD estricto",
         "format_prompt_running": "Formateando prompt TDD estricto...",
         "format_prompt_fail": "Falló el formateo del prompt - inténtelo de nuevo.",
+        "user_profile_label": "Perfil",
+        "user_profile_save": "Guardar",
     },
 }
 GPU_TIMEOUT_SEC = 5
@@ -1143,6 +1149,22 @@ def _last_user_text(messages):
     return ""
 
 
+def _user_profile_context(target_path, goal_text=""):
+    """T74 (§24): <user_profile> + <ecosystem_defaults> block for Studio
+    chat; '' when no target folder is active (the frozen target_path=None
+    prompt shape never sees it). Never raises."""
+    if not target_path:
+        return ""
+    try:
+        expanded = os.path.expanduser(str(target_path).strip())
+        if not os.path.isdir(expanded):
+            return ""
+        return _architect_compiler_module.user_profile_context_block(
+            expanded, goal_text=goal_text)
+    except Exception:
+        return ""
+
+
 def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
@@ -1174,6 +1196,13 @@ def architect_chat_send(messages, role=None, target_path=None):
     tools_block = _file_tools_block(target_path)
     if tools_block:
         system_prompt = system_prompt + "\n\n" + tools_block
+    # T74 (§24): communication memory + autonomous stack defaults ride the
+    # Studio system prompt only when a target folder is active; the frozen
+    # target_path=None prompt shape never sees them.
+    profile_block = _user_profile_context(target_path,
+                                          _last_user_text(messages))
+    if profile_block:
+        system_prompt = system_prompt + "\n\n" + profile_block
     # T73 (§23): decisive "just build it" fast-track - an actionable goal
     # with an active target folder locks discovery immediately; the frozen
     # target_path=None prompt shape never sees the clause.
@@ -2319,6 +2348,10 @@ header {
 }
 .header-actions button:hover { color: var(--text); border-color: var(--accent); }
 .header-actions button:disabled { opacity: 0.55; cursor: default; }
+.header-actions details { position: relative; }
+.header-actions details summary { cursor: pointer; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
+.header-actions details[open] { position: absolute; right: 0; top: 100%; z-index: 60; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 280px; }
+#user-profile-view { width: 100%; min-height: 120px; font: inherit; font-size: 0.8rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
 main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
 .banner {
   background: var(--panel);
@@ -2525,6 +2558,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
     </select>
   </nav>
   <div class="header-actions">
+    <details id="user-profile-details">
+      <summary data-i18n="user_profile_label" aria-label="Communication profile">Profile</summary>
+      <select id="user-profile-select" title="Communication profile" aria-label="Communication profile" onchange="loadUserProfile(this.value)">
+        <option value="default">default</option>
+        <option value="family">family</option>
+        <option value="guest">guest</option>
+      </select>
+      <textarea id="user-profile-view" rows="8" spellcheck="false" aria-label="Profile content"></textarea>
+      <button id="user-profile-save" data-i18n="user_profile_save" aria-label="Save profile" onclick="saveUserProfile()">Save</button>
+    </details>
     <button id="reload-studio-btn" data-i18n="reload_studio" aria-label="Reload Studio server" onclick="reloadStudio()">Reload Studio</button>
   </div>
 </header>
@@ -2954,6 +2997,31 @@ function handleToggle(el) {
   if (el.open) openTicketDetails.add(tid);
   else openTicketDetails.delete(tid);
 }
+async function loadUserProfile(name) {
+  const view = document.getElementById("user-profile-view");
+  if (!view) return;
+  try {
+    const resp = await fetch("/api/user-profile?profile=" + encodeURIComponent(name || "default"));
+    if (!resp.ok) throw new Error("profile load failed");
+    const data = await resp.json();
+    view.value = data.content || "";
+  } catch (e) { /* keep the previously shown profile */ }
+}
+
+async function saveUserProfile() {
+  const sel = document.getElementById("user-profile-select");
+  const view = document.getElementById("user-profile-view");
+  if (!sel || !view) return;
+  try {
+    const resp = await fetch("/api/user-profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: sel.value, content: view.value })
+    });
+    if (!resp.ok) throw new Error("profile save failed");
+  } catch (e) { /* the status banner surfaces save failures */ }
+}
+
 async function reloadStudio() {
   const btn = document.getElementById("reload-studio-btn");
   if (btn) { btn.disabled = true; }
@@ -4540,6 +4608,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                              for file_, line_no, kind, text
                              in findings[:50]],
             })
+        elif path == "/api/user-profile":
+            # T74 (§24): household communication profile read endpoint.
+            qs = parse_qs(parsed.query)
+            raw_profile = (qs.get("profile") or ["default"])[0]
+            name = _architect_compiler_module.normalize_profile_name(
+                raw_profile)
+            if name is None:
+                self._send_json(400, {"error": "invalid profile name",
+                                      "status": 400})
+                return
+            root = getattr(self.server, "root_dir", Path.cwd())
+            profile_file = _architect_compiler_module.user_profile_path(
+                root, name)
+            content = _architect_compiler_module.load_user_profile(
+                root, name)
+            self._send_json(200, {"ok": True, "profile": name,
+                                  "exists": profile_file.is_file(),
+                                  "content": content})
         else:
             self._send_json(404, {"error": "not found", "path": path, "status": 404})
 
@@ -4962,6 +5048,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                 encoding="utf-8")
             self._send_json(200, {"ok": True, "preset": preset,
                                   "roles_mode": merged.get("roles_mode")})
+            return
+        if path == "/api/user-profile":
+            # T74 (§24): household communication profile save endpoint.
+            root = getattr(self.server, "root_dir", Path.cwd())
+            payload = self._read_json_body()
+            if (not isinstance(payload, dict)
+                    or not isinstance(payload.get("content"), str)):
+                self._send_json(400, {"error": "content string required",
+                                      "status": 400})
+                return
+            raw_profile = payload.get("profile", "default")
+            if not isinstance(raw_profile, str):
+                self._send_json(400, {"error": "profile must be a string",
+                                      "status": 400})
+                return
+            name = _architect_compiler_module.normalize_profile_name(
+                raw_profile)
+            if name is None:
+                self._send_json(400, {"error": "invalid profile name",
+                                      "status": 400})
+                return
+            if not _architect_compiler_module.save_user_profile(
+                    root, payload["content"], name):
+                self._send_json(502, {"error": "profile save failed",
+                                      "status": 502})
+                return
+            self._send_json(200, {"ok": True, "profile": name})
             return
         self._send_json(405, {
             "error": "method not allowed",

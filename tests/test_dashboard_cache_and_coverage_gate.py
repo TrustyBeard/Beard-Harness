@@ -413,7 +413,8 @@ def test_builder_signatures_frozen():
     sig_a = list(inspect.signature(
         architect_compiler.build_architecture_prompt).parameters)
     assert sig_a == ["transcript", "existing_context", "layers",
-                     "implicit_needs", "ui_design_spec"]
+                     "implicit_needs", "ui_design_spec",
+                     "extra_blocks"]  # T74 (§24): optional trailing context-blocks kwarg
     sig_t = list(inspect.signature(
         architect_compiler.build_tasks_prompt).parameters)
     assert sig_t == ["architecture_md", "transcript", "existing_context",

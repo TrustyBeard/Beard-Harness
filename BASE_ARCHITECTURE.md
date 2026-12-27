@@ -34,6 +34,13 @@ weaken them.
 - LESSONS.md is strictly per-project: edge cases and programming language
   quirks are not universal, so never copy lessons from another project -
   every project owns and starts with its own empty memory.
+- Keep a git-ignored USER_PROFILE.md communication memory beside the
+  project: four plain-English sections (Technical Comfort Level,
+  Communication & Pacing Preferences, What Works Well, Confusion &
+  Friction Triggers) adapt the assistant's pacing to the human;
+  household profiles (USER_PROFILE_<name>.md, e.g. default/family/guest)
+  switch the memory per person. The document is sanitized of machine
+  facts, capped, written atomically and never committed.
 
 ## 5. Repository hygiene
 
