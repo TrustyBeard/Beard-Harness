@@ -166,6 +166,10 @@ I18N_CATALOG = {
         "queue_order": "Order (1 = first)",
         "start_now": "Start right away",
         "expand_scope_btn": "Expand Scope",
+        "pre_release_audit_title": "Pre-Release Security & Readiness Check",
+        "pre_release_audit_sub": "One-click audit of the target project: security, secrets, concurrency, resource leaks, licensing, privacy and cold-start resilience.",
+        "pre_release_audit_btn": "Run Pre-Release Audit",
+        "pre_release_audit_autofix_btn": "Auto-Fix Findings",
         "build_project_files": "Build Project Files",
         "publish_blueprints": "Publish Blueprints",
         "project_vision": "Project Vision",
@@ -276,6 +280,10 @@ I18N_CATALOG = {
         "queue_order": "Reihenfolge (1 = zuerst)",
         "start_now": "Sofort starten",
         "expand_scope_btn": "Umfang erweitern",
+        "pre_release_audit_title": "Pre-Release-Sicherheit & Bereitschaft",
+        "pre_release_audit_sub": "Ein-Klick-Prüfung des Zielprojekts: Sicherheit, Secrets, Nebenläufigkeit, Ressourcen-Lecks, Lizenzen, Privatsphäre und Start-Robustheit.",
+        "pre_release_audit_btn": "Pre-Release-Prüfung starten",
+        "pre_release_audit_autofix_btn": "Befunde automatisch beheben",
         "build_project_files": "Projektdateien erstellen",
         "publish_blueprints": "Blueprints veröffentlichen",
         "project_vision": "Projektvision",
@@ -386,6 +394,10 @@ I18N_CATALOG = {
         "queue_order": "Orden (1 = primero)",
         "start_now": "Empezar ahora",
         "expand_scope_btn": "Ampliar alcance",
+        "pre_release_audit_title": "Seguridad y preparación previa al lanzamiento",
+        "pre_release_audit_sub": "Audición de un clic del proyecto destino: seguridad, secretos, concurrencia, fugas de recursos, licencias, privacidad y resiliencia de arranque.",
+        "pre_release_audit_btn": "Ejecutar revisión previa al lanzamiento",
+        "pre_release_audit_autofix_btn": "Corrección automática de hallazgos",
         "build_project_files": "Crear archivos del proyecto",
         "publish_blueprints": "Publicar blueprints",
         "project_vision": "Visión del proyecto",
@@ -2277,6 +2289,18 @@ def _doctor_report(root):
     return harness.run_doctor(root=root)
 
 
+def architect_pre_release_audit(target_path):
+    """T77 (§27): pre-release audit seam (lazy import, monkeypatch-friendly).
+
+    The Studio Pre-Release Audit card POSTs /api/pre-release-audit; this
+    indirection keeps the dashboard -> write_guard dependency to the
+    single audit call (§1 charter: modules reach each other through
+    injected seams).
+    """
+    import write_guard
+    return write_guard.run_pre_release_audit(target_path)
+
+
 def index_html():
     """The single-page Monitor + Architect Studio app (§5, §8.1, §10.4, §11.4).
 
@@ -2887,6 +2911,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           </div>
           <button id="expand-scope-btn" class="primary" data-i18n="expand_scope_btn" onclick="expandProjectScope()">Expand Scope</button>
           <div id="expand-scope-output" class="status-box"></div>
+        </div>
+
+        <div class="card">
+          <h3 data-i18n="pre_release_audit_title">Pre-Release Security & Readiness Check</h3>
+          <p class="muted" data-i18n="pre_release_audit_sub">One-click audit of the target project: security, secrets, concurrency, resource leaks, licensing, privacy and cold-start resilience.</p>
+          <div class="field">
+            <label for="pre-release-audit-target" data-i18n="project_folder">Project Folder</label>
+            <input id="pre-release-audit-target" type="text" placeholder="/home/user/projects/my-app">
+          </div>
+          <button id="pre-release-audit-btn" class="primary" data-i18n="pre_release_audit_btn" onclick="runPreReleaseAudit()">Run Pre-Release Audit</button>
+          <button id="pre-release-audit-autofix-btn" data-i18n="pre_release_audit_autofix_btn" onclick="preReleaseAuditAutoFix()">Auto-Fix Findings</button>
+          <div id="pre-release-audit-output" class="status-box"></div>
         </div>
 
         <div class="card">
@@ -4318,6 +4354,43 @@ function sendToExpandScope(source) {
   expandProjectScope();
 }
 
+let preReleaseAuditLast = null;
+
+async function runPreReleaseAudit() {
+  const target = document.getElementById("pre-release-audit-target");
+  const output = document.getElementById("pre-release-audit-output");
+  const btn = document.getElementById("pre-release-audit-btn");
+  const folder = target ? target.value.trim() : "";
+  if (!folder) {
+    if (output) { output.textContent = "Project folder is required."; output.className = "status-box warn"; }
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (output) { output.textContent = "Auditing..."; output.className = "status-box"; }
+  try {
+    const resp = await fetch("/api/pre-release-audit", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: folder})
+    });
+    const data = await resp.json();
+    preReleaseAuditLast = data;
+    const cls = data.status === "ready" ? "ok" : (data.status === "blocked" ? "bad" : "warn");
+    if (output) { output.textContent = (data.status || "unknown") + ": " + (data.summary || ""); output.className = "status-box " + cls; }
+  } catch (err) {
+    if (output) { output.textContent = "Audit failed - see the console."; output.className = "status-box bad"; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function preReleaseAuditAutoFix() {
+  const data = preReleaseAuditLast;
+  const input = document.getElementById("expand-scope-input");
+  if (!data || !data.fix_prompt) return;
+  if (input) input.value = data.fix_prompt;
+}
+
 async function expandProjectScope(force) {
   const input = document.getElementById("expand-scope-input");
   const target = document.getElementById("expand-scope-target");
@@ -4525,7 +4598,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/models/apply-preset",
                     "/api/architect/adopt",
                     "/api/architect/format-prompt",
-                    "/api/architect/handoff"):
+                    "/api/architect/handoff",
+                    "/api/pre-release-audit"):
             self._send_json(405, {
                 "error": "method not allowed",
                 "method": self.command,
@@ -4672,6 +4746,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         parsed, path = self._path()
+        if path == "/api/pre-release-audit":
+            payload = self._read_json_body()
+            if not isinstance(payload, dict):
+                self._send_json(400, {"error": "invalid JSON body",
+                                      "status": 400})
+                return
+            target = payload.get("target_path")
+            if not isinstance(target, str) or not target.strip():
+                self._send_json(400, {"error": "target_path must be a "
+                                               "non-empty string",
+                                      "status": 400})
+                return
+            self._send_json(200, architect_pre_release_audit(
+                target.strip()))
+            return
         if path == "/api/runtime":
             root = getattr(self.server, "root_dir", Path.cwd())
             payload = self._read_json_body()

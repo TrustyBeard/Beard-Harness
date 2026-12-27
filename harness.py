@@ -2845,6 +2845,10 @@ def main(repo_root=None, config_path=None):
         for line in report["lines"]:
             print(line)
         raise SystemExit(0 if report["ok"] else 1)
+    # T77 (§27): --pre-release-audit <target> mirrors the --doctor precedent -
+    # one-shot static audit before any config load.
+    if "--pre-release-audit" in sys.argv[1:]:
+        raise SystemExit(_run_pre_release_audit_cli(repo_root))
     if config_path:
         cfg_path = Path(config_path)
     elif (repo_root / "harness_config.json").exists():
@@ -3044,6 +3048,24 @@ def _safe_json_load(path):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _run_pre_release_audit_cli(repo_root):
+    """T77 (§27): --pre-release-audit <target> CLI hook (doctor precedent).
+
+    Prints the audit result as single-line JSON; returns 0 when the target
+    is release-ready, 1 otherwise. Never raises.
+    """
+    import write_guard
+    argv = sys.argv[1:]
+    target = None
+    if "--pre-release-audit" in argv:
+        idx = argv.index("--pre-release-audit")
+        if idx + 1 < len(argv) and not argv[idx + 1].startswith("--"):
+            target = argv[idx + 1]
+    result = write_guard.run_pre_release_audit(target or str(repo_root))
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
 
 
 def run_doctor(root=None, run_cmd=None, probe_url=None, which=None):

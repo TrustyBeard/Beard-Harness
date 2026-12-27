@@ -213,6 +213,10 @@ def test_non_atomic_json_write_flagged(tmp_path):
     (target / "state.py").write_text(
         "from pathlib import Path\n"
         "Path('state.json').write_text('{}')\n", encoding="utf-8")
+    (target / "state2.py").write_text(
+        "open('cache.json', 'w').write('{}')\n", encoding="utf-8")
+    (target / "state3.py").write_text(
+        "open('notes.txt', 'w').write('x')\n", encoding="utf-8")
     result = write_guard.run_pre_release_audit(str(target))
     cats = {f["category"] for f in result["findings"]}
     assert "atomicity" in cats
@@ -300,7 +304,10 @@ def test_personal_fan_use_manifest_flagged(tmp_path):
 def test_dependency_wildcards_flagged(tmp_path):
     target = _make_ready_project(tmp_path / "t")
     (target / "requirements.txt").write_text(
-        "requests==*\nflask>=1.0\n", encoding="utf-8")
+        "# pinned below\nrequests==*\nflask>=1.0\n", encoding="utf-8")
+    (target / "package.json").write_text(
+        '{\n  "dependencies": {\n    "dep": "*"\n  }\n}\n',
+        encoding="utf-8")
     result = write_guard.run_pre_release_audit(str(target))
     deps = [f for f in result["findings"]
             if f["category"] == "dependencies"]

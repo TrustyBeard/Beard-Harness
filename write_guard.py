@@ -20,6 +20,7 @@ A failed gate raises WriteGuardError BEFORE a single byte touches disk.
 Pure stdlib; the nested-pytest runner is an injected seam so tests never
 spawn a real subprocess.
 """
+import ast
 import hashlib
 import os
 import re
@@ -670,3 +671,283 @@ def audit_generated_ui_and_perf(content, filename=""):
     elif name.endswith((".js", ".ts", ".cs", ".cpp", ".h", ".gd")):
         findings += audit_runtime_performance_patterns(content)
     return findings
+
+
+# ---------------------------------------------------------------------------
+# T77 (§27): one-button pre-release audit - static seven-category scan
+# ---------------------------------------------------------------------------
+
+_AUDIT_PRUNE_DIRS = frozenset({
+    "venv", ".venv", ".git", ".worktrees", ".harness_backups",
+    "__pycache__", ".pytest_cache", ".harness_attempts", "node_modules",
+})
+_AUDIT_CODE_SUFFIXES = (".py", ".js", ".ts", ".cs", ".cpp", ".h", ".gd")
+_AUDIT_MANIFEST_NAMES = frozenset({"requirements.txt", "pyproject.toml",
+                                   "package.json", "Cargo.toml"})
+_AUDIT_COPYLEFT_RE = re.compile(r"\b(agpl|sspl|gpl)\b", re.IGNORECASE)
+_AUDIT_LICENSE_FIELD_RE = re.compile(
+    r"(?:license|licenses)[\"']?\s*[:=]\s*[\"']([^\"']+)", re.IGNORECASE)
+_AUDIT_URL_RE = re.compile(r"https?://[^\s\"')>\]]+")
+_AUDIT_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_AUDIT_ATOMIC_MARKERS = ("mkstemp", "os.replace", "atomic")
+_AUDIT_ROTATION_MARKERS = ("RotatingFileHandler", "maxBytes", "rotate",
+                           "truncate")
+_AUDIT_HANDLE_NAMES = ("socket.socket", "Popen", "subprocess.Popen")
+_AUDIT_CLEANUP_METHODS = ("close", "wait", "terminate", "communicate")
+
+
+def _audit_dotted_name(node):
+    """Dotted source name of a call target ('socket.socket', 'open')."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _audit_parent_map(tree):
+    parents = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[id(child)] = parent
+    return parents
+
+
+def _audit_has_ancestor(node, parents, kind):
+    current = parents.get(id(node))
+    while current is not None:
+        if isinstance(current, kind):
+            return True
+        current = parents.get(id(current))
+    return False
+
+
+def _audit_subtree_has(node, needle):
+    for sub in ast.walk(node):
+        if (isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                and needle in sub.value):
+            return True
+    return False
+
+
+def _audit_call_mode(node):
+    if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
+        return str(node.args[1].value)
+    return "r"
+
+
+def _audit_scan_manifest(rel, text, name, add):
+    """Category 5: wildcard versions + copyleft licenses (T77 §27)."""
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//")):
+            continue
+        license_match = _AUDIT_LICENSE_FIELD_RE.search(line)
+        if license_match and _AUDIT_COPYLEFT_RE.search(
+                license_match.group(1)):
+            add("medium", "dependencies", rel, lineno,
+                "copyleft license (%s) conflicts with proprietary/commercial "
+                "distribution" % license_match.group(1).strip())
+            continue
+        if name == "requirements.txt":
+            if "*" in stripped or "latest" in stripped.lower():
+                add("medium", "dependencies", rel, lineno,
+                    "unpinned wildcard dependency version - pin an exact "
+                    "release")
+        elif "*" in line or "latest" in line.lower():
+            add("medium", "dependencies", rel, lineno,
+                "unpinned wildcard dependency version - pin an exact "
+                "release")
+
+
+def _audit_scan_python(rel, text, add):
+    """AST categories for one generated .py file (T77 §27): atomicity,
+    handle leaks, corrupt-save resilience, unbounded log growth."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    has_atomic = any(m in text for m in _AUDIT_ATOMIC_MARKERS)
+    has_rotation = any(m in text for m in _AUDIT_ROTATION_MARKERS)
+    parents = _audit_parent_map(tree)
+    if not has_atomic:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            dotted = _audit_dotted_name(node.func)
+            if dotted == "write_text":
+                if _audit_subtree_has(node.func.value, ".json"):
+                    add("medium", "atomicity", rel, node.lineno,
+                        "non-atomic .json write - use a temp-file + "
+                        "os.replace helper")
+            elif dotted == "open":
+                mode = _audit_call_mode(node)
+                if ("w" in mode and node.args
+                        and _audit_subtree_has(node.args[0], ".json")):
+                    add("medium", "atomicity", rel, node.lineno,
+                        "non-atomic .json write - use a temp-file + "
+                        "os.replace helper")
+    closed = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _AUDIT_CLEANUP_METHODS
+                and isinstance(node.func.value, ast.Name)):
+            closed.add(node.func.value.id)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if _audit_dotted_name(node.func) not in _AUDIT_HANDLE_NAMES:
+            continue
+        if _audit_has_ancestor(node, parents, ast.With):
+            continue
+        parent = parents.get(id(node))
+        if isinstance(parent, ast.Attribute):
+            continue
+        assigned = None
+        if isinstance(parent, ast.Assign) and node is parent.value:
+            if parent.targets and isinstance(parent.targets[0], ast.Name):
+                assigned = parent.targets[0].id
+        if assigned is not None and assigned in closed:
+            continue
+        add("medium", "leaks", rel, node.lineno,
+            "unmanaged socket/Popen handle - use a with-block or "
+            "close()/wait() it")
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call)
+                and _audit_dotted_name(node.func)
+                in ("json.load", "json.loads")
+                and not _audit_has_ancestor(node, parents, ast.Try)):
+            add("medium", "resilience", rel, node.lineno,
+                "json load without a corrupt-save fallback - guard it with "
+                "try/except (JSONDecodeError, OSError)")
+    if not has_rotation:
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and _audit_dotted_name(node.func) == "open"):
+                mode = _audit_call_mode(node)
+                if ("a" in mode and node.args
+                        and _audit_subtree_has(node.args[0], ".log")):
+                    add("low", "resilience", rel, node.lineno,
+                        "unbounded log append - rotate or cap the log file")
+
+
+def _audit_finalize(findings, draft):
+    """Shape the audit result (T77 §27)."""
+    severities = {f["severity"] for f in findings}
+    if "high" in severities:
+        status = "blocked"
+    elif findings:
+        status = "needs_attention"
+    else:
+        status = "ready"
+    if findings:
+        counts = {s: sum(1 for f in findings if f["severity"] == s)
+                  for s in ("high", "medium", "low")}
+        summary = ("%d finding(s): %d high, %d medium, %d low."
+                   % (len(findings), counts["high"], counts["medium"],
+                      counts["low"]))
+        fix_prompt = ("Expand Scope - pre-release audit remediation "
+                      "prompt:\n"
+                      + "\n".join(
+                          "- [%s] %s (%s:%d) %s"
+                          % (f["severity"], f["category"],
+                             f["file"] or ".", f["line"], f["message"])
+                          for f in findings)
+                      + "\nFix each finding, keep the suite green, and "
+                        "re-run the audit until status is ready.")
+    else:
+        summary = "No findings - the target looks release-ready."
+        fix_prompt = ""
+    return {"ok": status == "ready", "status": status, "summary": summary,
+            "findings": findings, "fix_prompt": fix_prompt,
+            "privacy_disclosure_draft": draft}
+
+
+def run_pre_release_audit(target_dir):
+    """T77 (§27): one-button pre-release audit of a target project.
+
+    Pure stdlib + AST, never raises. Prunes venv/.git/.worktrees/
+    .harness_backups (and caches). Seven categories: security & secrets,
+    atomic state writes, resource/handle leaks, release & IP readiness,
+    dependency licenses, outbound-network privacy disclosure, and
+    cold-start/corrupt-save resilience. Returns
+    {"ok": bool, "status": "ready"|"needs_attention"|"blocked",
+     "summary": str, "findings": [{"severity", "category", "file", "line",
+     "message"}], "fix_prompt": str, "privacy_disclosure_draft":
+     str|None} - fix_prompt is a ready-to-run Expand Scope remediation
+    prompt; any high-severity finding blocks the release.
+    """
+    root = Path(str(target_dir or ""))
+    findings = []
+
+    def add(severity, category, file, line, message):
+        findings.append({"severity": severity, "category": category,
+                         "file": str(file), "line": int(line),
+                         "message": message})
+
+    if not root.is_dir():
+        add("high", "target", "", 0,
+            "target directory does not exist: %s" % root)
+        return _audit_finalize(findings, None)
+
+    root_names = []
+    external_endpoints = set()
+    for dirpath, dirnames, filenames in os.walk(str(root)):
+        dirnames[:] = sorted(name for name in dirnames
+                             if name not in _AUDIT_PRUNE_DIRS)
+        if dirpath == str(root):
+            root_names = [name.lower() for name in filenames]
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            rel = str(path.relative_to(str(root)))
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if name.endswith(".py"):
+                for message in audit_security_baseline(text):
+                    add("high", "security", rel, 0, message)
+                _audit_scan_python(rel, text, add)
+            if name.endswith((".py", ".md")):
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    for kind, masked in _hygiene_scan_line(line):
+                        add("high", "secrets", rel, lineno,
+                            "raw %s machine fact: %s" % (kind, masked))
+            if name.endswith(_AUDIT_CODE_SUFFIXES):
+                for match in _AUDIT_URL_RE.finditer(text):
+                    url = match.group(0)
+                    host = url.split("//", 1)[1].split("/")[0].split(":")[0]
+                    if host not in _AUDIT_LOOPBACK_HOSTS:
+                        external_endpoints.add(url)
+            if name in _AUDIT_MANIFEST_NAMES:
+                _audit_scan_manifest(rel, text, name, add)
+            if name.endswith(".json") and "personal-fan-use" in text:
+                add("high", "ip_readiness", rel, 0,
+                    "personal-fan-use asset manifest - not releasable for "
+                    "public/commercial distribution")
+
+    if not any(n.startswith("license") for n in root_names):
+        add("low", "release", "LICENSE", 0,
+            "LICENSE file missing - public/commercial release needs an "
+            "explicit license")
+    if not any(n.startswith("readme") for n in root_names):
+        add("low", "release", "README.md", 0,
+            "README.md missing - document what the project does and how "
+            "to run it")
+
+    draft = None
+    if external_endpoints:
+        draft = ("# Privacy Disclosure\n\nThis project contacts the "
+                 "following external endpoints:\n"
+                 + "".join("- %s\n" % u
+                           for u in sorted(external_endpoints))
+                 + "\nEverything else runs offline; no other data "
+                   "leaves the machine.\n")
+        if not (root / "PRIVACY.md").is_file():
+            add("medium", "privacy", "PRIVACY.md", 0,
+                "%d external endpoint(s) detected without a plain-English "
+                "PRIVACY.md disclosure" % len(external_endpoints))
+    return _audit_finalize(findings, draft)
