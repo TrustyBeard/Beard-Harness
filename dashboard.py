@@ -20,6 +20,10 @@ Routes:
      beard-harness itself (§13.3, §13.5)
  * ``/api/architect/custom-architecture`` POST: read/write the per-project
      rules file inside the user-chosen target (§13.4)
+ * ``/api/architect/scan-prompts`` POST: enumerate the target's prompts/
+     folder into dependency-ordered batch prompt records (§35)
+ * ``/api/architect/batch-prompts`` POST: turn selected prompts/ files into
+     depends_on-chained TDD tickets + a path-deduped queue entry (§35)
   * ``/api/merge``          POST: merge a finished agent build branch into a
     queued project with an automatic backup (§12.4)
   * ``/api/merge/rollback`` POST: undo the last merge via git reset (§12.4)
@@ -28,7 +32,9 @@ Read-only except for the explicit Architect Studio compile target and
 ``projects_queue.json`` (§8.1), and the §12.4 merge endpoints' explicit
 queued-project targets (protected by an automatic backup + rollback).
 The §13.4 rules endpoint writes exactly ``CUSTOM_ARCHITECTURE.md`` inside
-the user-chosen target folder.
+the user-chosen target folder. The §35 batch-prompts endpoint appends
+tickets to the target project's ``tasks.json`` inside the user-chosen
+folder and enqueues that folder through the path-deduped queue seam.
 """
 
 from __future__ import annotations
@@ -256,6 +262,11 @@ I18N_CATALOG = {
         "user_profile_label": "Profile",
         "user_profile_save": "Save",
         "thermal_badge": "GPU thermal pause",
+        "batch_prompts_btn": "Batch prompts/ Folder",
+        "batch_prompts_scan": "prompts/ folder preview",
+        "batch_prompts_queue": "Queue Selected Prompts →",
+        "batch_prompts_none": "No prompt files found in prompts/.",
+        "batch_prompts_done": "Batch queued - tickets chained with depends_on.",
     },
     "de": {
         "lang_label": "Sprache",
@@ -378,6 +389,11 @@ I18N_CATALOG = {
         "user_profile_label": "Profil",
         "user_profile_save": "Speichern",
         "thermal_badge": "GPU-Thermische Pause",
+        "batch_prompts_btn": "Prompts-Ordner bündeln",
+        "batch_prompts_scan": "Vorschau des prompts/-Ordners",
+        "batch_prompts_queue": "Ausgewählte Prompts einreihen →",
+        "batch_prompts_none": "Keine Prompt-Dateien in prompts/ gefunden.",
+        "batch_prompts_done": "Batch eingereiht - Tickets mit depends_on verkettet.",
     },
     "es": {
         "lang_label": "Idioma",
@@ -500,6 +516,11 @@ I18N_CATALOG = {
         "user_profile_label": "Perfil",
         "user_profile_save": "Guardar",
         "thermal_badge": "Pausa térmica de GPU",
+        "batch_prompts_btn": "Prompts/ por lotes",
+        "batch_prompts_scan": "Vista previa de la carpeta prompts/",
+        "batch_prompts_queue": "Encolar prompts seleccionados →",
+        "batch_prompts_none": "No se encontraron archivos de prompts/.",
+        "batch_prompts_done": "Lote encolado - tickets encadenados con depends_on.",
     },
 }
 GPU_TIMEOUT_SEC = 5
@@ -1626,6 +1647,127 @@ def architect_detect_self(payload):
     target = os.path.expanduser(target.strip())
     return {"self_target": bool(
         _architect_compiler_module.detect_harness_self_target(target))}
+
+
+def architect_scan_prompts(payload):
+    """T85 (§35): scan seam - enumerate the target's prompts/ folder into
+    dependency-ordered batch prompt records. Raises only for payload
+    validation; the compiler scanner itself is total and never raises."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target = payload.get("target_path")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("target_path required")
+    prompts = _architect_compiler_module.scan_prompts_folder(target.strip())
+    return {"ok": True, "prompts": prompts}
+
+
+def architect_batch_prompts(payload):
+    """T85 (§35): batch seam - turn the selected prompts/ files into
+    sequential depends_on-chained TDD tickets inside the target project's
+    tasks.json (ids continue from the existing max; prompt files already
+    covered are skipped via their notes marker) and enqueue the directory
+    exactly once through the path-dedupe queue seam - never colliding
+    duplicate queue entries for the same project directory."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    target = payload.get("target_path")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("target_path required")
+    selected = payload.get("selected")
+    if not isinstance(selected, list) or not selected:
+        raise ValueError("select at least one prompt file")
+    root = Path(os.path.expanduser(target.strip()))
+    if not root.is_dir():
+        raise ValueError("project folder not found")
+    prompts = _architect_compiler_module.scan_prompts_folder(str(root))
+    wanted = {str(s).strip() for s in selected if isinstance(s, str)}
+    chosen = [p for p in prompts if p["file"] in wanted]
+    tasks_path = root / "tasks.json"
+    data = _load_json_file(str(tasks_path), None)
+    if isinstance(data, dict) and isinstance(data.get("tickets"), list):
+        manifest = data
+        if not manifest.get("project_name"):
+            manifest["project_name"] = root.name
+    elif isinstance(data, list):
+        manifest = {"project_name": root.name, "tickets": data}
+    else:
+        manifest = {"project_name": root.name, "tickets": []}
+    tickets = manifest["tickets"]
+    covered = set()
+    max_num = 0
+    for t in tickets:
+        if not isinstance(t, dict):
+            continue
+        notes = t.get("notes") if isinstance(t.get("notes"), str) else ""
+        for p in chosen:
+            if ("prompts/%s" % p["file"]) in notes:
+                covered.add(p["file"])
+        tid = t.get("id")
+        if isinstance(tid, str):
+            m = re.fullmatch(r"T(\d+)", tid)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+    file_to_ticket = {}
+    new_tickets = []
+    next_num = max_num + 1
+    prev_id = None
+    for p in chosen:
+        if p["file"] in covered:
+            continue
+        tid = "T%d" % next_num
+        next_num += 1
+        deps = []
+        if prev_id is not None:
+            deps.append(prev_id)
+        for d in p.get("depends_on") or []:
+            mapped = file_to_ticket.get(d)
+            if mapped and mapped not in deps:
+                deps.append(mapped)
+        stem = re.sub(r"[^a-z0-9]+", "_",
+                      p["file"].rsplit(".", 1)[0].lower()).strip("_") or "prompt"
+        test_path = "tests/test_%s.py" % stem
+        new_tickets.append({
+            "id": tid,
+            "title": p.get("title") or p["file"],
+            "status": "pending",
+            "depends_on": deps,
+            "scope_files": [test_path],
+            "spec_refs": [],
+            "verify_cmd": ".venv/bin/python -m pytest %s -q" % test_path,
+            "notes": ("Batch prompt %s: %s (prompts/%s)"
+                      % (p["file"], p.get("summary", ""), p["file"])),
+        })
+        file_to_ticket[p["file"]] = tid
+        prev_id = tid
+    if new_tickets:
+        tickets.extend(new_tickets)
+        _architect_compiler_module.atomic_write_text(
+            tasks_path,
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    queue_result = architect_enqueue({
+        "name": root.name or str(root),
+        "path": str(root),
+        "priority": 1,
+        "allow_expansion": False,
+    })
+    return {"ok": True, "queued": True, "added": len(new_tickets),
+            "tickets": [t["id"] for t in new_tickets],
+            "duplicate": bool(queue_result.get("duplicate"))}
+
+
+def _chat_batch_prompts_flag(messages, target_path):
+    """T85 (§35): auto-trigger the full prompts/ batch when the user points
+    Studio at a folder with prompt files and gives an explicit go-ahead.
+    Pure; never raises; False keeps the frozen exact-body {"reply": ...}
+    chat pins byte-green (the flag is only emitted when True)."""
+    if not isinstance(target_path, str) or not target_path.strip():
+        return False
+    prompts = _architect_compiler_module.scan_prompts_folder(target_path.strip())
+    if not prompts:
+        return False
+    return bool(_architect_compiler_module.has_explicit_build_approval(
+        _last_user_text(messages)))
 
 
 def architect_custom_architecture(payload):
@@ -2899,6 +3041,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           <button id="studio-mode-toggle" class="secondary" data-i18n="studio_mode_plan" onclick="toggleStudioMode()">Plan Mode</button>
           <button id="generate-plan-btn" class="secondary" data-i18n="generate_plan_summary" onclick="generatePlanSummary()">Generate Plan Summary</button>
           <button class="secondary" data-i18n="clear_chat" onclick="askClearChatConfirm()">Clear Chat</button>
+          <button id="batch-prompts-btn" class="secondary" data-i18n="batch_prompts_btn" onclick="openBatchPrompts()">Batch prompts/ Folder</button>
         </h2>
         <div id="chat-confirm" class="confirm-panel" style="display:none">
           <p class="muted" style="margin:0 0 8px;" data-i18n="clear_confirm_text">Clear the whole conversation? This cannot be undone.</p>
@@ -2932,6 +3075,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
           <div class="row">
             <button id="revise-plan-btn" class="secondary" data-i18n="revise_plan" onclick="revisePlan()">Revise Plan</button>
             <button id="approve-plan-btn" class="primary" data-i18n="approve_plan_reset" onclick="approvePlan()">Approve &amp; Start Full Build →</button>
+          </div>
+        </div>
+        <div id="batch-prompts-panel" class="status-box" style="display:none">
+          <h4 data-i18n="batch_prompts_scan">prompts/ folder preview</h4>
+          <div id="batch-prompts-list" class="mono"></div>
+          <pre id="batch-prompts-output" class="muted" aria-live="polite"></pre>
+          <div class="row">
+            <button id="batch-prompts-queue-btn" class="primary" data-i18n="batch_prompts_queue" onclick="queueBatchPrompts()">Queue Selected Prompts →</button>
           </div>
         </div>
         <div id="chat-thinking" class="muted" role="status" aria-live="polite" style="display:none"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Thinking...</div>
@@ -4175,6 +4326,10 @@ async function sendChat() {
       approvePlan();
       showAutoBuildNote();
     }
+    if (data && data.batch_prompts === true) {
+      queueBatchPrompts(true);
+      if (!(data && data.auto_build === true)) showAutoBuildNote();
+    }
   } catch (e) {
     chatHistory.push({role: "assistant", content: "Chat transport error: " + String(e)});
     renderChat();
@@ -4192,6 +4347,95 @@ function showAutoBuildNote() {
   note.textContent = uiText("auto_build_notice");
   box.appendChild(note);
   box.scrollTop = box.scrollHeight;
+}
+async function openBatchPrompts() {
+  const panel = document.getElementById("batch-prompts-panel");
+  const list = document.getElementById("batch-prompts-list");
+  if (!panel || !list) return;
+  panel.style.display = "block";
+  list.innerHTML = "";
+  const targetEl = document.getElementById("compile-target");
+  const target = targetEl && targetEl.value.trim() ? targetEl.value.trim() : "";
+  if (!target) {
+    list.textContent = uiText("batch_prompts_none");
+    return;
+  }
+  let data = null;
+  try {
+    const resp = await fetch("/api/architect/scan-prompts", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target})
+    });
+    data = await resp.json();
+  } catch (e) {
+    data = null;
+  }
+  const prompts = (data && Array.isArray(data.prompts)) ? data.prompts : [];
+  if (!prompts.length) {
+    list.textContent = uiText("batch_prompts_none");
+    return;
+  }
+  prompts.forEach(function (p) {
+    const row = document.createElement("label");
+    row.className = "row";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = true;
+    cb.value = String(p.file || "");
+    const span = document.createElement("span");
+    let label = p.file + " - " + p.title;
+    if (p.depends_on && p.depends_on.length) {
+      label += " (after " + p.depends_on.join(", ") + ")";
+    }
+    span.textContent = label;
+    row.appendChild(cb);
+    row.appendChild(span);
+    list.appendChild(row);
+  });
+}
+function _batchPromptsChecked() {
+  const list = document.getElementById("batch-prompts-list");
+  const files = [];
+  if (list) {
+    list.querySelectorAll("input[type=checkbox]").forEach(function (cb) {
+      if (cb.checked && cb.value) files.push(cb.value);
+    });
+  }
+  return files;
+}
+async function queueBatchPrompts(fullMode) {
+  const out = document.getElementById("batch-prompts-output");
+  const targetEl = document.getElementById("compile-target");
+  const target = targetEl && targetEl.value.trim() ? targetEl.value.trim() : "";
+  if (!target) {
+    if (out) out.textContent = uiText("batch_prompts_none");
+    return;
+  }
+  let files = _batchPromptsChecked();
+  if (!files.length && fullMode) {
+    await openBatchPrompts();
+    files = _batchPromptsChecked();
+  }
+  if (!files.length) {
+    if (out) out.textContent = uiText("batch_prompts_none");
+    return;
+  }
+  let data = null;
+  try {
+    const resp = await fetch("/api/architect/batch-prompts", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({target_path: target, selected: files})
+    });
+    data = await resp.json();
+  } catch (e) {
+    data = null;
+  }
+  if (out) {
+    out.textContent = (data && data.ok) ? uiText("batch_prompts_done")
+      : uiText("batch_prompts_none");
+  }
 }
 
 async function publishBlueprints() {
@@ -4809,6 +5053,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/architect/adopt",
                     "/api/architect/format-prompt",
                     "/api/architect/handoff",
+                    "/api/architect/scan-prompts",
+                    "/api/architect/batch-prompts",
                     "/api/pre-release-audit"):
             self._send_json(405, {
                 "error": "method not allowed",
@@ -5092,20 +5338,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
                               and _architect_compiler_module
                               .has_explicit_build_approval(
                                   _last_user_text(payload["messages"])))
+            # T85 (§35): the batch prompts/ auto-trigger flag - emitted
+            # only when True (same frozen-body discipline as auto_build);
+            # the Studio UI queues the full prompts/ batch on
+            # data.batch_prompts === true.
+            batch_prompts = _chat_batch_prompts_flag(
+                payload["messages"], target_path)
             if isinstance(target_path, str) and target_path.strip():
                 _architect_compiler_module.save_chat_transcript(
                     target_path.strip(),
                     list(payload["messages"])
                     + [{"role": "assistant", "content": str(reply_text)}])
             if isinstance(reply, dict) and "reply" in reply:
-                if auto_build:
+                if auto_build or batch_prompts:
                     reply = dict(reply)
-                    reply["auto_build"] = True
+                    if auto_build:
+                        reply["auto_build"] = True
+                    if batch_prompts:
+                        reply["batch_prompts"] = True
                 self._send_json(200, reply)
             else:
                 body = {"reply": reply}
                 if auto_build:
                     body["auto_build"] = True
+                if batch_prompts:
+                    body["batch_prompts"] = True
                 self._send_json(200, body)
             return
         if path == "/api/architect/adopt":
@@ -5324,6 +5581,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
             payload = self._read_json_body()
             try:
                 result = architect_detect_self(payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/architect/scan-prompts":
+            payload = self._read_json_body()
+            try:
+                result = architect_scan_prompts(payload)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc), "status": 400})
+                return
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc), "status": 502})
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/architect/batch-prompts":
+            payload = self._read_json_body()
+            try:
+                result = architect_batch_prompts(payload)
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc), "status": 400})
                 return

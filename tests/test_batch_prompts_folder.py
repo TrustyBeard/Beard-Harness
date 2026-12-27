@@ -370,22 +370,26 @@ def test_batch_seam_appends_dependency_chained_tickets(tmp_path, monkeypatch):
     root = _project(
         tmp_path,
         prompts={"01_config.md": "Add config.py with the keys.\n",
-                 "02_ui.md": "The settings screen reads config.py.\n"},
+                 "02_ui.md": "The settings screen reads config.py.\n",
+                 "03_api.md": "The api client reads config.py too.\n"},
         tasks={"project_name": "proj", "tickets": [_ticket("T1")]})
     out = dashboard.architect_batch_prompts(
         {"target_path": str(root),
-         "selected": ["02_ui.md", "01_config.md"]})
+         "selected": ["03_api.md", "02_ui.md", "01_config.md"]})
     assert out["ok"] is True
-    assert out["added"] == 2
-    assert out["tickets"] == ["T2", "T3"]
+    assert out["added"] == 3
+    assert out["tickets"] == ["T2", "T3", "T4"]
     assert out["duplicate"] is False
     data = json.loads((root / "tasks.json").read_text(encoding="utf-8"))
     tickets = data["tickets"]
-    assert [t["id"] for t in tickets] == ["T1", "T2", "T3"]
+    assert [t["id"] for t in tickets] == ["T1", "T2", "T3", "T4"]
     assert tickets[1]["depends_on"] == []
     assert tickets[2]["depends_on"] == ["T2"]
+    # T4 chains onto T3 (sequential) AND maps its file-level dep onto T2.
+    assert tickets[3]["depends_on"] == ["T3", "T2"]
     assert "prompts/01_config.md" in tickets[1]["notes"]
     assert "prompts/02_ui.md" in tickets[2]["notes"]
+    assert "prompts/03_api.md" in tickets[3]["notes"]
 
 
 def test_batch_seam_continues_ids_from_max(tmp_path, monkeypatch):
@@ -448,6 +452,17 @@ def test_batch_seam_handles_manifest_forms(tmp_path, monkeypatch):
     assert out3["added"] == 1
     data3 = json.loads((r3 / "tasks.json").read_text(encoding="utf-8"))
     assert len(data3["tickets"]) == 1
+    # dict manifest without project_name + a non-dict junk entry
+    r4 = _project(tmp_path / "d", prompts={"w.md": "Build w.\n"},
+                  tasks={"tickets": ["junk", _ticket("T3")]})
+    out4 = dashboard.architect_batch_prompts(
+        {"target_path": str(r4), "selected": ["w.md"]})
+    assert out4["added"] == 1
+    assert out4["tickets"] == ["T4"]
+    data4 = json.loads((r4 / "tasks.json").read_text(encoding="utf-8"))
+    assert data4["project_name"] == "proj"
+    assert [t["id"] for t in data4["tickets"] if isinstance(t, dict)] == [
+        "T3", "T4"]
 
 
 def test_batch_seam_ticket_shape(tmp_path, monkeypatch):
@@ -525,6 +540,16 @@ def test_chat_route_emits_batch_flag_only_when_triggered(monkeypatch,
                               "target_path": str(plain)})
     assert status == 200
     assert body3 == {"reply": "strdone"}
+    monkeypatch.setattr(dashboard, "_chat_send_with_role",
+                        lambda messages, role, target_path=None:
+                        {"reply": "<spec>plan</spec>"})
+    status, body4 = _request("POST", base_url + "/api/architect/chat",
+                             {"messages": [{"role": "user",
+                                            "content": "just build it"}],
+                              "target_path": str(root)})
+    assert status == 200
+    assert body4["auto_build"] is True
+    assert body4["batch_prompts"] is True
 
 
 def test_scan_and_batch_routes_over_http(base_url, tmp_path, monkeypatch):

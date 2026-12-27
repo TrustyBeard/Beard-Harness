@@ -137,6 +137,14 @@ ARCHITECT_SYSTEM_PROMPT = (
     "for example \"Shuffled 144 Mahjong tiles for Turtle board\" or "
     "\"Exported 18 categorized receipt rows to QuickBooks CSV\" - never "
     "raw variable dumps or bare stack traces."
+    "\nEvery compiled project also enforces universal engineering "
+    "defaults without the user restating them: Two-Step TDD (red tests "
+    "committed first, green implementation committed second), sequential "
+    "depends_on chaining inside one single tasks.json manifest - never "
+    "colliding duplicate queue entries for the same project directory - "
+    "100% stdlib trace line coverage of every added or changed "
+    "executable line, and zero skipped tests (a skipped test counts as "
+    "a failing test)."
 )
 
 # T73 (§23): the decisive "just build it" fast-track. The clause rides the
@@ -1203,6 +1211,13 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         "carries the BASE_ARCHITECTURE.md section 20 acceptance criteria "
         "in its notes: domain-language log lines, bounded rotation, and "
         "secret redaction.\n"
+        "- Every ticket follows Two-Step TDD: commit the red tests first, "
+        "the green implementation second.\n"
+        "- Chain tickets with sequential depends_on inside this single "
+        "tasks.json; never create colliding duplicate queue entries for "
+        "the same project directory.\n"
+        "- Acceptance requires 100% stdlib trace line coverage of added "
+        "lines and zero skipped tests.\n"
         + needs_block + needs_rule + ui_block + ui_rule + cap_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)
@@ -2840,6 +2855,166 @@ def format_list_dir_result_block(rel_path, target_dir):
                     "Continue with your final answer grounded in these "
                     "excerpts." % (path_attr, body),
                     READ_RESULT_CLIP, 0)
+
+
+# T85 (§35): the batch prompts/ folder builder. scan_prompts_folder turns a
+# user-chosen prompts/ folder into dependency-ordered batch prompt records
+# for the Studio; the universal engineering defaults (Two-Step TDD,
+# sequential depends_on chaining, 100% trace coverage, zero skips) ride the
+# ARCHITECT_SYSTEM_PROMPT block above and the build_tasks_prompt rules.
+PROMPT_SUBDIR_DEFAULT = "prompts"
+PROMPT_FILE_SUFFIXES = (".txt", ".md")
+PROMPT_READ_CLIP = 200000
+PROMPT_SUMMARY_CLIP = 200
+PROMPT_TITLE_CLIP = 120
+_PROMPT_ARTIFACT_RE = re.compile(
+    r"\b([\w][\w\-]*\.(?:py|json|md|txt|ya?ml|css|js|html|toml|ini|cfg))\b",
+    re.IGNORECASE)
+_PROMPT_OWNERSHIP_RE = re.compile(
+    r"\b(add|adds|create|creates|define|defines|introduce|introduces|"
+    r"extend|extends|implement|implements|configure|configures|build|"
+    r"builds|scaffold|write|writes|new|update|updates)\b", re.IGNORECASE)
+_PROMPT_STOP_RE = re.compile(r"^\s*(?:[-*>]\s+)?(STOP|WAIT)\b", re.IGNORECASE)
+_PROMPT_APPROVAL_RE = re.compile(r"\bapprov|\bwait for\b", re.IGNORECASE)
+_PROMPT_LAYER_KEYWORDS = {
+    "config": ("config", "configuration"),
+    "schema": ("schema", "database", "sql", "model", "models"),
+    "i18n": ("i18n", "locale", "translation", "localization"),
+    "helpers": ("helper", "helpers", "util", "utils"),
+}
+
+
+def _strip_prompt_directives(text):
+    """Drop legacy STOP/wait-for-approval directive lines (T85)."""
+    kept = [ln for ln in text.splitlines()
+            if not (_PROMPT_STOP_RE.match(ln)
+                    and _PROMPT_APPROVAL_RE.search(ln))]
+    return "\n".join(kept)
+
+
+def _prompt_title(text, fallback):
+    """First heading or first non-empty line, clipped; else the fallback."""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            heading = stripped.lstrip("#").strip()
+            if heading:
+                return heading[:PROMPT_TITLE_CLIP]
+        elif stripped:
+            return stripped[:PROMPT_TITLE_CLIP]
+    return fallback
+
+
+def _prompt_line_facts(line):
+    """(artifacts, layers, owns) for one cleaned prompt line (T85)."""
+    artifacts = {m.group(1).lower()
+                 for m in _PROMPT_ARTIFACT_RE.finditer(line)}
+    lowered = line.lower()
+    layers = {name for name, keywords in _PROMPT_LAYER_KEYWORDS.items()
+              if any(kw in lowered for kw in keywords)}
+    return artifacts, layers, bool(_PROMPT_OWNERSHIP_RE.search(line))
+
+
+def _prompt_order(files, deps_map):
+    """Stable topological order; alphabetical tie-break; cycles escape
+    alphabetically (total, never hangs)."""
+    remaining = list(files)
+    order = []
+    placed = set()
+    while remaining:
+        ready = sorted(f for f in remaining
+                       if all(d in placed for d in deps_map.get(f, ())))
+        if not ready:
+            ready = [sorted(remaining)[0]]
+        pick = ready[0]
+        order.append(pick)
+        placed.add(pick)
+        remaining.remove(pick)
+    return order
+
+def scan_prompts_folder(target_dir, subdir=PROMPT_SUBDIR_DEFAULT):
+    """Dependency-ordered batch prompt records from a prompts/ folder (T85).
+
+    Total function: every refusal, failure and bad input becomes an empty
+    list; it never raises. Only top-level .txt/.md files are read
+    (LIST_DIR_SKIP_NAMES, hidden and secret-named entries pruned; every
+    file is containment-checked through write_guard.safe_workspace_read_path
+    so symlink escapes are skipped). Legacy STOP/wait-for-approval
+    directive lines are stripped; titles come from the first heading or
+    first non-empty line, summaries are whitespace-collapsed and clipped.
+    Dependencies: a prompt depends on every sibling that owns an artifact
+    it mentions but does not own itself, or a shared layer (config /
+    schema / i18n / helpers keywords) it mentions without owning. Ordering
+    is a stable topological sort with alphabetical tie-break; cycles
+    escape alphabetically.
+    """
+    try:
+        if not str(target_dir or "").strip():
+            return []
+        rel = str(subdir or "").strip() or PROMPT_SUBDIR_DEFAULT
+        root = write_guard.safe_workspace_read_path(target_dir, rel)
+        if not root.is_dir():
+            return []
+        entries = []
+        with os.scandir(str(root)) as scan:
+            for entry in scan:
+                if entry.is_dir():
+                    continue
+                name = entry.name
+                if name in LIST_DIR_SKIP_NAMES or name.startswith("."):
+                    continue
+                if write_guard.is_sensitive_read_name(name):
+                    continue
+                if name.lower().endswith(PROMPT_FILE_SUFFIXES):
+                    entries.append(name)
+        entries.sort(key=str.lower)
+        records = {}
+        facts = {}
+        for name in entries:
+            try:
+                resolved = write_guard.safe_workspace_read_path(
+                    str(target_dir), "%s/%s" % (rel, name))
+                with open(str(resolved), "r", encoding="utf-8",
+                          errors="replace") as fh:
+                    text = fh.read(PROMPT_READ_CLIP)
+            except Exception:
+                continue
+            cleaned = _strip_prompt_directives(text)
+            records[name] = {
+                "file": name,
+                "title": _prompt_title(cleaned, name.rsplit(".", 1)[0]),
+                "summary": " ".join(cleaned.split())[:PROMPT_SUMMARY_CLIP],
+                "depends_on": [],
+            }
+            facts[name] = [_prompt_line_facts(ln)
+                           for ln in cleaned.splitlines() if ln.strip()]
+        owns_art = {n: {a for arts, _lys, own in lfs if own for a in arts}
+                    for n, lfs in facts.items()}
+        owns_lyr = {n: {ly for _arts, lys, own in lfs if own for ly in lys}
+                    for n, lfs in facts.items()}
+        men_art = {n: {a for arts, _lys, _o in lfs for a in arts}
+                   for n, lfs in facts.items()}
+        men_lyr = {n: {ly for _arts, lys, _o in lfs for ly in lys}
+                   for n, lfs in facts.items()}
+        deps_map = {}
+        for name in records:
+            art_want = men_art[name] - owns_art[name]
+            layer_want = men_lyr[name] - owns_lyr[name]
+            deps = set()
+            for other in records:
+                if other == name:
+                    continue
+                if owns_art[other] & art_want:
+                    deps.add(other)
+                if layer_want & owns_lyr[other]:
+                    deps.add(other)
+            deps_map[name] = sorted(deps)
+        for name in records:
+            records[name]["depends_on"] = deps_map[name]
+        order = _prompt_order(list(records), deps_map)
+        return [records[name] for name in order]
+    except Exception:
+        return []
 
 
 # T52 (§14.7): upstream-friendly fork etiquette - local-only blueprint

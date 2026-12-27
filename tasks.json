@@ -1768,7 +1768,7 @@
     {
       "id": "T85",
       "title": "batch prompts/ folder builder - Studio button, preview checklist, dependency auto-ordering & universal TDD/coverage defaults",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T84"
       ],
@@ -1786,7 +1786,7 @@
       ],
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §35, HARNESS_ARCHITECTURE.md §44). RED: tests/test_batch_prompts_folder.py pins the universal engineering defaults in the compiler prompts (ARCHITECT_SYSTEM_PROMPT append-only block + build_tasks_prompt rules: Two-Step TDD, sequential depends_on chaining in one tasks.json, no colliding duplicate queue entries, 100% stdlib trace coverage, zero skipped tests), architect_compiler.scan_prompts_folder (dependency-ordered prompts/ scanner: .txt/.md only, STOP/wait-for-approval directive stripping, plain-English titles, clipped summaries, filename + layer-keyword dependency inference, alphabetical tie-break, write_guard containment, total function), the dashboard scan-prompts/batch-prompts seams + POST routes (GET 405 JSON), the Studio Batch prompts/ button + preview checklist + Queue Selected Prompts batching (sequential depends_on-chained tickets appended to the target tasks.json, path-deduped single queue entry) with en/de/es parity, and the explicit-go-ahead auto-trigger chat flag. GREEN: compiler defaults + scanner; dashboard seams/routes/UI/JS; docs section 35/44 + section-1 rows. Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_batch_prompts_folder.py -q",
-      "result": ""
+      "result": "scan_prompts_folder (dependency-ordered prompts/ scanner: extension filter, STOP/wait-for-approval directive stripping, containment-checked reads, artifact/layer dependency inference, alphabetical topological order) + universal TDD/coverage default prompt blocks (ARCHITECT_SYSTEM_PROMPT + build_tasks_prompt); dashboard architect_scan_prompts / architect_batch_prompts / _chat_batch_prompts_flag seams + POST scan-prompts/batch-prompts routes (GET 405) + Studio Batch prompts/ button, preview checklist and Queue Selected Prompts panel (depends_on-chained tickets, path-deduped enqueue) + batch_prompts auto-trigger; docs section 35/44 + section-1 rows; 49-test suite green, full suite 0 failed / 0 skipped, 100% stdlib trace coverage of added lines."
     }
   ]
 }
