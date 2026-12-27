@@ -255,6 +255,7 @@ I18N_CATALOG = {
         "format_prompt_fail": "Prompt formatting failed - try again.",
         "user_profile_label": "Profile",
         "user_profile_save": "Save",
+        "thermal_badge": "GPU thermal pause",
     },
     "de": {
         "lang_label": "Sprache",
@@ -376,6 +377,7 @@ I18N_CATALOG = {
         "format_prompt_fail": "Prompt-Formatierung fehlgeschlagen - erneut versuchen.",
         "user_profile_label": "Profil",
         "user_profile_save": "Speichern",
+        "thermal_badge": "GPU-Thermische Pause",
     },
     "es": {
         "lang_label": "Idioma",
@@ -497,6 +499,7 @@ I18N_CATALOG = {
         "format_prompt_fail": "Falló el formateo del prompt - inténtelo de nuevo.",
         "user_profile_label": "Perfil",
         "user_profile_save": "Guardar",
+        "thermal_badge": "Pausa térmica de GPU",
     },
 }
 GPU_TIMEOUT_SEC = 5
@@ -2511,6 +2514,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 20px 24px 48px; }
   margin-bottom: 18px;
 }
 .kpi-card { margin-bottom: 0; }
+.thermal-paused-badge { display: inline-block; margin-top: 6px; padding: 2px 10px; border-radius: 10px; background: #7c2d12; color: #fdba74; font-size: 0.8rem; font-weight: 600; }
 .kpi-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 6px; }
 .kpi-value { font-size: 1.35rem; font-weight: 700; font-family: var(--mono); }
 .kpi-sub { font-size: 0.8rem; color: var(--muted); margin-top: 4px; font-family: var(--mono); }
@@ -3221,6 +3225,7 @@ async function loadState() {
     const data = await resp.json();
     lastState = data;
     const gpu = data.gpu || {};
+    const thermalPaused = !!(data.runtime && data.runtime.thermal_paused);
     const cfg = data.config || {};
     const tasks = data.tasks || [];
     const roles = cfg.roles || {};
@@ -3239,6 +3244,7 @@ async function loadState() {
         "<div class=\"kpi-label\">Graphics Card</div>" +
         "<div class=\"kpi-value\">" + (gpu.available ? esc(gpu.temperature_c) + "&deg;C" : "Unavailable") + "</div>" +
         "<div class=\"kpi-sub\">" + (gpu.available ? "Memory used: " + esc(vramUsed) + " of " + esc(vramTotal) + " MB (" + vramPct + "%)" : "Not available on this machine") + "</div>" +
+        (thermalPaused ? "<div class=\"thermal-paused-badge\">" + esc(uiText("thermal_badge")) + "</div>" : "") +
         "<div class=\"bar-bg\"><div class=\"bar-fill\" style=\"width:" + vramPct + "%\"></div></div>" +
       "</div>" +
       "<div class=\"card kpi-card\">" +

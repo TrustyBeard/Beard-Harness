@@ -83,6 +83,12 @@ DEFAULT_CONFIG = {
         "soft_cooldown_sec": 15,
         "hard_cooldown_sec": 45,
         "poll_command": ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+        # T84 (§34): mid-stream throttle - freeze the model-server process
+        # group mid-request when the GPU runs hot, thaw it once cooled.
+        "midstream_enabled": True,
+        "midstream_pause_c": 82,
+        "midstream_resume_c": 74,
+        "thermal_poll_sec": 1.5,
     },
     "runtime": {"cmd_timeout_sec": 180, "chat_timeout_sec": 1800},
     # T48 (§2/§8.2): Stage-1 output-token ceiling. Top-level on purpose:
@@ -234,6 +240,23 @@ def _validate_config(cfg):
     pc = th.get("poll_command")
     if not isinstance(pc, list) or not pc or not all(isinstance(x, str) for x in pc):
         errs.append("thermal.poll_command must be a non-empty list of strings")
+    # T84 (§34): presence-conditional midstream keys - hand-built configs
+    # that predate T84 stay valid once the defaults merge in.
+    if "midstream_enabled" in th and not isinstance(th["midstream_enabled"], bool):
+        errs.append("thermal.midstream_enabled must be a bool")
+    for key in ("midstream_pause_c", "midstream_resume_c"):
+        if key in th and not _is_num(th.get(key)):
+            errs.append(f"thermal.{key} must be a number")
+    if "thermal_poll_sec" in th and (
+            not _is_num(th.get("thermal_poll_sec"))
+            or th.get("thermal_poll_sec", -1) <= 0):
+        errs.append("thermal.thermal_poll_sec must be a number > 0")
+    if ("midstream_pause_c" in th and "midstream_resume_c" in th
+            and _is_num(th.get("midstream_pause_c"))
+            and _is_num(th.get("midstream_resume_c"))
+            and th["midstream_pause_c"] <= th["midstream_resume_c"]):
+        errs.append("thermal.midstream_pause_c must be strictly greater "
+                    "than thermal.midstream_resume_c (hysteresis)")
     rt = cfg.get("runtime", {})
     for key in ("cmd_timeout_sec", "chat_timeout_sec"):
         if not _is_int(rt.get(key)) or rt.get(key, 0) <= 0:
@@ -594,6 +617,18 @@ def validate_runtime_overlay(overlay):
     for key in ("polish_only", "stop_requested"):
         if key in overlay and not isinstance(overlay[key], bool):
             errs.append(f"{key} must be a bool")
+    # T84 (§34): the midstream watchdog's transition markers ride the
+    # same overlay the Monitor reads; flat keys only (no nested thermal).
+    if "thermal_paused" in overlay and not isinstance(overlay["thermal_paused"], bool):
+        errs.append("thermal_paused must be a bool")
+    if "gpu_temp_c" in overlay and overlay["gpu_temp_c"] is not None \
+            and not _is_num(overlay["gpu_temp_c"]):
+        errs.append("gpu_temp_c must be a number or null")
+    if "thermal_resume_c" in overlay and not _is_int(overlay["thermal_resume_c"]):
+        errs.append("thermal_resume_c must be an int")
+    if "thermal" in overlay:
+        errs.append("overlay thermal keys are flat: thermal_paused / "
+                    "gpu_temp_c / thermal_resume_c (no nested thermal)")
     if "current" in overlay and not isinstance(overlay["current"], dict):
         errs.append("current must be an object")
     return errs

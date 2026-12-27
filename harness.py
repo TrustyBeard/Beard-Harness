@@ -28,7 +28,8 @@ from pathlib import Path
 import boa
 import config
 import repo_map
-from server_ctl import ensure_server, note_ticket_completed, stop_active_server
+from server_ctl import (ensure_server, midstream_thermal_watch,
+                        note_ticket_completed, stop_active_server)
 
 FILE_BLOCK_RE = re.compile(r'<file\s+path="([^"]+)">\n?(.*?)\n?</file>', re.DOTALL)
 # T71 (§21): surgical search/replace hunks alongside full-file blocks.
@@ -42,6 +43,11 @@ CHUNK_CONTEXT_MARGIN = 60
 ATTEMPTS_DIR = ".harness_attempts"
 FULL_SUITE_CMD = ".venv/bin/python -m pytest -q"
 _sleep = time.sleep  # test seam for thermal cooldowns
+
+# T84 (§34): repo root for the midstream watchdog's overlay writes -
+# run_overnight_pass sets it from repo_root; unit tests keep the
+# worktree fallback (the seam itself decides whether anything happens).
+_THERMAL_WATCH_ROOT = [None]
 
 # --- v3.6 constants (§16-§17) ------------------------------------------------
 EXPANSION_LIFECYCLE = ("plan", "review", "act", "test", "review_tests")
@@ -1265,8 +1271,9 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
             if past_cutoff(cfg):
                 return False, "Halted due to cutoff time during temperature escalation.", attempts
             thermal_guard(cfg)
-            reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
-                                    timeout=cfg["runtime"]["chat_timeout_sec"])
+            with midstream_thermal_watch(cfg, _THERMAL_WATCH_ROOT[0] or wt_dir):
+                reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
+                                        timeout=cfg["runtime"]["chat_timeout_sec"])
             _tok["prompt"] += estimate_prompt_tokens(messages)
             _tok["completion"] += boa.estimate_token_count(reply or "")
             _sample = get_gpu_temp(cfg)
@@ -1790,8 +1797,9 @@ def _run_substeps(cfg, wt_dir, ticket, sub_steps, reason="", tok=None,
         thermal_guard(cfg)
         messages = build_substep_prompt(cfg, wt_dir, ticket, step,
                                         prior_summary=prior_summary)
-        reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
-                                timeout=cfg["runtime"]["chat_timeout_sec"])
+        with midstream_thermal_watch(cfg, _THERMAL_WATCH_ROOT[0] or wt_dir):
+            reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
+                                    timeout=cfg["runtime"]["chat_timeout_sec"])
         if tok is not None:
             tok["prompt"] += estimate_prompt_tokens(messages)
             tok["completion"] += boa.estimate_token_count(reply or "")
@@ -2751,6 +2759,7 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
     handed through execute_ticket -> commit_scope, so every passing
     ticket's done-status + result summary rides its own atomic git commit
     and an interruption can never lose completed ticket progress."""
+    _THERMAL_WATCH_ROOT[0] = str(repo_root)  # T84 (§34): overlay target
     wt_dir = Path(wt_dir)
     wt_tasks_path = wt_dir / "tasks.json"
     tickets = manifest_data["tickets"]

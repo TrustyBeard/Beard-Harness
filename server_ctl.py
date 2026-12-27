@@ -17,8 +17,10 @@ import subprocess
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
+import config
 from config import get_role
 
 ACTIVE_PROC: subprocess.Popen | None = None
@@ -147,3 +149,146 @@ def ensure_server(cfg, role, force_restart=False):
 def note_ticket_completed():
     global TICKETS_SINCE_RESTART
     TICKETS_SINCE_RESTART += 1
+
+
+# ---------------------------------------------------------------------------
+# T84 (§34): mid-stream GPU thermal throttling - SIGSTOP/SIGCONT watchdog
+# around in-flight model requests. Deliberately NOT @_serialized: the
+# watchdog must never block (or be blocked by) the lifecycle lock while a
+# generation request is in flight.
+# ---------------------------------------------------------------------------
+
+def _default_midstream_pid():
+    """The live model-server pid - which doubles as the process-group id
+    because ensure_server starts it with start_new_session=True; None
+    when no server is resident."""
+    proc = ACTIVE_PROC
+    if proc is None:
+        return None
+    try:
+        if proc.poll() is not None:
+            return None
+    except Exception:
+        return None
+    return proc.pid
+
+
+def _default_midstream_temp(cfg):
+    """One GPU temperature sample via the configured poll_command;
+    never raises (None = no reading)."""
+    th = cfg.get("thermal") if isinstance(cfg, dict) else None
+    cmd = (th or {}).get("poll_command") or ["nvidia-smi"]
+    try:
+        out = subprocess.check_output(cmd, text=True, timeout=5).strip()
+        return int(out.splitlines()[0])
+    except Exception:
+        return None
+
+
+def _default_midstream_signal(sig, pid=None, pgid=None):
+    """Freeze/thaw a process group (the model server's pid doubles as
+    its pgid under start_new_session=True)."""
+    os.killpg(pgid if pgid is not None else pid, sig)
+
+
+@contextmanager
+def midstream_thermal_watch(cfg, root=None, *, pid_getter=None,
+                            temp_getter=None, signal_fn=None,
+                            sleep_fn=None):
+    """T84 (§34): SIGSTOP/SIGCONT mid-stream throttle watchdog.
+
+    Wraps one in-flight model request: a daemon poll thread samples the
+    GPU every ``thermal.thermal_poll_sec`` seconds and freezes the model
+    server's process group (SIGSTOP) at ``>= thermal.midstream_pause_c``,
+    thawing it (SIGCONT) at ``<= thermal.midstream_resume_c`` - the
+    hysteresis band keeps the watchdog from chattering. ``__exit__``
+    always resumes a paused group, so a crash can never leave the server
+    frozen mid-request. Every seam (pid/temp/signal/sleep) is injectable,
+    so unit tests run with zero real signals and zero real sleeps;
+    disabled config, a missing live process, platforms without SIGSTOP,
+    bad thresholds and probe/signal/overlay failures all degrade to a
+    silent no-op. The watchdog never raises and never blocks the body.
+    """
+    th = cfg.get("thermal") if isinstance(cfg, dict) else None
+    if (not isinstance(th, dict)
+            or not th.get("enabled", False)
+            or not th.get("midstream_enabled", False)):
+        yield
+        return
+    sigstop = getattr(signal, "SIGSTOP", None)
+    sigcont = getattr(signal, "SIGCONT", None)
+    if sigstop is None or sigcont is None:
+        yield
+        return
+    try:
+        pause_c = float(th["midstream_pause_c"])
+        resume_c = float(th["midstream_resume_c"])
+        poll_sec = float(th.get("thermal_poll_sec", 1.5))
+    except (TypeError, ValueError, KeyError):
+        yield
+        return
+    pid_getter = pid_getter or _default_midstream_pid
+    temp_getter = temp_getter or _default_midstream_temp
+    signal_fn = signal_fn or _default_midstream_signal
+    sleep_fn = sleep_fn or _sleep
+    pid = pid_getter()
+    if pid is None:
+        yield
+        return
+
+    stop = threading.Event()
+    paused = [False]
+    pid_box = [pid]
+
+    def _write_overlay(temp, paused_flag):
+        try:
+            config.write_runtime_overlay(
+                Path(root) / config.RUNTIME_FILE,
+                {"thermal_paused": paused_flag, "gpu_temp_c": temp,
+                 "thermal_resume_c": int(resume_c)})
+        except Exception:
+            pass  # best effort: the Monitor badge is advisory only
+
+    def _act(temp):
+        if not paused[0] and temp >= pause_c:
+            try:
+                signal_fn(sigstop, pgid=pid_box[0])
+            except Exception:
+                return
+            paused[0] = True
+            print(f"[thermal] midstream: GPU at {temp}C reached the "
+                  f"{pause_c:g}C pause threshold; model server paused.")
+            _write_overlay(temp, True)
+        elif paused[0] and temp <= resume_c:
+            try:
+                signal_fn(sigcont, pgid=pid_box[0])
+            except Exception:
+                return
+            paused[0] = False
+            print(f"[thermal] midstream: GPU at {temp}C cooled to the "
+                  f"{resume_c:g}C resume threshold; model server resumed.")
+            _write_overlay(temp, False)
+
+    def _poll():
+        while not stop.is_set():
+            try:
+                temp = temp_getter(cfg)
+            except Exception:
+                temp = None
+            if temp is not None:
+                _act(temp)
+            sleep_fn(poll_sec)
+
+    thread = threading.Thread(target=_poll, daemon=True,
+                              name="midstream-thermal")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if paused[0]:
+            try:
+                signal_fn(sigcont, pgid=pid_box[0])
+            except Exception:
+                pass
+        thread.join(timeout=5)
