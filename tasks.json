@@ -1787,6 +1787,28 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §35, HARNESS_ARCHITECTURE.md §44). RED: tests/test_batch_prompts_folder.py pins the universal engineering defaults in the compiler prompts (ARCHITECT_SYSTEM_PROMPT append-only block + build_tasks_prompt rules: Two-Step TDD, sequential depends_on chaining in one tasks.json, no colliding duplicate queue entries, 100% stdlib trace coverage, zero skipped tests), architect_compiler.scan_prompts_folder (dependency-ordered prompts/ scanner: .txt/.md only, STOP/wait-for-approval directive stripping, plain-English titles, clipped summaries, filename + layer-keyword dependency inference, alphabetical tie-break, write_guard containment, total function), the dashboard scan-prompts/batch-prompts seams + POST routes (GET 405 JSON), the Studio Batch prompts/ button + preview checklist + Queue Selected Prompts batching (sequential depends_on-chained tickets appended to the target tasks.json, path-deduped single queue entry) with en/de/es parity, and the explicit-go-ahead auto-trigger chat flag. GREEN: compiler defaults + scanner; dashboard seams/routes/UI/JS; docs section 35/44 + section-1 rows. Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_batch_prompts_folder.py -q",
       "result": "scan_prompts_folder (dependency-ordered prompts/ scanner: extension filter, STOP/wait-for-approval directive stripping, containment-checked reads, artifact/layer dependency inference, alphabetical topological order) + universal TDD/coverage default prompt blocks (ARCHITECT_SYSTEM_PROMPT + build_tasks_prompt); dashboard architect_scan_prompts / architect_batch_prompts / _chat_batch_prompts_flag seams + POST scan-prompts/batch-prompts routes (GET 405) + Studio Batch prompts/ button, preview checklist and Queue Selected Prompts panel (depends_on-chained tickets, path-deduped enqueue) + batch_prompts auto-trigger; docs section 35/44 + section-1 rows; 49-test suite green, full suite 0 failed / 0 skipped, 100% stdlib trace coverage of added lines."
+    },
+    {
+      "id": "T86",
+      "title": "tighten has_explicit_build_approval against quoted & meta-descriptive false positives",
+      "status": "pending",
+      "depends_on": [
+        "T85"
+      ],
+      "scope_files": [
+        "architect_compiler.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_tighten_autobuild_trigger.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §36",
+        "HARNESS_ARCHITECTURE.md §45"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §36, HARNESS_ARCHITECTURE.md §45). RED: tests/test_tighten_autobuild_trigger.py pins the quoted-mention false positives (\"just build it\" / 'start building' / mixed quote styles discussed inside a spec), the meta-descriptive framings (triggerable by, when I say, when the user says, if I say, phrases like, button for), the genuine direct go-aheads that must stay True (Just build it!, Build on your own, Start building now, Go ahead and build it, Proceed with it as-is, a multi-line spec ending in a standalone Just build it!, contraction-safe let's/don't, frozen multi-space tolerance), the dashboard propagation (_chat_batch_prompts_flag + the POST /api/architect/chat auto_build route ride the compiler seam, frozen exact-body pins stay byte-green), the purity pin, docs section 36/45 + section-1 row, and the manifest shape. GREEN: contraction-safe paired-quote stripping + fragment-scoped meta-framing rejection inside has_explicit_build_approval (both auto-build triggers ride the seam; every frozen T80/T85 pin stays byte-green). Frozen pins untouched.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_tighten_autobuild_trigger.py -q",
+      "result": ""
     }
   ]
 }
