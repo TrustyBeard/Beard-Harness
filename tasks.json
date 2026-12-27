@@ -1531,6 +1531,34 @@
       "notes": "TWO-STEP TDD ticket; RED suite tests/test_user_profile_and_auto_stack.py (sections A-G): A profile IO - load_user_profile/save_user_profile (sanitize_machine_facts + atomic_write_text, <=40 lines, household profiles USER_PROFILE_<name>.md, traversal-safe names, never raises) + four plain-English sections with Technical Comfort Level enum (non-technical default). B observe_user_turn_signals - confusion cues (huh? / break this down / im lost / too technical / terse uncertain after dense technical turns) + clarity engagement; deduped incremental bullets, capped, chat_fn condense seam, never raises. C infer_ecosystem_and_stack(goal_text, target_dir=None) - Foundry VTT / Mahjong-board-browser game / OBS-VOD-clipper / Discord bot ecosystem resolution with stack defaults + target-dir markers (module.json, discord.py in pyproject), deterministic, never raises. D injection - <user_profile> + <ecosystem_defaults> ride the Studio chat system prompt and the Stage 1 compile context only for active targets; target_path=None and empty extra_blocks stay byte-identical. E dashboard API - GET/POST /api/user-profile with profile selector (400 on traversal/invalid, 502 on save failure). F UI - #user-profile-select (default/family/guest) + save button localized en/de/es. G hygiene - .gitignore USER_PROFILE.md + USER_PROFILE_*.md, docs in ARCHITECTURE.md §9/§24, HARNESS_ARCHITECTURE.md §33, BASE_ARCHITECTURE.md §4.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_user_profile_and_auto_stack.py -q",
       "result": "T74 green. architect_compiler.py: USER_PROFILE.md + USER_PROFILE_<name>.md household profiles (traversal-safe normalize_profile_name/user_profile_path); load_user_profile/save_user_profile sanitize via sanitize_machine_facts, cap at 40 lines (_cap_profile_lines drops the oldest bullets first), atomic_write_text, never raise; observe_user_turn_signals detects confusion cues (huh? / break this down / im lost / too technical / terse uncertain after dense technical turns) + clarity engagement -> deduped sanitized capped section bullets with a chat_fn condense seam; infer_ecosystem_and_stack resolves foundry-vtt / browser-game / stream-tools / discord-bot ecosystems + bounded target-dir markers (module.json, discord.py in pyproject/requirements) -> {ecosystem, stack, signals, known}; _ecosystem_defaults_block + user_profile_context_block render <user_profile> + <ecosystem_defaults>; build_architecture_prompt/compile_project gain an extra_blocks='' seam (_extra_blocks_tail; empty stays byte-identical); compile_project_continuation computes the blocks from the source checkout. dashboard.py: _user_profile_context appends the pair to the Studio system prompt only for active targets (frozen target_path=None shape untouched); GET/POST /api/user-profile (traversal-safe selector, 400/502 clean JSON); header #user-profile-select (default/family/guest) + #user-profile-view + save button; user_profile_label/user_profile_save i18n en/de/es; loadUserProfile/saveUserProfile JS. Docs: ARCHITECTURE §9 gitignore entries + §24; HARNESS §33; BASE §4 project memory. .gitignore: USER_PROFILE.md + USER_PROFILE_*.md. Suite: tests/test_user_profile_and_auto_stack.py (58 tests, sections A-G incl. green-phase coverage drivers); native trace coverage: 100% of 368 added executable lines; full suite 1398 passed / 0 failed / 0 skipped. Note: the test_dashboard_cache_and_coverage_gate.py test_builder_signatures_frozen pin was extended with the T74 extra_blocks kwarg (T68 test_cap precedent)."
+    },
+    {
+      "id": "T75",
+      "title": "pre-release security/concurrency/reliability hardening: tokenized command gate, collision-free atomic writes, locked overlay/lifecycle state, queue-spawn guard, loopback bind, body cap & log containment (H-1, M-1..M-6, L-1, L-2)",
+      "status": "pending",
+      "depends_on": [
+        "T74"
+      ],
+      "scope_files": [
+        "harness.py",
+        "config.py",
+        "dashboard.py",
+        "server_ctl.py",
+        "visual_qa.py",
+        "architect_compiler.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        ".gitignore",
+        "tasks.json",
+        "tests/test_security_hardening.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §25",
+        "HARNESS_ARCHITECTURE.md §34"
+      ],
+      "notes": "TWO-STEP TDD ticket. User-approved hardening scope from the T75 read-only audit. H-1+M-6: tokenized command gate - harness.validate_executable_cmd (shlex tokenization, '<python> -m pytest' argv shape, shell-metacharacter and '-c' rejection) enforced at the run_cmd shell choke point, rc=125 fail-closed, covering verify_cmd/regression_cmd/sanity_collect_cmd. M-1: unique tempfile.mkstemp temporaries across every atomic writer (harness.atomic_write, config.write_runtime_overlay, dashboard reorder/merge-state, visual_qa write_state/_atomic_write_text, architect_compiler atomic_write_text/_atomic_write_json) so a pre-existing fixed-name .tmp file is never clobbered. M-2: fcntl.flock + thread-lock guarded overlay read-modify-write (sibling .lock file, releases on inner errors). M-3: server_ctl._serialized RLock decorator around ensure_server/stop_active_server/note_ticket_completed - concurrent ensure calls spawn at most one model server. M-4: flock duplicate-spawn guard on dashboard.spawn_queue_runner (child holds the lock via pass_fds; self-releasing; True/False return). M-5: loopback-only dashboard bind via validate_bind_host unless dashboard.allow_non_loopback (config bool validation) + bounded score_project_health walk (_HEALTH_MAX_FILES). L-1: 10 MB _MAX_JSON_BODY_BYTES cap -> HTTP 413 on every POST. L-2: realpath containment in read_log_tail (symlink escape -> 400). L-3/L-4 documented as accepted; L-5/L-6 intentional seam separation per ARCHITECTURE.md section 1 (untouched). Suite tests/test_security_hardening.py sections A-H + hygiene/doc pins.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_security_hardening.py -q",
+      "result": ""
     }
   ]
 }
