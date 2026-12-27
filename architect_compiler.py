@@ -145,6 +145,12 @@ ARCHITECT_SYSTEM_PROMPT = (
     "100% stdlib trace line coverage of every added or changed "
     "executable line, and zero skipped tests (a skipped test counts as "
     "a failing test)."
+    "\nEvery compiled project also maintains two living root documents: "
+    "USER_GUIDE.md - warm, plain-English guidance written for "
+    "non-technical end users, updated whenever a feature changes - and "
+    "CHANGELOG.md in Keep a Changelog format, one newest-first entry "
+    "per completed ticket under '## [Unreleased]', so the project "
+    "always documents itself for the people who use it."
 )
 
 # T73 (§23): the decisive "just build it" fast-track. The clause rides the
@@ -1162,6 +1168,10 @@ def build_architecture_prompt(transcript, existing_context=None, layers=None,
         "function its exact signature (arguments, annotations, return type).\n"
         "- 'Testability Rules' states the deterministic-testing rules (tmp_path "
         "only, no sleeps, no network).\n"
+        "- The project root also carries two living documents outside the "
+        "six sections: USER_GUIDE.md (plain-English end-user guide) and "
+        "CHANGELOG.md (Keep a Changelog format); 'Directory Layout' lists "
+        "both.\n"
         "- Logging baseline (BASE_ARCHITECTURE.md section 20): 'Error "
         "Handling & Invariants' states the bounded rotated log file "
         "(app.log or logs/<app>.log), secret/PII redaction, and "
@@ -1247,6 +1257,10 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         "the same project directory.\n"
         "- Acceptance requires 100% stdlib trace line coverage of added "
         "lines and zero skipped tests.\n"
+        "- Every ticket that changes user-visible behavior updates the "
+        "project's CHANGELOG.md (Keep a Changelog format, newest entry "
+        "first under '## [Unreleased]') and, for non-technical readers, "
+        "USER_GUIDE.md - in the same commit.\n"
         + needs_block + needs_rule + ui_block + ui_rule + cap_rule
         + _rules_block(layers)
         + _existing_context_block(existing_context)

@@ -291,7 +291,12 @@ def test_system_prompt_growth_is_append_only():
     prompt = architect_compiler.ARCHITECT_SYSTEM_PROMPT
     assert prompt.startswith(
         "You are the Systems Architect of beard-harness")
-    assert "zero skipped tests" in prompt[-400:]
+    # T88: append-only is an ordering contract - later tickets keep
+    # appending AFTER the universal-defaults clause, so pin its position
+    # relative to the frozen earlier clauses instead of a fixed tail
+    # window (a fixed window breaks on every subsequent append).
+    assert prompt.index("zero skipped tests") > prompt.index(
+        "BASE_ARCHITECTURE.md section 20 logging baseline")
 
 
 def test_system_prompt_frozen_blocks_survive_the_append():

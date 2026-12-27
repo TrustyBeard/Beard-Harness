@@ -1836,7 +1836,7 @@
     {
       "id": "T88",
       "title": "pre-run git checkpoints + per-ticket budgets + living USER_GUIDE.md + auto-maintained CHANGELOG.md",
-      "status": "pending",
+      "status": "done",
       "depends_on": [
         "T87"
       ],
@@ -1852,16 +1852,17 @@
         "HARNESS_ARCHITECTURE.md",
         "tasks.json",
         "tests/test_checkpoints_budgets_guides_changelog.py",
-        "tests/test_verified_handoff_autostart.py"
+        "tests/test_verified_handoff_autostart.py",
+        "tests/test_batch_prompts_folder.py"
       ],
       "spec_refs": [
         "ARCHITECTURE.md §38",
         "HARNESS_ARCHITECTURE.md §47",
         "BASE_ARCHITECTURE.md §21"
       ],
-      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §38, HARNESS_ARCHITECTURE.md §47, BASE_ARCHITECTURE.md §21). RED: tests/test_checkpoints_budgets_guides_changelog.py pins harness.create_prerun_checkpoint / restore_prerun_checkpoint (backup/pre-run-<stamp> tags, dirty refusal + confirm, safety tag before reset, never pushes, never raises), the run_overnight_pass pre-run hook (latest_checkpoint overlay key, dirty-repo graceful skip), per-ticket runaway budgets (max_ticket_minutes 15 / max_ticket_tokens 0 presence-conditional config keys, injected _monotonic clock seam, exact blocked line 'Ticket T<N> exceeded its ... budget - marking blocked and advancing to next ticket'), append_changelog_entry (Keep a Changelog prepend under ## [Unreleased], dedupe, skeleton, never raises), the overnight changelog landing (per-ticket entries + end-of-pass docs commit), the root USER_GUIDE.md + compiler living-document prompt rules, the question-gated _user_guide_block seam + frozen None-target prompt pin, the dashboard restore_checkpoint seam + POST /api/checkpoint/restore route (200/409, GET 405) + Restore button/JS + en/de/es i18n parity, and the manifest/docs shape. Also normalizes the T87 manifest pin to the count-independent T86 pattern (its len==87 total breaks when any ticket is appended). GREEN: all four features + root USER_GUIDE.md/CHANGELOG.md + docs §38/§47/§21 + section-1 rows. Frozen pins untouched.",
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §38, HARNESS_ARCHITECTURE.md §47, BASE_ARCHITECTURE.md §21). RED: tests/test_checkpoints_budgets_guides_changelog.py pins harness.create_prerun_checkpoint / restore_prerun_checkpoint (backup/pre-run-<stamp> tags, dirty refusal + confirm, safety tag before reset, never pushes, never raises), the run_overnight_pass pre-run hook (latest_checkpoint overlay key, dirty-repo graceful skip), per-ticket runaway budgets (max_ticket_minutes 15 / max_ticket_tokens 0 presence-conditional config keys, injected _monotonic clock seam, exact blocked line 'Ticket T<N> exceeded its ... budget - marking blocked and advancing to next ticket'), append_changelog_entry (Keep a Changelog prepend under ## [Unreleased], dedupe, skeleton, never raises), the overnight changelog landing (per-ticket entries + end-of-pass docs commit), the root USER_GUIDE.md + compiler living-document prompt rules, the question-gated _user_guide_block seam + frozen None-target prompt pin, the dashboard restore_checkpoint seam + POST /api/checkpoint/restore route (200/409, GET 405) + Restore button/JS + en/de/es i18n parity, and the manifest/docs shape. Also normalizes the T87 manifest pin to the count-independent T86 pattern and the T85 append-only prompt pin to a position-based ordering check (both serial pins break when any ticket is appended). GREEN: all four features + root USER_GUIDE.md/CHANGELOG.md + docs §38/§47/§21 + section-1 rows. Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_checkpoints_budgets_guides_changelog.py -q",
-      "result": ""
+      "result": "Implemented: harness gains create_prerun_checkpoint / restore_prerun_checkpoint (backup/pre-run-<stamp> tags, dirty refusal + confirm, backup/pre-restore-* safety tag, hard-reset, never pushes/raises), the run_overnight_pass pre-run hook (latest_checkpoint overlay key, dirty-repo graceful skip) + per-ticket append_changelog_entry (Keep a Changelog prepend under ## [Unreleased], dedupe) landed by an end-of-pass docs commit, and _ticket_budget_hit per-ticket runaway budgets (max_ticket_minutes 15 / max_ticket_tokens 0 presence-conditional keys, injected _monotonic seam, top-of-loop + post-loop guard sites, plain-English blocked line); config gains the two budget keys + validation; dashboard gains the restore_checkpoint seam + POST /api/checkpoint/restore route (200/409, GET 405) + Finished-Builds Restore button/JS + en/de/es i18n + the question-gated _user_guide_block injection; architect_compiler bakes the living-document defaults into ARCHITECT_SYSTEM_PROMPT / build_architecture_prompt / build_tasks_prompt; root USER_GUIDE.md + bootstrapped CHANGELOG.md; docs section 38/47/21 + section-1 rows; the T87 manifest pin normalized to the count-independent T86 pattern and the T85 append-only prompt pin to a position-based ordering check (both serial pins break on any append). T88 flipped to done (88 tickets, validate_manifest []). Frozen pins untouched."
     }
   ]
 }

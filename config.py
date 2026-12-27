@@ -97,6 +97,11 @@ DEFAULT_CONFIG = {
     "stage1_max_tokens": 32768,
     # T61: native stdlib trace coverage gate toggle (harness._line_coverage_gate).
     "enforce_line_coverage": True,
+    # T88 (§38): per-ticket runaway budgets - a ticket that exceeds either
+    # cap is marked blocked and the queue advances to the next ticket.
+    # Presence-conditional validation below; 0 tokens = unlimited.
+    "max_ticket_minutes": 15,
+    "max_ticket_tokens": 0,
     "clipping": {"pytest_head": 1300, "pytest_tail": 1800, "result_head": 1000,
                  "result_tail": 2000, "doc_head": 9000},
     "context": {
@@ -267,6 +272,14 @@ def _validate_config(cfg):
     if "enforce_line_coverage" in cfg:  # optional (T61); merged defaults carry it
         if not isinstance(cfg["enforce_line_coverage"], bool):
             errs.append("enforce_line_coverage must be a bool")
+    if "max_ticket_minutes" in cfg:  # optional (T88); merged defaults carry it
+        if (not _is_int(cfg["max_ticket_minutes"])
+                or cfg["max_ticket_minutes"] < 1):
+            errs.append("max_ticket_minutes must be an int >= 1")
+    if "max_ticket_tokens" in cfg:  # optional (T88); 0 = unlimited
+        if (not _is_int(cfg["max_ticket_tokens"])
+                or cfg["max_ticket_tokens"] < 0):
+            errs.append("max_ticket_tokens must be an int >= 0")
     cl = cfg.get("clipping", {})
     for key in ("pytest_head", "pytest_tail", "result_head", "result_tail", "doc_head"):
         if not _is_int(cl.get(key)) or cl.get(key, 0) <= 0:

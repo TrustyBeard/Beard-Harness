@@ -220,6 +220,9 @@ I18N_CATALOG = {
         "cancel": "Cancel",
         "yes_undo": "Yes, undo it",
         "undo_merge": "Undo Last Merge",
+        "restore_checkpoint_btn": "Restore Pre-Run Checkpoint",
+        "restore_checkpoint_confirm_text": "Restore the project to the state saved before the last overnight run? Your current work is kept safe in a backup tag first.",
+        "yes_restore_checkpoint": "Yes, restore it",
         "merge_confirm_text": "Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.",
         "undo_confirm_text": "Undo the last merge? Your project goes back to how it was before the merge.",
         "clear_confirm_text": "Clear the whole conversation? This cannot be undone.",
@@ -348,6 +351,9 @@ I18N_CATALOG = {
         "cancel": "Abbrechen",
         "yes_undo": "Ja, rückgängig machen",
         "undo_merge": "Letzten Merge rückgängig",
+        "restore_checkpoint_btn": "Stand vor dem Lauf wiederherstellen",
+        "restore_checkpoint_confirm_text": "Das Projekt auf den Zustand vor dem letzten nächtlichen Lauf zurücksetzen? Deine aktuelle Arbeit wird vorher als Sicherungstag gesichert.",
+        "yes_restore_checkpoint": "Ja, wiederherstellen",
         "merge_confirm_text": "Den fertigen Build in dein Projekt zusammenführen? Ein Backup wird automatisch erstellt; du kannst es später rückgängig machen.",
         "undo_confirm_text": "Den letzten Merge rückgängig machen? Dein Projekt geht auf den Zustand vor dem Merge zurück.",
         "clear_confirm_text": "Die gesamte Unterhaltung löschen? Das kann nicht rückgängig gemacht werden.",
@@ -476,6 +482,9 @@ I18N_CATALOG = {
         "cancel": "Cancelar",
         "yes_undo": "Sí, deshacer",
         "undo_merge": "Deshacer último merge",
+        "restore_checkpoint_btn": "Restaurar punto previo a la ejecución",
+        "restore_checkpoint_confirm_text": "¿Restaurar el proyecto al estado guardado antes de la última ejecución nocturna? Tu trabajo actual se guarda primero en una etiqueta de copia.",
+        "yes_restore_checkpoint": "Sí, restaurar",
         "merge_confirm_text": "¿Fusionar la construcción terminada en tu proyecto? Se hace una copia de seguridad automática y puedes deshacerla después.",
         "undo_confirm_text": "¿Deshacer el último merge? Tu proyecto vuelve a como estaba antes de la fusión.",
         "clear_confirm_text": "¿Borrar toda la conversación? Esto no se puede deshacer.",
@@ -1259,6 +1268,63 @@ def _live_build_context(target_path):
         return ""
 
 
+def _user_guide_block(target_path, last_user_text="", guide_root=None):
+    """T88 (§38): bounded USER_GUIDE.md excerpt for the Studio system
+    prompt. Target mode: strictly ``target_dir / USER_GUIDE.md``.
+    Self-mode (no target): question-gated - the block only rides the
+    prompt when the user actually asks a question, so the frozen
+    target_path=None prompt shape never sees it otherwise. Never raises."""
+    try:
+        target_dir = _resolved_target_dir(target_path)
+        if target_dir:
+            guide = os.path.join(target_dir, "USER_GUIDE.md")
+        else:
+            if "?" not in (last_user_text or ""):
+                return ""
+            base = str(guide_root
+                       or os.path.dirname(os.path.abspath(__file__)))
+            guide = os.path.join(base, "USER_GUIDE.md")
+        if not os.path.isfile(guide):
+            return ""
+        with open(guide, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        excerpt = text[:6000]
+        return ("<user_guide>\nThe project's USER_GUIDE.md (plain-English "
+                "end-user guide) currently says:\n" + excerpt
+                + "\n</user_guide>")
+    except Exception:
+        return ""
+
+
+def restore_checkpoint(payload=None, root=None):
+    """T88 (§38): one-click pre-run checkpoint restore seam for the
+    Monitor's Restore button. Resolves the target folder (payload
+    project override, else the server root) and the checkpoint tag
+    (payload tag override, else the overlay's latest_checkpoint), then
+    delegates to harness.restore_prerun_checkpoint. Never raises."""
+    try:
+        payload = payload if isinstance(payload, dict) else {}
+        target = str(payload.get("project") or root or "").strip()
+        if not target or not os.path.isdir(target):
+            return {"ok": False,
+                    "error": "no project folder to restore was given"}
+        tag = str(payload.get("tag") or "").strip()
+        if not tag:
+            overlay = config.load_runtime_overlay(
+                os.path.join(target, config.RUNTIME_FILE))
+            tag = str(overlay.get("latest_checkpoint") or "").strip()
+        if not tag:
+            return {"ok": False,
+                    "error": "no pre-run checkpoint has been recorded yet"}
+        import harness as _harness
+        result = _harness.restore_prerun_checkpoint(target, tag)
+        if not isinstance(result, dict):
+            result = {"ok": False, "error": "invalid restore result"}
+        return result
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
 def architect_chat_send(messages, role=None, target_path=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
@@ -1303,6 +1369,13 @@ def architect_chat_send(messages, role=None, target_path=None):
     live_block = _live_build_context(target_path)
     if live_block:
         system_prompt = system_prompt + "\n\n" + live_block
+    # T88 (§38): the living USER_GUIDE excerpt rides the Studio system
+    # prompt for an active target folder; in self-mode it only rides when
+    # the user actually asks a question (the frozen target_path=None
+    # prompt shape never sees it otherwise).
+    guide_block = _user_guide_block(target_path, _last_user_text(messages))
+    if guide_block:
+        system_prompt = system_prompt + "\n\n" + guide_block
     # T73 (§23): decisive "just build it" fast-track - an actionable goal
     # with an active target folder locks discovery immediately; the frozen
     # target_path=None prompt shape never sees the clause.
@@ -2916,6 +2989,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       <div id="undo-wrap" style="display:none;margin-top:8px;">
         <button id="undo-merge-btn" class="secondary" data-i18n="undo_merge" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
       </div>
+      <div id="checkpoint-wrap" style="margin-top:8px;">
+        <button id="restore-checkpoint-btn" class="secondary" data-i18n="restore_checkpoint_btn" onclick="askRestoreCheckpointConfirm()">Restore Pre-Run Checkpoint</button>
+      </div>
+      <div id="checkpoint-confirm" class="confirm-panel" style="display:none">
+        <p class="muted" style="margin:0 0 8px;" data-i18n="restore_checkpoint_confirm_text">Restore the project to the state saved before the last overnight run? Your current work is kept safe in a backup tag first.</p>
+        <div class="row">
+          <button class="secondary" data-i18n="yes_restore_checkpoint" onclick="doRestoreCheckpoint()">Yes, restore it</button>
+          <button class="secondary" data-i18n="cancel" onclick="cancelRestoreCheckpointConfirm()">Cancel</button>
+        </div>
+      </div>
       <div id="undo-confirm" class="confirm-panel" style="display:none">
         <p class="muted" style="margin:0 0 8px;" data-i18n="undo_confirm_text">Undo the last merge? Your project goes back to how it was before the merge.</p>
         <div class="row">
@@ -3674,6 +3757,36 @@ function doUndoMerge() {
         out.innerHTML = "<span class=\"ok-text\">" + esc(data.message || "Merge undone.") + "</span>";
       } else {
         out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "The merge could not be undone.") + "</span>";
+      }
+      loadState();
+    })
+    .catch(function (e) {
+      out.innerHTML = "<span class=\"err-text\">" + esc(String(e)) + "</span>";
+    });
+}
+
+function askRestoreCheckpointConfirm() {
+  document.getElementById("checkpoint-confirm").style.display = "";
+}
+
+function cancelRestoreCheckpointConfirm() {
+  document.getElementById("checkpoint-confirm").style.display = "none";
+}
+
+function doRestoreCheckpoint() {
+  cancelRestoreCheckpointConfirm();
+  const out = document.getElementById("merge-output");
+  out.innerHTML = "<span class=\"muted\">Restoring the pre-run checkpoint...</span>";
+  fetch("/api/checkpoint/restore", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({})
+  }).then(function (resp) { return resp.json(); })
+    .then(function (data) {
+      if (data && data.ok) {
+        out.innerHTML = "<span class=\"ok-text\">" + esc(data.message || "Checkpoint restored.") + "</span>";
+      } else {
+        out.innerHTML = "<span class=\"err-text\">" + esc((data && data.error) || "The checkpoint could not be restored.") + "</span>";
       }
       loadState();
     })
@@ -5090,6 +5203,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "/api/architect/handoff",
                     "/api/architect/scan-prompts",
                     "/api/architect/batch-prompts",
+                    "/api/checkpoint/restore",
                     "/api/pre-release-audit"):
             self._send_json(405, {
                 "error": "method not allowed",
@@ -5713,6 +5827,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(502, {"error": "invalid rollback result", "status": 502})
                 return
             self._send_json(200, result)
+            return
+        if path == "/api/checkpoint/restore":
+            # T88 (§38): one-click pre-run checkpoint restore from the
+            # Monitor; 409 carries the plain-English refusal.
+            result = restore_checkpoint(
+                self._read_json_body(),
+                root=getattr(self.server, "root_dir", None))
+            if result.get("ok"):
+                self._send_json(200, result)
+            else:
+                self._send_json(409, {"ok": False,
+                                      "error": result.get("error",
+                                                          "restore failed"),
+                                      "status": 409})
             return
         if path == "/api/visual-qa/run":
             self._send_json(200, visual_qa_start(self._read_json_body()))

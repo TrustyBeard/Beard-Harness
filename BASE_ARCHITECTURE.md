@@ -395,3 +395,17 @@ weaken them.
 - **Static policing:** `write_guard.audit_logging_hygiene` flags raw
   secret/token logging, secret-shaped literals in log lines, and log
   setups without rotation so generated projects comply by default.
+## 21. Living User Guides & Auto-Maintained Changelogs
+
+- **USER_GUIDE.md at the root:** every generated project ships a
+  `USER_GUIDE.md` written in warm, plain English for non-technical end
+  users - what the program does, how to use each feature, and what to
+  try first - and updates it whenever a feature changes.
+- **CHANGELOG.md in Keep a Changelog format:** every generated project
+  maintains a root `CHANGELOG.md` (`# Changelog` + `## [Unreleased]`);
+  every ticket that changes user-visible behavior adds one newest-first
+  entry (`- T<N> — plain-English summary built from the ticket title`)
+  under `## [Unreleased]` in the same commit.
+- **Human-readable only:** guide and changelog entries describe
+  user-facing outcomes in the project's domain vocabulary - never raw
+  git diffs, internal variable dumps, or machine facts.

@@ -670,6 +670,9 @@ def test_checkpoint_i18n_en_de_es_parity():
 
 def test_restore_route_success_and_conflict(base_url, tmp_path):
     repo = _repo(tmp_path)
+    (repo / "core.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "value one")
     tag = harness.create_prerun_checkpoint(repo, timestamp="20260101-000004")
     (repo / "core.py").write_text("VALUE = 2\n", encoding="utf-8")
     _git(repo, "add", "-A")

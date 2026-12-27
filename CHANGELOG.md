@@ -1,0 +1,96 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+One newest-first entry per completed ticket, maintained automatically under '## [Unreleased]'.
+
+## [Unreleased]
+
+- T88 — pre-run git checkpoints + per-ticket budgets + living USER_GUIDE.md + auto-maintained CHANGELOG.md
+- T87 — verified blueprint queue handoff with automatic queue_runner start and empty-queue guard
+- T86 — tighten has_explicit_build_approval against quoted & meta-descriptive false positives
+- T85 — batch prompts/ folder builder - Studio button, preview checklist, dependency auto-ordering & universal TDD/coverage defaults
+- T84 — mid-stream GPU thermal throttling - SIGSTOP/SIGCONT watchdog around in-flight model requests
+- T83 — domain-language structured logging standard across all generated projects
+- T82 — workspace directory enumeration <list_dir> tool for Architect Studio inspection
+- T81 — end-to-end Studio-to-Monitor workflow polish, queue project removal (POST /api/queue/remove) & default pending ticket status
+- T80 — inline Start Building Now chat CTA, explicit-approval auto-build trigger & multi-feature batch spec framing
+- T79 — stage-2 context distilling, resilient JSON extraction, 1-shot format-repair retry & rejected reply persistence: bounded distill_approved_plan payload (<= 12,000 chars) for the Stage 1/2 prompts, <think>-stripping extract_fenced_json fallbacks (untagged fences + outermost balanced spans), one bounded Stage-2 format-repair retry before the stage error, and sanitized .harness_backups/stage_reject.log diagnostics for every rejected model reply
+- T78 — live plain-English build narration & mid-build Q&A: architect_compiler narrate_build_progress / estimate_build_eta / load_cross_project_eta_baseline / live_build_context_block + .harness_chat_history.json transcript archive, GET /api/architect/build-feed seam + route + Studio narration banner (3 s dedup poll, en/de/es), preserved-chat approve divider, accessible 3-dot typing indicator
+- T77 — 1-button pre-release security/concurrency/leak audit: write_guard.run_pre_release_audit (7-category static scan), POST /api/pre-release-audit + injectable architect_pre_release_audit seam, Studio Pre-Release Audit card with Auto-Fix handoff (en/de/es), harness --pre-release-audit CLI hook
+- T76 — transparent ethical & anti-malware safety boundaries: BASE_ARCHITECTURE.md section 19 red lines, calm zero-lecturing dual-use redirection in ARCHITECT_SYSTEM_PROMPT, write_guard.audit_malicious_patterns static red-line scan
+- T75 — pre-release security/concurrency/reliability hardening: tokenized command gate, collision-free atomic writes, locked overlay/lifecycle state, queue-spawn guard, loopback bind, body cap & log containment (H-1, M-1..M-6, L-1, L-2)
+- T74 — adaptive USER_PROFILE.md communication memory, household profile switcher & autonomous ecosystem/stack resolution
+- T73 — decisive just-build-it discovery + vision-driven dynamic run horizon
+- T72 — automatic ticket-id normalization for compiler-emitted manifests
+- T71 — Cline-style chunked file reading & surgical search/replace patch editing
+- T70 — studio_guide sidekick + strict TDD prompt generator + seamless blueprint auto-merge handoff
+- T69 — Adopt existing project (zero-transcript) + stale target-config guard + bounded <docs> context + Project Readiness Score (score_project_health)
+- T68 — Engine quick-presets + roles_mode + local engine discovery, dynamic per-ticket test caps (compute_ticket_test_cap), run_doctor diagnostics + --doctor CLI, dashboard System Setup card + model endpoints, root setup.sh bootstrap
+- T67 — Universal security/observability/migration/portability baseline (BASE_ARCHITECTURE.md §13-§16) + write_guard.audit_security_baseline + periodic full-suite regression checkpoints (verify.full_suite_interval)
+- T66 — Repo cleanup: remove the superseded seed upgrade spec, purge stale debug debris, and pin the cleanup invariants
+- T65 — Incremental per-ticket checkpoints, sub-step commits & seamless compile-to-queue handoff: tasks.json done-status rides every per-ticket commit, checkpoint commits per decomposed sub-step, sanitized approved-plan/ARCHITECTURE handoff, overnight-branch preference and one-click queueing
+- T64 — Stage-3 import/compile hardening + global thermal guard: format-repair & validate-repair retries, existing-tests continuation fallback, clean repo map, all-sentinel self-target, thermal guard on every LLM call
+- T63 — Stage-3 --collect-only stub guard for brand-new modules + lazy-import prompt rule in build_tests_prompt
+- T62 — Reload Studio: header reload button, POST /api/server/restart in-place process restart with injectable seam, root-guard latch, i18n keys & docs
+- T61 — Dashboard cache memoization, GPU TTL cache, import consolidation, stage-builder de-dup, native trace coverage gate, red-first pre-ticket gate, venv-link dedup & manifest status sync
+- T60 — Visual UX/UI Design, Aesthetic Craft, High-FPS Responsiveness & Resilience/Storage Baseline: BASE §11-§13 rules + universal domain matrix, synthesize_ui_design_spec, Stage 1-3 <ui_design_spec> injection, infer propagation, write_guard coherence/perf/aggregator audits
+- T59 — Implicit Product-Needs, Universal Accessibility & Completeness Expander: BASE §10 screen-reader rules, infer_implicit_product_needs, Stage 1-3 injection + plan-lock confirmation, write_guard static UI audit
+- T58 — Vision baseline: BASE_VISION.md guide + format contract, normalize_vision_md drift repair, full 4-section onboarding & seeded-draft confirmation
+- T57 — Studio continuation reliability: section-amendment merge, unfenced Stage-1 tolerance, compact distill handoff, live stage progress
+- T56 — Worktree .venv symlink + broken-symlink-safe verify normalization + Stage-1 heading-repair retry + one-click approve->build
+- T55 — Adaptive scale tier & backend/database decision clause
+- T54 — Model-context-scaled studio_context_block budgets (compute_studio_context_budget + proportional section clips)
+- T53 — Living Project Vision north-star + first-turn missing-vision onboarding + scope-creep guard + vision-guided auto-expansion (VISION.md)
+- T52 — Upstream-friendly fork blueprint isolation (.git/info/exclude) + opt-in local blueprint publishing (git add -f, never push)
+- T51 — Sandboxed read-only file-inspection tools + multi-round <read_request> chat loop (Architect Studio)
+- T50 — Cline-style Plan/Act mode toggle + approved plan card + context-reset build handoff (Architect Studio)
+- T49 — failed-compile worktree/branch cleanup + wire-level stage1_max_tokens in chat_completion (T48 follow-up)
+- T48 — stage-1 ARCHITECTURE.md validation: nested-fence extraction + truncation guidance + stage1_max_tokens (Build Project Files fix)
+- T47 — architect studio chat inspects the target folder: context-aware system prompt + sendChat target_path wiring (T34 follow-up)
+- T46 — test-fixture hygiene: synthetic fixtures enforced in validate_test_source + repo-wide literal invariant (T45 follow-up)
+- T45 — repo hygiene scan: write_guard HYGIENE_* API + check_repo_hygiene + merge 423 gate + /api/hygiene + rule docs
+- T44 — release hygiene: gitignore the remaining runtime artifacts + queue setup docs (T15 follow-up)
+- T43 — v3.6 build-telemetry ledger + full-suite gate (zero skips, 100% line coverage)
+- T42 — v3.6 pure-stdlib i18n catalog (en/de/es) + #lang-select
+- T41 — v3.6 scope-expansion handoff: expand_architecture_scope + morning-report prompt
+- T40 — v3.6 Glimmer context budget + surgical sub-step decomposition
+- T39 — v3.6 five-stage expansion lifecycle: plan/review/act/test/review-tests in harness.py
+- T38 — v3.5 full-suite gate: zero skips, 100% line coverage of the new modules
+- T37 — dashboard.py: GUI Tester tab + visual-qa endpoints + live viewport & prompt box
+- T36 — visual_qa.py: native stdlib local-VLM browser pilot + visual_qa role
+- T35 — write_guard.py: runtime overwrite-protection safety lock + 423 hard refusal + warning modal
+- T34 — True multi-turn brainstorming + Studio chat UI repair
+- T33 — prepare_target auto-creation + tilde expansion in Studio seams
+- T32 — Per-project LESSONS.md isolation invariants
+- T31 — Three-tier architecture layering + self-upgrade auto-detection
+- T30 — Architect Studio consensus prompt handoff
+- T29 — v3.2: Merge Finished Build Into Project + Undo Last Merge (POST /api/merge, POST /api/merge/rollback) with automatic backup and rollback
+- T28 — v3.2 UX: button hierarchy + confirmation guards for destructive actions + human-readable feedback
+- T27 — v3.2 UX: Monitor information architecture + collapsed Advanced disclosure + report promotion + empty states + readability floor
+- T26 — v3.2 UX: plain-language labels + purpose line + technical-artifact hiding (Technical details blocks)
+- T25 — v3.1: automated HTML/JS + compile-path integrity gates (dashboard.index_html + §6.3 isolation invariant)
+- T24 — v3.1: completed Studio/Monitor UI + GET /api/roles, POST /api/schedule, POST /api/queue/reorder
+- T23 — v3.1: forced sub-ticket splitting on broad failures in requeue_blocked_with_hints
+- T22 — v3.1: per-ticket "role" routing + safer escalation defaults + null-cutoff overlay
+- T21 — v3.1: boa.clip_pytest_output - failure-preserving pytest clipping wired into harness prompts and attempt records
+- T20 — dashboard.py: runtime control endpoints (GET/POST /api/runtime, GET /api/logs)
+- T19 — dashboard.py: Monitor v3 (non-finalized default, progress, drag reorder, banner, logs tail, render guard)
+- T18 — harness.py: Polish Only mode
+- T17 — architect_compiler.py: safe branching prepare_target
+- T16 — config.py + harness.py: runtime control overlay (.harness_runtime.json)
+- T15 — open-source release polish: LICENSE, .gitignore, example config, CONTRIBUTING, sample report
+- T14 — dashboard.py: Architect Studio tab + chat/compile/queue endpoints
+- T13 — architect_compiler.py: offline 3-stage project compiler (prompt templates + extraction validators)
+- T12 — smoke project, README, repo-wide invariant tests, full-suite gate
+- T11 — dashboard.py: zero-dependency local web UI
+- T10 — queue_runner.py: priority-ordered multi-project driver
+- T9 — harness.py: generalize morning triage (config roles, stdlib bundle, MORNING_REPORT)
+- T8 — harness.py: 4-stage VRAM-batched expansion loop
+- T7 — harness.py: wire four stdlib reliability primitives (repo-map, syntax gate, regression gate, fingerprint breaker)
+- T6 — harness.py: best-of-attempts BoA loop wiring (reflect, synthesis, hints)
+- T5 — harness.py: config-driven core + first test module (execute_ticket contract frozen)
+- T4 — repo_map.py: AST repo-map context builder
+- T3 — boa.py: pure BoA reliability primitives (clip, parse, syntax_gate, fingerprint)
+- T2 — server_ctl.py: config-driven server lifecycle manager
+- T1 — config.py: config-driven schema loader + manifest validation

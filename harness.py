@@ -43,6 +43,7 @@ CHUNK_CONTEXT_MARGIN = 60
 ATTEMPTS_DIR = ".harness_attempts"
 FULL_SUITE_CMD = ".venv/bin/python -m pytest -q"
 _sleep = time.sleep  # test seam for thermal cooldowns
+_monotonic = time.monotonic  # T88 (§38): test seam for per-ticket budgets
 
 # T84 (§34): repo root for the midstream watchdog's overlay writes -
 # run_overnight_pass sets it from repo_root; unit tests keep the
@@ -150,6 +151,47 @@ def append_lesson(wt_dir, ticket_id, lesson_text, max_lines=80):
     return True
 
 
+def append_changelog_entry(changelog_path, ticket_id, summary):
+    """T88 (§38): prepend one newest-first entry under the
+    '## [Unreleased]' heading of the project's CHANGELOG.md (Keep a
+    Changelog format). Mirrors append_lesson's dedupe discipline: the
+    same ticket id twice is a no-op. Never raises; returns True only
+    when a line was actually written."""
+    try:
+        tid = str(ticket_id or "").strip()
+        text = str(summary or "").strip()
+        if not tid or not text:
+            return False
+        path = Path(changelog_path)
+        entry = "- %s \u2014 %s" % (tid, text)
+        lines = []
+        if path.exists():
+            lines = path.read_text(encoding="utf-8").splitlines()
+        for ln in lines:
+            if ln.startswith("- %s " % tid):
+                return False  # already recorded for this ticket
+        heading = "## [Unreleased]"
+        idx = None
+        for i, ln in enumerate(lines):
+            if ln.strip() == heading:
+                idx = i
+                break
+        if idx is None:
+            new_lines = ["# Changelog", "",
+                         "All notable changes to this project are "
+                         "documented in this file.", "",
+                         heading, "", entry]
+        else:
+            insert_at = idx + 1
+            while insert_at < len(lines) and not lines[insert_at].strip():
+                insert_at += 1
+            new_lines = lines[:insert_at] + [entry] + lines[insert_at:]
+        atomic_write(path, "\n".join(new_lines) + "\n")
+        return True
+    except Exception:
+        return False
+
+
 def _extract_lesson(cfg, wt_dir, ticket, attempts):
     """Planner extraction of one <=160-char lesson after multi-attempt failure."""
     try:
@@ -193,6 +235,81 @@ def write_current(root, ticket_id, status):
     return config.write_runtime_overlay(
         Path(root) / config.RUNTIME_FILE,
         {"current": {"ticket_id": ticket_id, "status": status}})
+
+
+def create_prerun_checkpoint(repo_dir, tag_prefix="backup/pre-run",
+                             confirm_dirty=False, timestamp=None):
+    """T88 (§38): tag the repo's current HEAD so an overnight run can be
+    rolled back with one click. Pure stdlib git, never raises and never
+    pushes. A dirty tree is refused unless confirm_dirty is True (the tag
+    would not capture uncommitted work). Returns the tag name
+    (backup/pre-run-<YYYYMMDD-HHMMSS> by default) or "" when nothing
+    could be tagged (not a repo, git failure, tag collision)."""
+    try:
+        repo = Path(repo_dir)
+        if not repo.is_dir():
+            return ""
+        porcelain = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=30)
+        if porcelain.returncode != 0:
+            return ""
+        if porcelain.stdout.strip() and not confirm_dirty:
+            return ""
+        if timestamp is None:
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        else:
+            stamp = str(timestamp)
+        tag = "%s-%s" % (tag_prefix, stamp)
+        made = subprocess.run(
+            ["git", "-C", str(repo), "tag", tag],
+            capture_output=True, text=True, timeout=30)
+        return tag if made.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def restore_prerun_checkpoint(repo_dir, tag_name, confirm_dirty=False):
+    """T88 (§38): one-click restore to a pre-run checkpoint tag. Never
+    raises, never pushes: the current HEAD is first tagged as a safety
+    net (backup/pre-restore-<stamp>), then the working tree is hard-reset
+    to tag_name. A dirty tree needs confirm_dirty. Returns an ok/error
+    dict with a plain-English message on success."""
+    try:
+        tag = str(tag_name or "").strip()
+        repo = Path(repo_dir)
+        if not tag:
+            return {"ok": False, "error": "no checkpoint tag was given"}
+        if not repo.is_dir():
+            return {"ok": False,
+                    "error": "that folder is not a git repository"}
+        known = subprocess.run(
+            ["git", "-C", str(repo), "tag", "--list", tag],
+            capture_output=True, text=True, timeout=30)
+        if known.returncode != 0 or not known.stdout.strip():
+            return {"ok": False,
+                    "error": "checkpoint '%s' does not exist" % tag}
+        dirty = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=30)
+        if dirty.stdout.strip() and not confirm_dirty:
+            return {"ok": False,
+                    "error": "uncommitted changes are present - confirm "
+                             "the restore to discard them"}
+        safety = "backup/pre-restore-%s" % datetime.datetime.now().strftime(
+            "%Y%m%d-%H%M%S")
+        subprocess.run(
+            ["git", "-C", str(repo), "tag", safety],
+            capture_output=True, text=True, timeout=30)
+        reset = subprocess.run(
+            ["git", "-C", str(repo), "reset", "--hard", tag],
+            capture_output=True, text=True, timeout=60)
+        if reset.returncode != 0:
+            return {"ok": False, "error": "the restore reset failed"}
+        return {"ok": True, "restored_to": tag, "safety_tag": safety,
+                "message": "Restored to checkpoint '%s'." % tag}
+    except Exception:
+        return {"ok": False, "error": "the checkpoint could not be restored"}
 
 
 def get_gpu_temp(cfg):
@@ -1151,6 +1268,32 @@ def _line_coverage_gate(wt_dir, ticket, cfg, runner, coverage_runner=None):
                   "covered" % total_req)
 
 
+def _ticket_budget_hit(cfg, ticket, t0, tok):
+    """T88 (§38): plain-English budget-breach line, or '' when within cap.
+
+    Per-ticket runaway budgets (max_ticket_minutes / max_ticket_tokens,
+    presence-conditional top-level config keys): a ticket that blows
+    either cap is marked blocked and the queue moves on to the next
+    ticket. 0 tokens means unlimited; missing keys keep the 15-minute /
+    unlimited defaults. Total (never raises)."""
+    minutes = cfg.get("max_ticket_minutes", 15) if isinstance(cfg, dict) else 15
+    if not isinstance(minutes, int) or isinstance(minutes, bool):
+        minutes = 15
+    if minutes > 0 and (_monotonic() - t0) > minutes * 60:
+        return ("Ticket %s exceeded its %d-minute budget \u2014 marking "
+                "blocked and advancing to next ticket"
+                % (ticket.get("id", "?"), minutes))
+    cap = cfg.get("max_ticket_tokens", 0) if isinstance(cfg, dict) else 0
+    if not isinstance(cap, int) or isinstance(cap, bool):
+        cap = 0
+    if cap > 0 and (int(tok.get("prompt", 0))
+                    + int(tok.get("completion", 0))) > cap:
+        return ("Ticket %s exceeded its %d-token budget \u2014 marking "
+                "blocked and advancing to next ticket"
+                % (ticket.get("id", "?"), cap))
+    return ""
+
+
 def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
     """Frozen contract (T5): (ok, detail, attempts) for one ticket.
 
@@ -1170,7 +1313,7 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
     and result summary ride the SAME atomic per-ticket commit as the scope
     files (frozen callers keep the legacy shape).
     """
-    _t0 = time.monotonic()
+    _t0 = _monotonic()
     _tok = {"prompt": 0, "completion": 0}
     _peak = [get_gpu_temp(cfg)]
 
@@ -1179,7 +1322,7 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
             return
         telemetry["prompt_tokens"] = _tok["prompt"]
         telemetry["completion_tokens"] = _tok["completion"]
-        telemetry["elapsed_sec"] = round(time.monotonic() - _t0, 3)
+        telemetry["elapsed_sec"] = round(_monotonic() - _t0, 3)
         telemetry["peak_gpu_temp_c"] = _peak[0]
 
     wt_dir = Path(wt_dir)
@@ -1258,7 +1401,12 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
         if past_cutoff(cfg):
             return False, "Halted due to cutoff time during temperature escalation.", attempts
         run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
-        run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR], cwd=wt_dir, timeout=cto)
+        # T88 (§38): the changelog + runtime overlay are harness-owned
+        # untracked artifacts - exclude them so the per-attempt reset can
+        # never wipe mid-pass progress.
+        run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR,
+                 "-e", "CHANGELOG.md", "-e", ".harness_runtime.json"],
+                cwd=wt_dir, timeout=cto)
         messages = build_ticket_prompt(cfg, wt_dir, ticket,
                                        prior_summary=rolling_summary, repo_map_blob=repo_blob,
                                        polish_only=bool(cfg.get("polish_only")))
@@ -1270,6 +1418,13 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
                 return False, "Halted: stop_requested in runtime overlay.", attempts
             if past_cutoff(cfg):
                 return False, "Halted due to cutoff time during temperature escalation.", attempts
+            # T88 (§38): per-ticket runaway budget guard - a ticket that
+            # blows its time or token cap is marked blocked and the queue
+            # moves on to the next ticket.
+            budget_hit = _ticket_budget_hit(cfg, ticket, _t0, _tok)
+            if budget_hit:
+                _fill_telemetry()
+                return False, budget_hit, attempts
             thermal_guard(cfg)
             with midstream_thermal_watch(cfg, _THERMAL_WATCH_ROOT[0] or wt_dir):
                 reply = chat_completion(impl_url, impl_model, messages, temperature=temp,
@@ -1427,6 +1582,13 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
                 break
             prev_fp = fp
 
+        # T88 (§38): post-loop budget guard - covers single-try configs
+        # where the top-of-loop guard never gets a second iteration.
+        budget_hit = _ticket_budget_hit(cfg, ticket, _t0, _tok)
+        if budget_hit:
+            _fill_telemetry()
+            return False, budget_hit, attempts
+
         # §16.2 stall trigger: the first temperature exhausted with zero
         # passing progress -> try a surgical decomposition before escalating.
         if temp == temps[0] and not any(a.get("passed_count", 0) > 0
@@ -1456,7 +1618,11 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
         summarize_temp_failures(cfg, temps[-1], temp_failures)
         synthesize_best_boilerplate(cfg, wt_dir, ticket, attempts)
     run_cmd(["git", "reset", "--hard", "HEAD"], cwd=wt_dir, timeout=cto)
-    run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR], cwd=wt_dir, timeout=cto)
+    # T88 (§38): keep the harness-owned untracked artifacts across the
+    # final-failure reset (see the per-attempt clean above).
+    run_cmd(["git", "clean", "-fd", "-e", ".venv", "-e", ATTEMPTS_DIR,
+             "-e", "CHANGELOG.md", "-e", ".harness_runtime.json"],
+            cwd=wt_dir, timeout=cto)
     if attempts:
         _extract_lesson(cfg, wt_dir, ticket, attempts)
     note_ticket_completed()
@@ -2762,6 +2928,16 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
     _THERMAL_WATCH_ROOT[0] = str(repo_root)  # T84 (§34): overlay target
     wt_dir = Path(wt_dir)
     wt_tasks_path = wt_dir / "tasks.json"
+    # T88 (§38): tag a pre-run checkpoint before the pass touches anything
+    # and record it in the runtime overlay so the dashboard can offer a
+    # one-click restore. A dirty tree simply skips the tag (never blocks
+    # the run); the flat overlay key rides the T75 write path.
+    cp_tag = create_prerun_checkpoint(repo_root)
+    if cp_tag:
+        config.write_runtime_overlay(
+            Path(repo_root) / config.RUNTIME_FILE,
+            {"latest_checkpoint": cp_tag})
+        print(f"[pre-run] checkpoint {cp_tag} recorded")
     tickets = manifest_data["tickets"]
     pass_num = 1
     expansion_round = 0
@@ -2830,6 +3006,13 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
             attach_scorecard(ticket, attempts)
             atomic_write(wt_tasks_path, json.dumps(manifest_data, indent=2))
             print(f" -> {ticket['status'].upper()}: {detail}")
+            if ok:
+                # T88 (§38): one human-readable entry per completed
+                # ticket (dedupe keeps re-runs idempotent); the
+                # end-of-pass docs commit lands it for real.
+                append_changelog_entry(wt_dir / "CHANGELOG.md",
+                                       ticket.get("id", ""),
+                                       ticket.get("title", ""))
             if ok and interval > 0:
                 since_checkpoint += 1
                 if since_checkpoint >= interval:
@@ -2847,6 +3030,16 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
                        - suite_baseline)
         _report_full_suite_checkpoint(regressions, since_checkpoint,
                                       end_of_pass=True)
+    # T88 (§38): land the changelog entries collected this pass so they
+    # ride a real commit - an untracked file would never reach the merge.
+    # Best-effort: a no-op commit (nothing new) simply fails and is
+    # ignored; the entries stay on disk either way.
+    if (wt_dir / "CHANGELOG.md").exists():
+        run_cmd(["git", "add", "--", "CHANGELOG.md"], cwd=wt_dir,
+                timeout=cto)
+        run_cmd(["git", "commit", "-m",
+                 "docs: changelog entries for completed tickets"],
+                cwd=wt_dir, timeout=cto)
 
 
 def main(repo_root=None, config_path=None):
