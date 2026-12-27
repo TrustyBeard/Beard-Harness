@@ -1809,6 +1809,29 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §36, HARNESS_ARCHITECTURE.md §45). RED: tests/test_tighten_autobuild_trigger.py pins the quoted-mention false positives (\"just build it\" / 'start building' / mixed quote styles discussed inside a spec), the meta-descriptive framings (triggerable by, when I say, when the user says, if I say, phrases like, button for), the genuine direct go-aheads that must stay True (Just build it!, Build on your own, Start building now, Go ahead and build it, Proceed with it as-is, a multi-line spec ending in a standalone Just build it!, contraction-safe let's/don't, frozen multi-space tolerance), the dashboard propagation (_chat_batch_prompts_flag + the POST /api/architect/chat auto_build route ride the compiler seam, frozen exact-body pins stay byte-green), the purity pin, docs section 36/45 + section-1 row, and the manifest shape. GREEN: contraction-safe paired-quote stripping + fragment-scoped meta-framing rejection inside has_explicit_build_approval (both auto-build triggers ride the seam; every frozen T80/T85 pin stays byte-green). Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_tighten_autobuild_trigger.py -q",
       "result": "Implemented: has_explicit_build_approval now strips paired quoted spans before matching (double-quoted \"...\" plus contraction-safe single-quoted '...' via a non-word lookbehind so let's / don't apostrophes never pair) and skips any go-ahead match whose preceding sentence fragment (split on . ! ? ; newline) carries a meta-descriptive framing marker (triggerable by / when I say / when the user says / if I say / phrases like / button for, case-insensitive word-bounded); genuine direct go-aheads - including a bare 'Just build it!' closing a multi-sentence spec, the frozen T80 phrase / multi-space / purity pins - stay True. Both dashboard auto-build triggers (T80 auto_build, T85 batch_prompts) ride the compiler seam, so quoted/meta mentions no longer arm a build or a batch. Docs ARCHITECTURE.md section 36 + section-1 row and HARNESS_ARCHITECTURE.md section 45. T86 flipped to done (86 tickets, validate_manifest []). Frozen pins untouched."
+    },
+    {
+      "id": "T87",
+      "title": "verified blueprint queue handoff with automatic queue_runner start and empty-queue guard",
+      "status": "pending",
+      "depends_on": [
+        "T86"
+      ],
+      "scope_files": [
+        "dashboard.py",
+        "architect_compiler.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_verified_handoff_autostart.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §37",
+        "HARNESS_ARCHITECTURE.md §46"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §37, HARNESS_ARCHITECTURE.md §46). RED: tests/test_verified_handoff_autostart.py pins the compiler read-back verifier queue_entry_present (present/absent, bad targets, missing/corrupt file, list+dict shapes, strip, never raises), the handoff seam's verified queue handoff (spawn only when queue_verified, runner_started passthrough, frozen ok-True-on-append-failure contract + plain-English handoff_warning naming the folder and the phases, stub-seam legacy trust-the-append), the routes (POST /api/architect/handoff 409 on an unverified queue, 200 passthrough with runner_started; POST /api/architect/queue 502 on an unconfirmed entry; frozen exact-body success shape), the UI pins (renderQueue disables #runner-btn on empty + localized queue_empty_hint beside the frozen Nothing-queued note, handoffCompiledBlueprint err-text warning branch, runner-btn tag + startQueueRunner empty guard intact), i18n en/de/es parity, docs section 37/46 + section-1 rows, and the manifest shape. GREEN: queue_entry_present in architect_compiler + read-back verification in handoff_compiled_blueprint (spawn only when verified) and architect_enqueue (502 on failure), the 409 route mapping, the queue_empty_hint catalog keys (en/de/es), and the renderQueue/handoff JS guards. Frozen pins untouched.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_verified_handoff_autostart.py -q",
+      "result": ""
     }
   ]
 }
