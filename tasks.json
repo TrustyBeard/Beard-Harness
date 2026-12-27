@@ -1680,6 +1680,31 @@
       "notes": "TWO-STEP TDD ticket. (1) architect_compiler.py: has_explicit_build_approval(text) - pure word-bounded case-insensitive detector for the explicit go-ahead phrases (just build it / build on your own / start building / go ahead and build / proceed with it); never raises, non-string input False. ARCHITECT_SYSTEM_PROMPT end-append after the T76 ethics paragraph (frozen ordering pins untouched): <spec> wrapper convention for the structured specification block + honest-handoff rule (never claim direct file editing or test execution; point at the inline Start Building Now button or confirm the automatic handoff) + multi-feature batch framing (multiple independent feature prompts or a folder of specifications -> chained depends_on tickets inside one unified <spec> so the queue runner executes the batch unattended). (2) dashboard.py: renderChat renders a localized inline-build-cta button (onclick approvePlan()) inside assistant bubbles containing <spec>; POST /api/architect/chat computes auto_build (active target + <spec> reply + explicit approval on the last user message) and emits it conditionally (True only) so the 8 frozen exact-body chat-response pins stay byte-green; sendChat auto-triggers approvePlan() plus a transient plain-English status note in #chat-messages; I18N_CATALOG en/de/es keys inline_build_cta + auto_build_notice. Docs ARCHITECTURE.md 30 + section 1 rows, HARNESS_ARCHITECTURE.md 39.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_inline_autobuild_and_batch.py -q",
       "result": "T80 green. architect_compiler: has_explicit_build_approval - pure word-bounded case-insensitive go-ahead phrase detector (just build it / build on your own / start building / go ahead and build / proceed with it; exploratory questions, past-tense mentions and non-string input False; never raises) + ARCHITECT_SYSTEM_PROMPT end-append after the frozen T76 ethics block (<spec>/</spec> wrapper convention for the structured specification block inside the two consensus framing lines + honest-handoff rule (never claim direct file editing or test execution; point at the inline Start Building Now button or confirm the automatic handoff on an explicit go-ahead) + multi-feature batch framing (multiple independent feature prompts or a folder of specifications -> chained depends_on tickets inside one unified <spec> so the queue runner executes the full batch unattended); frozen ordering (clarifying < OPENING < CLOSING < section 19), discovery, fast-track and byte-exact prompt pins untouched. dashboard: renderChat renders the localized inline-build-cta button (onclick approvePlan(), uiText inline_build_cta en/de/es, .inline-build-cta/.auto-build-note CSS) inside every assistant bubble containing <spec>; POST /api/architect/chat computes auto_build (isinstance-str active target + <spec> reply + has_explicit_build_approval on _last_user_text) and emits it only when True so the 8 frozen exact-body chat-response pins stay byte-green (dict-reply branch attaches alongside); sendChat deterministically triggers approvePlan() + transient #chat-messages plain-English status note (showAutoBuildNote, textContent, auto_build_notice en/de/es) on data.auto_build === true; approvePlan/approveAndBuild bodies and frozen chatHistory pins untouched. docs ARCHITECTURE 30 + section 1 rows, HARNESS_ARCH 39; suite test_inline_autobuild_and_batch 42 tests (A phrase detector 7, B prompt append 6, C inline CTA 7, D server auto_build 9, E sendChat trigger 5, F frozen/docs/manifest 8); scoped 42 passed; full suite 1673 passed / 0 failed / 0 skipped; native trace coverage 100% of 44 added executable lines across architect_compiler.py + dashboard.py; validate_manifest []; check_repo_hygiene []."
+    },
+    {
+      "id": "T81",
+      "title": "end-to-end Studio-to-Monitor workflow polish, queue project removal (POST /api/queue/remove) & default pending ticket status",
+      "status": "pending",
+      "depends_on": [
+        "T80"
+      ],
+      "scope_files": [
+        "config.py",
+        "architect_compiler.py",
+        "harness.py",
+        "dashboard.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_workflow_ux_polish.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md \u00a731",
+        "HARNESS_ARCHITECTURE.md \u00a740"
+      ],
+      "notes": "TWO-STEP TDD ticket. (1) config.py effective_ticket_status(ticket) pure pending-default status helper (missing/None/empty -> pending; done/blocked/skipped_dep/pending untouched; non-dict empty string; never raises) - normalize_manifest_ticket_ids stays byte-stable so the frozen T72 pins are untouched; harness consumes the helper: run_overnight_pass pending filter executes status-less compiled tickets, write_morning_report renders [pending] plus a pending count line instead of [?], _build_next_step_prompt blob display normalized. (2) architect_compiler.remove_queue_entry(queue_path, target_path) -> bool atomic removal by path via _atomic_write_json (tempfile.mkstemp + os.replace); dashboard POST /api/queue/remove (400 bad shape, GET 405) + per-row Remove button in the Monitor queue list (queuePaths index seam, remove_project en/de/es). (3) Studio label clarification (build_project_files -> Generate Plan & Tests, approve_plan_reset -> Approve & Start Full Build, runner-btn run_now_btn -> Start / Resume Code Build; frozen DOM ids intact) + build-handoff banner View Live Code Build in Monitor (switchTab monitor) appended in the compileProject success path. (4) graceful shutdown: shutdown_hook(server, _timer) module seam (runtime-overlay stop_requested + server_ctl.stop_active_server unload + scheduled server.shutdown), confirm-gated POST /api/shutdown (400 without confirm true; GET 405), atexit cleanup registered in create_server so a resident model server is never orphaned in VRAM, Monitor stop-all-btn Stop All & Unload Model (en/de/es). Docs ARCHITECTURE.md 31 + section 1 rows + route table, HARNESS_ARCHITECTURE.md 40.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_workflow_ux_polish.py -q",
+      "result": ""
     }
   ]
 }
