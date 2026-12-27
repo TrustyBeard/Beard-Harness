@@ -8,10 +8,14 @@ no subprocess, no other network, no LLM calls (ARCHITECTURE.md §1/§18).
 Defaults mirror the seed constants exactly (§2). Frozen API (tasks.json T1):
 load_config, load_queue, get_role, resolve_endpoint, validate_manifest.
 """
+import contextlib
 import copy
+import fcntl
 import json
 import os
 import re
+import tempfile
+import threading
 import urllib.request
 from pathlib import Path
 
@@ -285,6 +289,8 @@ def _validate_config(cfg):
         errs.append("dashboard.host must be a string")
     if not _is_int(d.get("port")) or not (1 <= d.get("port", 0) <= 65535):
         errs.append("dashboard.port must be an int port")
+    if "allow_non_loopback" in d and not isinstance(d.get("allow_non_loopback"), bool):
+        errs.append("dashboard.allow_non_loopback must be a bool")
     if not _is_str(cfg.get("state_file")) or not cfg.get("state_file", "").strip():
         errs.append("state_file must be a non-empty string")
     return errs
@@ -517,6 +523,28 @@ def normalize_manifest_ticket_ids(manifest, existing_ids=None):
 
 RUNTIME_FILE = ".harness_runtime.json"
 
+_OVERLAY_THREAD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _overlay_write_lock(path):
+    """T75 (§25, M-2): serialize overlay read-modify-writes across dashboard
+    handler threads and the separate harness process. flock is per open file
+    description, so the sibling .lock file covers both threads and processes;
+    the thread lock keeps same-process callers off the syscall path. The lock
+    always releases, even when the guarded block raises."""
+    lock_path = Path(str(path) + ".lock")
+    with _OVERLAY_THREAD_LOCK:
+        lf = open(lock_path, "a+")
+        try:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        finally:
+            lf.close()
+
 
 def validate_runtime_overlay(overlay):
     """Return a list of error strings; empty list = valid overlay (§10.1)."""
@@ -568,16 +596,24 @@ def load_runtime_overlay(path=None):
 
 
 def write_runtime_overlay(path, overlay):
-    """Atomically read-modify-write the overlay, preserving other keys."""
+    """Atomically read-modify-write the overlay, preserving other keys.
+
+    T75 (§25, M-1/M-2): the read-modify-write runs under the advisory
+    overlay lock and lands through a unique tempfile.mkstemp temporary, so
+    concurrent writers never collide on a shared .tmp name or lose updates.
+    """
     errs = validate_runtime_overlay(overlay)
     if errs:
         raise ValueError("; ".join(errs))
     p = Path(path)
-    existing = load_runtime_overlay(p)
-    merged = _deep_merge(existing, copy.deepcopy(overlay))
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-    os.replace(tmp, p)
+    with _overlay_write_lock(p):
+        existing = load_runtime_overlay(p)
+        merged = _deep_merge(existing, copy.deepcopy(overlay))
+        fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".",
+                                        suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(merged, indent=2))
+        os.replace(tmp_name, p)
     return merged
 
 

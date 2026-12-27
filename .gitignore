@@ -22,3 +22,5 @@ projects_queue.json
 *.log
 USER_PROFILE.md
 USER_PROFILE_*.md
+.queue_runner.lock
+.harness_runtime.json.lock

@@ -9,10 +9,12 @@ note_ticket_completed, role_url. Module-level ACTIVE_PROC/ACTIVE_ROLE/
 TICKETS_SINCE_RESTART globals support test injection + session recycling;
 _sleep indirection keeps unit tests from ever really waiting.
 """
+import functools
 import json
 import os
 import signal
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -25,6 +27,20 @@ TICKETS_SINCE_RESTART: int = 0
 
 SETTLE_SLEEP_SEC = 2.0
 _sleep = time.sleep  # test seam: injected fake never really sleeps
+
+_CTL_LOCK = threading.RLock()   # T75 (§25, M-3); reentrant: ensure_server
+                                # calls stop_active_server on the same thread
+
+
+def _serialized(fn):
+    """T75 (§25, M-3): serialize the lifecycle API across ThreadingHTTPServer
+    handler threads - one dashboard process, many concurrent caller threads,
+    at most one resident model server (invariant §6.7)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _CTL_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def _managed(cfg, role_dict):
@@ -71,6 +87,7 @@ def wait_for_health(cfg, role):
     raise TimeoutError(f"model server on port {port} failed health check within {backend['health_timeout_sec']}s")
 
 
+@_serialized
 def stop_active_server(cfg):
     """SIGTERM the resident server (SIGKILL after stop_timeout_sec); reset globals.
 
@@ -99,6 +116,7 @@ def stop_active_server(cfg):
     _sleep(SETTLE_SLEEP_SEC)
 
 
+@_serialized
 def ensure_server(cfg, role, force_restart=False):
     """Make `role` the single resident server (reuse when healthy, recycle by session)."""
     global ACTIVE_PROC, ACTIVE_ROLE
@@ -125,6 +143,7 @@ def ensure_server(cfg, role, force_restart=False):
     wait_for_health(cfg, role)
 
 
+@_serialized
 def note_ticket_completed():
     global TICKETS_SINCE_RESTART
     TICKETS_SINCE_RESTART += 1

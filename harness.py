@@ -15,10 +15,12 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -56,9 +58,11 @@ NEXT_STEP_CATEGORIES = ("Code Improvements & Refactoring",
 
 def atomic_write(path, content):
     path = Path(path)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".",
+                                    suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
+    os.replace(tmp_name, path)
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +217,43 @@ def thermal_guard(cfg):
         _sleep(thermal["soft_cooldown_sec"])
 
 
+_CMD_METACHARS = ";|&$`><\n\r"
+
+
+def validate_executable_cmd(cmd):
+    """T75 (§25, H-1/M-6): tokenized security gate for every shell-executed
+    verify/regression/collect command. Returns None when ``cmd`` is a safe
+    '<python> -m pytest ...' invocation, else a plain-English refusal reason.
+
+    The overnight pass feeds these commands from compiler-emitted manifests,
+    so this gate is the trust boundary between LLM-authored content and the
+    shell: it rejects shell metacharacters, untokenizable strings, any
+    invocation that is not '<python> -m pytest', non-python interpreters and
+    '-c' code-execution tokens. Pure stdlib, never raises.
+    """
+    if not isinstance(cmd, str) or not cmd.strip():
+        return "command must be a non-empty string"
+    for ch in _CMD_METACHARS:
+        if ch in cmd:
+            return f"command contains shell metacharacter {ch!r}"
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as exc:
+        return f"command is not shell-tokenizable: {exc}"
+    if len(argv) < 3 or argv[1:3] != ["-m", "pytest"]:
+        return "command must be '<python> -m pytest ...'"
+    if any(token == "-c" for token in argv):
+        return "command must not pass -c code to the interpreter"
+    if not os.path.basename(argv[0]).startswith("python"):
+        return f"command interpreter {argv[0]!r} is not a python executable"
+    return None
+
+
 def run_cmd(cmd, cwd, shell=False, timeout=180, env=None):
+    if shell and isinstance(cmd, str):
+        reason = validate_executable_cmd(cmd)
+        if reason:
+            return 125, f"command rejected by security gate: {reason}"
     proc = subprocess.Popen(
         cmd, cwd=cwd, shell=shell, text=True, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
@@ -2836,6 +2876,7 @@ def main(repo_root=None, config_path=None):
 _HEALTH_EXCLUDE_DIRS = frozenset({".venv", ".git", "__pycache__", ".worktrees",
                                   ".harness_backups", ".harness_attempts",
                                   "node_modules", "build", "dist"})
+_HEALTH_MAX_FILES = 4000
 _HEALTH_IMPORT_RE = re.compile(
     r"^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import|import\s+([A-Za-z_][A-Za-z0-9_.]*))", re.M)
 
@@ -2875,6 +2916,9 @@ def score_project_health(target_dir, deep=False):
                              if name not in _HEALTH_EXCLUDE_DIRS)
         is_tests = os.path.relpath(dirpath, str(target)) == "tests"
         for name in sorted(filenames):
+            if len(py_files) >= _HEALTH_MAX_FILES:
+                dirnames[:] = []
+                break
             if name.endswith(".py"):
                 path = Path(dirpath) / name
                 py_files.append(path)

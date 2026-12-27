@@ -15,6 +15,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -257,11 +258,13 @@ def resolve_custom_architecture(dest_dir, source_dir=None):
 
 
 def atomic_write_text(path, text) -> None:
-    """Atomically write a text file (tmp + os.replace), mirroring
-    _atomic_write_json for non-JSON payloads (§13.4)."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    """Atomically write a text file (unique tmp + os.replace, T75 §25),
+    mirroring _atomic_write_json for non-JSON payloads (§13.4)."""
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp_name, path)
 
 
 def _load_architecture_layers(target_dir, self_target=None):
@@ -3814,9 +3817,11 @@ def expand_architecture_scope(target_dir, feature_ideas, chat, run_cmd=None,
 
 
 def _atomic_write_json(path, data) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp_name, path)
 
 
 def append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False):

@@ -609,7 +609,7 @@ def test_validate_config_rejects_non_bool_allow_non_loopback():
 
 def _counting_health_read(monkeypatch, tmp_path, file_count, cap):
     for i in range(file_count):
-        (tmp_path / "mod_%d.py" % i).write_text("x = %d\n" % i)
+        (tmp_path / ("mod_%d.py" % i)).write_text("x = %d\n" % i)
     monkeypatch.setattr(harness, "_HEALTH_MAX_FILES", cap)
     real_read = harness._health_read
     reads = []

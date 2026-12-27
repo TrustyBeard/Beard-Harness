@@ -102,17 +102,21 @@ def read_state(root=None):
 
 
 def write_state(state, root=None):
-    """Atomically persist the live state (tmp + os.replace)."""
+    """Atomically persist the live state (unique tmp + os.replace, T75 §25)."""
     path = _state_path(root)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(state, indent=2))
+    os.replace(tmp_name, path)
 
 
 def _atomic_write_text(path, text):
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp_name, path)
 
 
 # ---------------------------------------------------------------------------

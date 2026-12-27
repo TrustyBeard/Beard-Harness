@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import config
 import copy
+import fcntl
 import html as _html
 import inspect
 import json
@@ -107,12 +108,15 @@ __all__ = [
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8090
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DEFAULT_COMMITS = 20
 MAX_COMMITS = 100
 DEFAULT_STATE_FILE = ".harness_state.json"
 REPORT_FILENAME = "MORNING_REPORT.md"
 TASKS_FILENAME = "tasks.json"
 QUEUE_FILE = "projects_queue.json"
+_QUEUE_RUNNER_LOCK = Path(__file__).resolve().parent / ".queue_runner.lock"
+_MAX_JSON_BODY_BYTES = 10 * 1024 * 1024
 ANALYTICS_FILENAME = ".harness_analytics.json"
 NEXT_STEP_HEADER = "## Next-Step Upgrade & Polish Prompt"
 
@@ -893,7 +897,10 @@ def read_log_tail(root, name, lines=50):
     """Bounded log tail; returns (status, payload). Unsafe/absent -> 400/404."""
     if not name or "/" in name or "\\" in name or name.startswith(".") or ".." in name:
         return 400, {"error": "unsafe log name", "status": 400}
-    p = Path(root) / name
+    root_resolved = Path(root).resolve()
+    p = (root_resolved / name).resolve()
+    if p.parent != root_resolved:
+        return 400, {"error": "unsafe log name", "status": 400}
     if not p.is_file():
         return 404, {"error": "log not found", "status": 404}
     try:
@@ -1642,11 +1649,29 @@ def visual_qa_stop_requested():
 
 
 def spawn_queue_runner():
-    """Detach a queue_runner process (module-level seam)."""
+    """Detach a queue_runner process unless one is already resident (T75 §25,
+    M-4). The lock file is held by the spawned child (pass_fds), so a second
+    spawn while a runner is alive is refused and the lock self-releases when
+    the runner exits. Returns True when a runner was spawned, False when one
+    is already running or the spawn failed."""
+    lock = open(_QUEUE_RUNNER_LOCK, "a+")
     try:
-        subprocess.Popen([sys.executable, "-m", "queue_runner"], close_fds=True)
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return False
+    try:
+        lock.seek(0)
+        lock.truncate()
+        lock.write(str(os.getpid()))
+        lock.flush()
+        subprocess.Popen([sys.executable, "-m", "queue_runner"],
+                         close_fds=True, pass_fds=(lock.fileno(),))
     except Exception:
-        pass
+        lock.close()
+        return False
+    lock.close()
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1731,10 +1756,11 @@ def reorder_projects(order):
         new_projects.append(p)
     try:
         p = Path(QUEUE_FILE)
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text(json.dumps({"projects": new_projects}, indent=2),
-                       encoding="utf-8")
-        os.replace(tmp, p)
+        fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix=p.name + ".",
+                                        suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"projects": new_projects}, indent=2))
+        os.replace(tmp_name, p)
     except OSError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "projects": len(new_projects), "order": list(order)}
@@ -1772,9 +1798,11 @@ def read_merge_state(root=None):
 def write_merge_state(state, root=None):
     path = Path(root) / MERGE_STATE_FILE if root else Path(MERGE_STATE_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent),
+                                    prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(state, indent=2))
+    os.replace(tmp_name, path)
 
 
 def _last_unrolled_merge(root=None):
@@ -4629,7 +4657,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"error": "not found", "path": path, "status": 404})
 
+    def _body_too_large(self):
+        """T75 (§25, L-1): Content-Length guard shared by every POST route."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            return False
+        return length > _MAX_JSON_BODY_BYTES
+
     def do_POST(self):
+        if self._body_too_large():
+            self._send_json(413, {"error": "request body too large",
+                                  "status": 413})
+            self.close_connection = True
+            return
         parsed, path = self._path()
         if path == "/api/runtime":
             root = getattr(self.server, "root_dir", Path.cwd())
@@ -5244,6 +5285,16 @@ def _parse_server_args(args, kwargs):
     }
 
 
+def validate_bind_host(host, allow_non_loopback=False):
+    """T75 (§25, M-5): the dashboard binds loopback-only unless the config
+    explicitly opts in. Returns None when binding is allowed, else the
+    plain-English refusal reason."""
+    if host in LOOPBACK_HOSTS or allow_non_loopback:
+        return None
+    return (f"dashboard host {host!r} is not loopback; set "
+            "dashboard.allow_non_loopback=true to opt in explicitly")
+
+
 def create_server(*args, **kwargs):
     """Create (but do not start) a ThreadingHTTPServer bound to host:port.
 
@@ -5273,6 +5324,10 @@ def create_server(*args, **kwargs):
         host = dashboard_cfg.get("host") or DEFAULT_HOST
     if port is None:
         port = dashboard_cfg.get("port", DEFAULT_PORT)
+    host_err = validate_bind_host(
+        host, bool(dashboard_cfg.get("allow_non_loopback")))
+    if host_err:
+        raise ValueError(host_err)
     root_path = Path(root) if root else Path.cwd()
     resolved_state = _resolve_state_file(cfg, root_path, state_file)
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
