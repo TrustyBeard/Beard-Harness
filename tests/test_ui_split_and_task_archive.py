@@ -58,9 +58,11 @@ def test_index_html_assembles_the_inline_page():
     css = (UI_DIR / "styles.css").read_text(encoding="utf-8")
     js = (UI_DIR / "app.js").read_text(encoding="utf-8")
     assert css in html
-    assert js.replace("__I18N_CATALOG__",
-                      json.dumps(dashboard.I18N_CATALOG,
-                                 ensure_ascii=False)) in html
+    langs = sorted(dashboard.I18N_CATALOG,
+                   key=lambda lang: (lang != "en", lang))
+    embedded = json.dumps({lang: dashboard.I18N_CATALOG[lang]
+                           for lang in langs}, ensure_ascii=False)
+    assert js.replace("__I18N_CATALOG__", embedded) in html
     template = (UI_DIR / "index.html").read_text(encoding="utf-8")
     assert "__UI_STYLES__" in template and "__UI_SCRIPT__" in template
 
@@ -143,11 +145,11 @@ def test_ui_traversal_and_malformed_paths_rejected(base_url):
 
 
 def test_ui_unknown_asset_is_404(base_url):
-    status, _ = _get_raw(base_url + "/ui/notes.txt")
+    status = _get_raw(base_url + "/ui/notes.txt")[0]
     assert status == 404
-    status, _ = _get_raw(base_url + "/ui/i18n/english.json")
+    status = _get_raw(base_url + "/ui/i18n/english.json")[0]
     assert status == 404
-    status, _ = _get_raw(base_url + "/ui/i18n/en.json/extra")
+    status = _get_raw(base_url + "/ui/i18n/en.json/extra")[0]
     assert status == 404
 
 
@@ -155,7 +157,7 @@ def test_ui_missing_asset_is_404(base_url, tmp_path, monkeypatch):
     empty = tmp_path / "empty-ui"
     empty.mkdir()
     monkeypatch.setattr(dashboard, "_UI_DIR", empty)
-    status, _ = _get_raw(base_url + "/ui/styles.css")
+    status = _get_raw(base_url + "/ui/styles.css")[0]
     assert status == 404
 
 
@@ -166,7 +168,7 @@ def test_ui_symlink_escape_is_rejected(base_url, tmp_path, monkeypatch):
     outside.write_text("body{}\n", encoding="utf-8")
     (fake_ui / "styles.css").symlink_to(outside)
     monkeypatch.setattr(dashboard, "_UI_DIR", fake_ui)
-    status, _ = _get_raw(base_url + "/ui/styles.css")
+    status = _get_raw(base_url + "/ui/styles.css")[0]
     assert status == 400
 
 

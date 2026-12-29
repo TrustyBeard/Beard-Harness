@@ -1948,15 +1948,21 @@ def _manifest_prior_ids(existing_context):
 
     Feeds config.normalize_manifest_ticket_ids so replacement ticket ids
     never reuse a number the existing sequence already owns. None when the
-    context carries no usable existing manifest.
+    context carries no usable existing manifest. T95 (§45): the historical
+    tasks_archive.json rides along too, so numbering never collides with
+    archived tickets even when tasks.json is compact.
     """
     if not isinstance(existing_context, dict):
         return None
-    prior = existing_context.get("tasks_json")
-    if not isinstance(prior, dict):
-        return None
-    ids = [t.get("id") for t in (prior.get("tickets") or [])
-           if isinstance(t, dict)]
+    ids = []
+    for key, list_key in (("tasks_json", "tickets"),
+                          ("tasks_archive_json", "archived_tickets")):
+        prior = existing_context.get(key)
+        if not isinstance(prior, dict):
+            continue
+        for t in (prior.get(list_key) or []):
+            if isinstance(t, dict):
+                ids.append(t.get("id"))
     return ids or None
 
 
@@ -2036,6 +2042,14 @@ def load_existing_context(target_dir):
                           for p in sorted(docs_dir.glob("*.md"))]
             if docs_parts:
                 ctx["docs_md"] = "\n\n".join(docs_parts)
+    except (OSError, ValueError):
+        pass
+    # T95 (§45): the historical archive rides along so replacement ticket
+    # ids never collide with rotated tickets even when tasks.json is compact.
+    try:
+        if (root / "tasks_archive.json").is_file():
+            ctx["tasks_archive_json"] = json.loads(
+                (root / "tasks_archive.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
     repo_map = build_repo_map(root)

@@ -930,8 +930,8 @@ def test_manifest_validates():
     data = json.loads((ROOT / "tasks.json").read_text(encoding="utf-8"))
     assert config.validate_manifest(data) == []
     ids = [t["id"] for t in data["tickets"]]
-    # T94 (§44): the manifest tail advances with each shipped ticket.
-    assert ids[-1] == "T94"
+    # T95 (§45): the manifest tail advances with each shipped ticket.
+    assert ids[-1] == "T95"
     assert len(ids) == len(set(ids))
 
 

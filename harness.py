@@ -3064,12 +3064,42 @@ def write_morning_report(cfg, wt_dir, manifest_data, branch):
     return text
 
 
+def maybe_archive_manifest(cfg, repo_root, manifest_data):
+    """T95 (§45): opt-in historical rotation seam. When the
+    presence-conditional ``auto_archive_completed`` config flag is true,
+    older done tickets move from <repo_root>/tasks.json into
+    <repo_root>/tasks_archive.json (config.archive_completed_tickets,
+    keep_recent=10) and the refreshed manifest is returned; the default-off
+    path passes the manifest through untouched. Never raises. Returns
+    (manifest_data, rotation) with rotation None unless the flag fired.
+    """
+    if (not isinstance(cfg, dict)
+            or cfg.get("auto_archive_completed") is not True):
+        return manifest_data, None
+    root = Path(repo_root)
+    rotation = config.archive_completed_tickets(
+        root / "tasks.json", root / "tasks_archive.json")
+    if not rotation.get("ok"):
+        return manifest_data, rotation
+    try:
+        refreshed = json.loads(
+            (root / "tasks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return manifest_data, rotation
+    return refreshed, rotation
+
+
 def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
     """§3: the overnight per-ticket execution loop (T65 extraction of the
     main() body - behavior-identical). T65 (§14.18): the live manifest is
     handed through execute_ticket -> commit_scope, so every passing
     ticket's done-status + result summary rides its own atomic git commit
     and an interruption can never lose completed ticket progress."""
+    # T95 (§45): opt-in historical rotation - when the presence-conditional
+    # auto_archive_completed flag is true, older done tickets move into
+    # tasks_archive.json and the pass runs on the refreshed manifest.
+    manifest_data, _rotation = maybe_archive_manifest(cfg, repo_root,
+                                                      manifest_data)
     _THERMAL_WATCH_ROOT[0] = str(repo_root)  # T84 (§34): overlay target
     wt_dir = Path(wt_dir)
     wt_tasks_path = wt_dir / "tasks.json"

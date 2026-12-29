@@ -97,6 +97,9 @@ DEFAULT_CONFIG = {
     "stage1_max_tokens": 32768,
     # T61: native stdlib trace coverage gate toggle (harness._line_coverage_gate).
     "enforce_line_coverage": True,
+    # T95 (§45): opt-in historical rotation - older done tickets move from
+    # tasks.json into tasks_archive.json at the start of each overnight pass.
+    "auto_archive_completed": False,
     # T88 (§38): per-ticket runaway budgets - a ticket that exceeds either
     # cap is marked blocked and the queue advances to the next ticket.
     # Presence-conditional validation below; 0 tokens = unlimited.
@@ -283,6 +286,9 @@ def _validate_config(cfg):
         if (not _is_int(cfg["max_ticket_tokens"])
                 or cfg["max_ticket_tokens"] < 0):
             errs.append("max_ticket_tokens must be an int >= 0")
+    if "auto_archive_completed" in cfg:  # optional (T95); False when absent
+        if not isinstance(cfg["auto_archive_completed"], bool):
+            errs.append("auto_archive_completed must be a bool")
     cl = cfg.get("clipping", {})
     for key in ("pytest_head", "pytest_tail", "result_head", "result_tail", "doc_head"):
         if not _is_int(cl.get(key)) or cl.get(key, 0) <= 0:
@@ -422,11 +428,15 @@ def get_stage1_max_tokens(cfg):
     return value if value >= 1 else 32768
 
 
-def validate_manifest(manifest, allow_subticket_suffix=False):
+def validate_manifest(manifest, allow_subticket_suffix=False,
+                      archived_ids=None):
     """Return a list of error strings; empty list = valid manifest (§6, §7).
 
     With allow_subticket_suffix=True, ticket ids may carry one lowercase
     suffix (^T\\d+[a-z]?$) for runtime re-scoped sub-tickets (§3.3).
+    T95 (§45): archived_ids (optional iterable of strings) whitelists ids
+    that live in tasks_archive.json - depends_on refs pointing at them
+    pass the dependency check (the frozen default behavior is unchanged).
     """
     if not isinstance(manifest, dict):
         return ["manifest must be a JSON object"]
@@ -467,9 +477,15 @@ def validate_manifest(manifest, allow_subticket_suffix=False):
             errs.append(f"duplicate ticket id: {tid}")
         seen.add(tid)
     idset = set(ids)
+    # T95 (§45): archived ids satisfy depends_on refs even though they are
+    # no longer in the active manifest (frozen default: empty whitelist).
+    archive_set = set()
+    for aid in (archived_ids or ()):
+        if _is_str(aid):
+            archive_set.add(aid)
     for tid, deps in deps_map.items():
         for d in deps:
-            if d not in idset:
+            if d not in idset and d not in archive_set:
                 errs.append(f"ticket {tid}: depends_on unknown id {d}")
     graph = {tid: set() for tid in idset}
     indeg = {tid: 0 for tid in idset}
@@ -562,6 +578,88 @@ def normalize_manifest_ticket_ids(manifest, existing_ids=None):
     out = dict(manifest)
     out["tickets"] = out_tickets
     return out
+
+
+def _atomic_write_json(path, data):
+    """T95 (§45): unique-tmp atomic JSON write in the file's own directory
+    (os.replace), mirroring the harness/compiler seams - config.py keeps
+    its own helper on purpose (config must never import harness)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
+                                    dir=str(path.parent))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp_name, path)
+
+
+def archive_completed_tickets(tasks_path, archive_path, keep_recent=10):
+    """T95 (§45): rotate older done tickets out of tasks.json into
+    tasks_archive.json (pure stdlib, atomic, never raises).
+
+    Done tickets are ranked by numeric id; the newest keep_recent stay in
+    tasks.json (recent depends_on references stay valid) and the older
+    ones move into the archive's ``archived_tickets`` list (deduped by
+    id, accumulating across rotations). Pending/blocked tickets and ids
+    outside ^T\\d+$ never move. Nothing is rewritten when there is
+    nothing to move. Returns {"ok", "moved", "kept", "error"}.
+    """
+    try:
+        keep = int(keep_recent)
+    except (TypeError, ValueError):
+        keep = 10
+    keep = max(0, keep)
+    try:
+        manifest = json.loads(Path(tasks_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "moved": [], "kept": [],
+                "error": "tasks.json unreadable: %s" % exc}
+    if (not isinstance(manifest, dict)
+            or not isinstance(manifest.get("tickets"), list)):
+        return {"ok": False, "moved": [], "kept": [],
+                "error": "tasks.json must carry a tickets list"}
+    tickets = manifest["tickets"]
+
+    def _num(ticket):
+        tid = ticket.get("id") if isinstance(ticket, dict) else None
+        if isinstance(tid, str) and TICKET_ID_RE.fullmatch(tid):
+            return int(tid[1:])
+        return None
+
+    done = [t for t in tickets
+            if isinstance(t, dict) and t.get("status") == "done"
+            and _num(t) is not None]
+    done.sort(key=_num, reverse=True)
+    stay = done[:keep]
+    moved_tickets = done[keep:]
+    moved_ids = [t["id"] for t in moved_tickets]
+    kept_ids = [t["id"] for t in stay]
+    if not moved_tickets:
+        return {"ok": True, "moved": [], "kept": kept_ids, "error": None}
+    moved_set = set(moved_ids)
+    remaining = [t for t in tickets
+                 if not (isinstance(t, dict) and t.get("status") == "done"
+                         and t.get("id") in moved_set)]
+    updated = dict(manifest)
+    updated["tickets"] = remaining
+    _atomic_write_json(tasks_path, updated)
+    archive = {"archived_tickets": []}
+    try:
+        existing = json.loads(Path(archive_path).read_text(encoding="utf-8"))
+        if (isinstance(existing, dict)
+                and isinstance(existing.get("archived_tickets"), list)):
+            archive = existing
+    except (OSError, ValueError):
+        pass
+    by_id = {t.get("id"): t for t in archive["archived_tickets"]
+             if isinstance(t, dict)}
+    for t in moved_tickets:
+        by_id[t["id"]] = t
+    archive["archived_tickets"] = sorted(by_id.values(),
+                                         key=lambda t: _num(t) or 0)
+    _atomic_write_json(archive_path, archive)
+    return {"ok": True, "moved": moved_ids, "kept": kept_ids, "error": None}
 
 
 def effective_ticket_status(ticket):

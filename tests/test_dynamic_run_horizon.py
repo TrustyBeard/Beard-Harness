@@ -409,12 +409,14 @@ def test_requeue_dynamic_pass_cap(tmp_path, monkeypatch):
 # --- Section F: rounds_max UI cap ---------------------------------------------
 
 def test_rounds_max_ui_cap_and_default_pins():
-    src = (ROOT / "dashboard.py").read_text(encoding="utf-8")
+    # T95 (§45): the UI pins live in the standalone ui/ assets now.
+    src = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
     m = re.search(r"function saveExpansion\(\) \{\n(.*?)\n\}", src, re.DOTALL)
     assert m, "saveExpansion not found"
     body = m.group(1)
     assert "0 to 12" in body
-    assert "expansion.rounds_max (0-12)" in src   # label title updated
+    label = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "expansion.rounds_max (0-12)" in label   # label title updated
     # the frozen defaults stay green
     assert config.DEFAULT_CONFIG["expansion"]["rounds_max"] == 4
     assert config.validate_runtime_overlay(

@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>beard-harness dashboard</title>
+<style>
+__UI_STYLES__</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>beard-harness dashboard</h1>
+    <span class="tag">private &middot; runs on your machine</span>
+  </div>
+  <nav class="tabs">
+    <button id="btn-monitor" class="active" data-i18n="tab_monitor" onclick="switchTab('monitor')">Monitor</button>
+    <button id="btn-architect" data-i18n="tab_architect" onclick="switchTab('architect')">Architect Studio</button>
+    <button id="btn-visual-qa" data-i18n="tab_visualqa" onclick="switchTab('visualqa')">GUI Tester</button>
+    <select id="lang-select" title="Language" aria-label="Language" onchange="applyLanguage(this.value)">
+      <option value="en">English</option>
+      <option value="de">Deutsch</option>
+      <option value="es">Español</option>
+    </select>
+  </nav>
+  <div class="header-actions">
+    <details id="user-profile-details">
+      <summary data-i18n="user_profile_label" aria-label="Communication profile">Profile</summary>
+      <select id="user-profile-select" title="Communication profile" aria-label="Communication profile" onchange="loadUserProfile(this.value)">
+        <option value="default">default</option>
+        <option value="family">family</option>
+        <option value="guest">guest</option>
+      </select>
+      <textarea id="user-profile-view" rows="8" spellcheck="false" aria-label="Profile content"></textarea>
+      <button id="user-profile-save" data-i18n="user_profile_save" aria-label="Save profile" onclick="saveUserProfile()">Save</button>
+    </details>
+    <details id="user-preferences-details" ontoggle="loadUserPreferences()">
+      <summary data-i18n="user_preferences_label" aria-label="User preferences">My Preferences</summary>
+      <textarea id="user-preferences-view" rows="8" spellcheck="false" aria-label="User preferences content"></textarea>
+      <button id="user-preferences-save" data-i18n="user_preferences_save" aria-label="Save preferences" onclick="saveUserPreferences()">Save</button>
+    </details>
+    <button id="reload-studio-btn" data-i18n="reload_studio" aria-label="Reload Studio server" onclick="reloadStudio()">Reload Studio</button>
+  </div>
+</header>
+
+<main>
+  <div class="purpose" data-i18n="purpose">Builds and runs your coding projects for you. Describe an idea and it gets planned, built, tested, and run - while you sleep. Everything stays on your own machine.</div>
+  <div id="status-banner" class="banner" role="status" aria-live="polite">status banner</div>
+
+  <div id="tab-monitor">
+    <section id="gpu" class="kpi-grid"></section>
+
+    <section id="merge-card" class="card">
+      <h2>
+        <span data-i18n="finished_builds">Finished Builds</span>
+        <span class="muted" data-i18n="finished_builds_sub">Bring a completed build into your project</span>
+      </h2>
+      <div id="merge-list"></div>
+      <div id="merge-confirm" class="confirm-panel" style="display:none">
+        <p id="merge-confirm-text" class="muted" style="margin:0 0 8px;" data-i18n="merge_confirm_text">Merge the finished build into your project? A backup is made automatically, and you can undo it with Undo Last Merge afterwards.</p>
+        <div class="row">
+          <button class="primary" data-i18n="yes_merge" onclick="doMerge()">Yes, merge it</button>
+          <button class="secondary" data-i18n="cancel" onclick="cancelMergeConfirm()">Cancel</button>
+        </div>
+      </div>
+      <div id="undo-wrap" style="display:none;margin-top:8px;">
+        <button id="undo-merge-btn" class="secondary" data-i18n="undo_merge" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
+      </div>
+      <div id="checkpoint-wrap" style="margin-top:8px;">
+        <button id="restore-checkpoint-btn" class="secondary" data-i18n="restore_checkpoint_btn" onclick="askRestoreCheckpointConfirm()">Restore Pre-Run Checkpoint</button>
+      </div>
+      <div id="checkpoint-confirm" class="confirm-panel" style="display:none">
+        <p class="muted" style="margin:0 0 8px;" data-i18n="restore_checkpoint_confirm_text">Restore the project to the state saved before the last overnight run? Your current work is kept safe in a backup tag first.</p>
+        <div class="row">
+          <button class="secondary" data-i18n="yes_restore_checkpoint" onclick="doRestoreCheckpoint()">Yes, restore it</button>
+          <button class="secondary" data-i18n="cancel" onclick="cancelRestoreCheckpointConfirm()">Cancel</button>
+        </div>
+      </div>
+      <div id="undo-confirm" class="confirm-panel" style="display:none">
+        <p class="muted" style="margin:0 0 8px;" data-i18n="undo_confirm_text">Undo the last merge? Your project goes back to how it was before the merge.</p>
+        <div class="row">
+          <button class="secondary" data-i18n="yes_undo" onclick="doUndoMerge()">Yes, undo it</button>
+          <button class="secondary" data-i18n="cancel" onclick="cancelUndoMergeConfirm()">Cancel</button>
+        </div>
+      </div>
+      <div id="merge-output" class="status-box"></div>
+      <div class="row" style="margin-top:8px;">
+        <button class="secondary" data-i18n="check_hygiene" onclick="checkRepoHygiene()">Check repo hygiene</button>
+      </div>
+      <div id="hygiene-output" class="status-box"></div>
+      <details class="tech-details">
+        <summary>Technical details</summary>
+        <div class="field" style="margin-top:8px;">
+          <label for="merge-test-cmd" data-i18n="merge_test_cmd">Test command that proves the build works</label>
+          <input id="merge-test-cmd" type="text" value=".venv/bin/python -m pytest -q">
+        </div>
+      </details>
+    </section>
+
+    <section id="report-card" class="card">
+      <h2>
+        <span data-i18n="morning_report">Morning Report</span>
+        <span class="muted" data-i18n="morning_report_sub">What happened while you slept</span>
+      </h2>
+      <div id="report"></div>
+      <h3 data-i18n="next_step_title">Next-Step Upgrade &amp; Polish Prompt</h3>
+      <textarea id="morning-prompt-box" readonly data-i18n-ph="next_step_ph" placeholder="The next-step prompt appears here after the run."></textarea>
+      <div class="row" style="margin-top:12px;">
+        <button data-i18n="copy_next_step" onclick="copyMorningPrompt()">Copy Next-Step Prompt</button>
+        <button data-i18n="send_expand_scope" onclick="sendToExpandScope('morning')">Send to Expand Scope</button>
+      </div>
+    </section>
+
+    <section id="analytics-card" class="card">
+      <h2>
+        <span data-i18n="analytics_title">Build Telemetry</span>
+        <span class="muted" data-i18n="analytics_sub">Cumulative tokens, speed, and GPU heat per task</span>
+      </h2>
+      <div id="analytics-grid" class="kpi-grid"></div>
+    </section>
+
+    <section id="readiness-card" class="card">
+      <h2>
+        <span data-i18n="readiness_title">Project Readiness Score</span>
+        <span class="muted" data-i18n="readiness_sub">How build-ready the pointed project folder is</span>
+      </h2>
+      <div id="readiness-score" class="kpi-grid"></div>
+      <div class="row" style="margin-top:8px;">
+        <button class="secondary" data-i18n="readiness_refresh" onclick="refreshHealthScore()">Refresh Score</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span data-i18n="your_tasks">Your Tasks</span>
+        <span id="ticket-summary" class="muted mono"></span>
+      </h2>
+      <div class="row" style="margin-bottom:10px;">
+        <button id="show-completed" class="secondary" onclick="toggleShowCompleted()">Show Completed (0)</button>
+        <input id="ticket-search" type="text" data-i18n-ph="search_ph" placeholder="Search tasks by name" oninput="filterTickets()">
+      </div>
+      <div id="tasks"></div>
+    </section>
+
+    <section class="card">
+      <h2>
+        <span>Project Queue</span>
+        <button class="secondary" id="runner-btn" data-i18n="run_now_btn" onclick="startQueueRunner()" title="Start queue runner - Start the Run">Start / Resume Code Build</button>
+      </h2>
+      <div id="queue-list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Recent Changes</h2>
+      <div id="commits"></div>
+    </section>
+
+    <details id="advanced" class="card">
+      <summary>Advanced settings</summary>
+      <p class="muted">Careful here - these settings change how the run behaves. Overlay file: .harness_runtime.json - configuration file: harness_config.json.</p>
+      <section class="card">
+        <h2>
+          <span>Run Settings</span>
+        </h2>
+        <div class="controls-grid">
+          <div class="field">
+            <label for="cutoff-time">Stop working at</label>
+            <input id="cutoff-time" type="text" placeholder="14:30">
+          </div>
+          <label class="toggle-line" title="No cutoff - the run continues until the project is complete">
+            <input id="no-cutoff-toggle" type="checkbox" onclick="toggleNoCutoff()">
+            Run until finished
+          </label>
+          <div class="field">
+            <label for="tries-per-temp" title="tries_per_temp">How many times to retry</label>
+            <input id="tries-per-temp" type="text" placeholder="3">
+          </div>
+          <div class="field">
+            <label for="rounds-max" title="expansion.rounds_max (0-12)">Auto-improve rounds (max)</label>
+            <input id="rounds-max" type="text" placeholder="4">
+          </div>
+          <label class="toggle-line" title="expansion settings">
+            <input id="expansion-enabled" type="checkbox" onclick="saveExpansion()"> Auto-improve enabled
+          </label>
+          <label class="toggle-line" title="Polish Only mode">
+            <input id="polish-only-toggle" type="checkbox" onclick="togglePolish()"> Tidy up only (no new features)
+          </label>
+        </div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button class="secondary" onclick="saveSchedule()">Save Stop Time</button>
+          <button class="secondary" onclick="saveTries()">Save Retry Settings</button>
+          <button class="secondary" onclick="saveExpansion()">Save Auto-Improve</button>
+          <button class="secondary danger" id="stop-btn" onclick="askStopConfirm()">Stop After Current Attempt</button>
+          <button class="secondary danger" id="stop-all-btn" data-i18n="stop_all_unload" onclick="stopAllAndUnload()">Stop All &amp; Unload Model</button>
+        </div>
+        <div id="stop-confirm" class="confirm-panel" style="display:none">
+          <p class="muted" style="margin:0 0 8px;">Stop after current attempt? The run pauses once the current task finishes. You can start it again from the queue.</p>
+          <div class="row">
+            <button class="secondary danger" onclick="doStopAfterCurrent()">Yes, stop after this task</button>
+            <button class="secondary" onclick="cancelStopConfirm()">Cancel</button>
+          </div>
+        </div>
+        <div id="runtime-output" class="status-box"></div>
+      </section>
+      <section class="card">
+        <h2 data-i18n="doctor_title">System Setup</h2>
+        <p class="muted" data-i18n="doctor_sub">Check this machine once; setup.sh fixes what is missing.</p>
+        <div class="row">
+          <button id="doctor-btn" type="button" onclick="checkSystemSetup()" data-i18n="doctor_btn">Check System Setup</button>
+        </div>
+        <pre id="doctor-output" aria-live="polite"></pre>
+      </section>
+      <details id="logs-panel">
+        <summary>Recent activity log</summary>
+        <div class="row" style="margin-top:8px;">
+          <input id="log-name" type="text" placeholder="app.log" style="max-width:220px;">
+          <input id="log-lines" type="text" value="50" style="max-width:80px;">
+          <button class="secondary" onclick="loadLogs()">Show recent log lines</button>
+        </div>
+        <pre id="log-tail"></pre>
+      </details>
+      <section id="config" class="card"></section>
+    </details>
+  </div>
+  <div id="tab-architect" style="display:none">
+    <div class="studio-grid">
+      <div class="card">
+        <h2>
+          <span data-i18n="brainstorm">1. Brainstorm With Systems Architect</span>
+          <button id="studio-mode-toggle" class="secondary" data-i18n="studio_mode_plan" onclick="toggleStudioMode()">Plan Mode</button>
+          <button id="generate-plan-btn" class="secondary" data-i18n="generate_plan_summary" onclick="generatePlanSummary()">Generate Plan Summary</button>
+          <button class="secondary" data-i18n="clear_chat" onclick="askClearChatConfirm()">Clear Chat</button>
+          <button id="batch-prompts-btn" class="secondary" data-i18n="batch_prompts_btn" onclick="openBatchPrompts()">Batch prompts/ Folder</button>
+        </h2>
+        <div id="chat-confirm" class="confirm-panel" style="display:none">
+          <p class="muted" style="margin:0 0 8px;" data-i18n="clear_confirm_text">Clear the whole conversation? This cannot be undone.</p>
+          <div class="row">
+            <button class="secondary danger" data-i18n="yes_clear" onclick="doClearChat()">Yes, clear it</button>
+            <button class="secondary" data-i18n="cancel" onclick="cancelClearChat()">Cancel</button>
+          </div>
+        </div>
+        <div id="chat-messages" class="chat-box">
+          <div class="msg msg-assistant">
+            <div class="msg-role">Systems Architect</div>
+            Describe the project or feature you want to build. Once we refine the requirements, compile it into verified ARCHITECTURE.md, tasks.json, and pytest suites.
+          </div>
+        </div>
+        <div id="consensus-notice" class="status-box" style="display:none">Your architect wrote up the plan. Click Build Project Files to build it, or ask for a plain-language breakdown first.</div>
+        <div id="studio-approval-banner" class="status-box" role="status" aria-live="polite" style="display:none" data-i18n="approval_banner">Plan approved — conversational clutter cleared; compiling from distilled spec + live workspace files</div>
+        <div id="build-narration-banner" class="status-box" role="status" aria-live="polite" style="display:none"></div>
+        <div id="studio-plan-card" class="status-box" style="display:none">
+          <h4 data-i18n="plan_card_title">Your Approved Plan</h4>
+          <p class="muted" data-i18n="plan_card_goal">What we are building</p>
+          <div id="plan-goal" class="mono"></div>
+          <p class="muted" data-i18n="plan_card_files">Files and modules we will touch</p>
+          <div id="plan-files" class="mono"></div>
+          <p class="muted" data-i18n="plan_card_tests">Tests we will write first</p>
+          <div id="plan-tests" class="mono"></div>
+          <div class="row">
+            <span id="plan-badge-folder" class="muted"></span>
+            <span id="plan-badge-mode" class="muted"></span>
+            <span id="plan-badge-tasks" class="muted"></span>
+          </div>
+          <div class="row">
+            <button id="revise-plan-btn" class="secondary" data-i18n="revise_plan" onclick="revisePlan()">Revise Plan</button>
+            <button id="approve-plan-btn" class="primary" data-i18n="approve_plan_reset" onclick="approvePlan()">Approve &amp; Start Full Build →</button>
+          </div>
+        </div>
+        <div id="batch-prompts-panel" class="status-box" style="display:none">
+          <h4 data-i18n="batch_prompts_scan">prompts/ folder preview</h4>
+          <div id="batch-prompts-list" class="mono"></div>
+          <pre id="batch-prompts-output" class="muted" aria-live="polite"></pre>
+          <div class="row">
+            <button id="batch-prompts-queue-btn" class="primary" data-i18n="batch_prompts_queue" onclick="queueBatchPrompts()">Queue Selected Prompts →</button>
+          </div>
+        </div>
+        <div id="chat-thinking" class="muted" role="status" aria-live="polite" style="display:none"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Thinking...</div>
+        <div class="field">
+          <label for="chat-role">Helper</label>
+          <select id="chat-role" title="Model Role routing"></select>
+        </div>
+        <div class="row">
+          <textarea id="chat-input" rows="2" data-i18n-ph="chat_ph" placeholder="Describe your idea, inputs, outputs, or constraints" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}"></textarea>
+          <button id="chat-send" class="primary" data-i18n="send" onclick="sendChat()">Send</button>
+        </div>
+      </div>
+
+      <div>
+        <details id="vision-drawer" class="card">
+          <summary data-i18n="project_vision">Project Vision</summary>
+          <div class="field">
+            <label for="vision-text">VISION.md</label>
+            <textarea id="vision-text" rows="6" placeholder="Load the project's living vision document to inspect or edit it."></textarea>
+          </div>
+          <div class="row">
+            <button id="vision-load-btn" class="secondary" data-i18n="vision_load" onclick="loadVision()">Load Vision</button>
+            <button id="vision-save-btn" class="secondary" data-i18n="vision_save" onclick="saveVision()">Save Vision</button>
+          </div>
+          <div id="vision-output" class="status-box"></div>
+        </details>
+
+        <div class="card">
+          <h3 data-i18n="build_files">2. Build Your Project Files</h3>
+          <p class="muted" data-i18n="build_files_sub">We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.</p>
+          <div class="field">
+            <label for="compile-mode" data-i18n="project_mode">Project Mode</label>
+            <select id="compile-mode">
+              <option value="existing" data-i18n="existing_project">Continue an existing project</option>
+              <option value="new" data-i18n="new_project">New project</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="compile-target" data-i18n="project_folder">Project Folder</label>
+            <input id="compile-target" type="text" placeholder="/home/user/projects/my-new-app" onchange="detectSelfTarget()" onblur="detectSelfTarget()">
+          </div>
+          <div id="self-badge" class="status-box" style="display:none">Self-upgrade detected — beard-harness strict rules active</div>
+          <button id="compile-btn" class="primary" data-i18n="build_project_files" onclick="compileProject()">Generate Plan &amp; Tests</button>
+          <button id="publish-blueprints-btn" class="secondary" data-i18n="publish_blueprints" onclick="publishBlueprints()">Publish Blueprints</button>
+          <div id="compile-output" class="status-box"></div>
+          <button id="adopt-btn" class="secondary" data-i18n="adopt_btn" onclick="adoptProject()">Adopt Existing Project</button>
+          <div id="adopt-output" class="status-box"></div>
+          <button id="format-prompt-btn" class="secondary" data-i18n="format_prompt_btn" onclick="formatPrompt()">Format Strict TDD Prompt</button>
+          <div id="format-prompt-output" class="status-box"></div>
+          <details id="custom-arch-block">
+            <summary data-i18n="project_rules">Project Rules (optional)</summary>
+            <div class="field">
+              <label for="custom-arch" data-i18n="project_rules_label">Project rules</label>
+              <textarea id="custom-arch" rows="4" data-i18n-ph="custom_rules_ph" placeholder="Describe your project's stack, libraries, naming, and domain rules"></textarea>
+            </div>
+            <div class="row">
+              <button class="secondary" data-i18n="load_rules" onclick="loadCustomRules()">Load Rules</button>
+              <button class="secondary" data-i18n="save_rules" onclick="saveCustomRules()">Save Rules</button>
+              <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;cursor:pointer;margin:0;">
+                <input id="custom-arch-apply" type="checkbox" checked> <span data-i18n="use_rules">Use my project rules when building</span>
+              </label>
+            </div>
+            <div id="custom-arch-output" class="status-box"></div>
+          </details>
+        </div>
+
+        <div class="card">
+          <h3 data-i18n="expand_scope_title">Expand Project Scope</h3>
+          <p class="muted" data-i18n="expand_scope_sub">Describe new features or improvements. The architect plans the expansion, validates it, and merges it back safely.</p>
+          <div class="field">
+            <label for="expand-scope-input" data-i18n="feature_ideas">Feature ideas</label>
+            <textarea id="expand-scope-input" rows="3" data-i18n-ph="expand_scope_ph" placeholder="Describe the features or improvements you want added"></textarea>
+          </div>
+          <div class="field">
+            <label for="expand-scope-target" data-i18n="project_folder">Project Folder</label>
+            <input id="expand-scope-target" type="text" placeholder="/home/user/projects/my-app">
+          </div>
+          <button id="expand-scope-btn" class="primary" data-i18n="expand_scope_btn" onclick="expandProjectScope()">Expand Scope</button>
+          <div id="expand-scope-output" class="status-box"></div>
+        </div>
+
+        <div class="card">
+          <h3 data-i18n="pre_release_audit_title">Pre-Release Security & Readiness Check</h3>
+          <p class="muted" data-i18n="pre_release_audit_sub">One-click audit of the target project: security, secrets, concurrency, resource leaks, licensing, privacy and cold-start resilience.</p>
+          <div class="field">
+            <label for="pre-release-audit-target" data-i18n="project_folder">Project Folder</label>
+            <input id="pre-release-audit-target" type="text" placeholder="/home/user/projects/my-app">
+          </div>
+          <button id="pre-release-audit-btn" class="primary" data-i18n="pre_release_audit_btn" onclick="runPreReleaseAudit()">Run Pre-Release Audit</button>
+          <button id="pre-release-audit-autofix-btn" data-i18n="pre_release_audit_autofix_btn" onclick="preReleaseAuditAutoFix()">Auto-Fix Findings</button>
+          <div id="pre-release-audit-output" class="status-box"></div>
+        </div>
+
+        <div class="card">
+          <h3 data-i18n="put_to_work">3. Put It to Work</h3>
+          <div class="field">
+            <label for="queue-name" data-i18n="project_name">Project Name</label>
+            <input id="queue-name" type="text" placeholder="my-new-app">
+          </div>
+          <div class="field">
+            <label for="queue-path" data-i18n="project_folder">Project Folder</label>
+            <input id="queue-path" type="text" placeholder="/home/user/projects/my-new-app">
+          </div>
+          <div class="row" style="margin-bottom:12px;">
+            <div style="flex:1;">
+              <label for="queue-priority" style="display:block;font-size:0.78rem;color:var(--muted);margin-bottom:4px;" data-i18n="queue_order">Order (1 = first)</label>
+              <input id="queue-priority" type="text" value="1" placeholder="priority">
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.85rem;margin-top:18px;cursor:pointer;">
+              <input id="queue-run-now" type="checkbox"> <span data-i18n="start_now">Start right away</span>
+            </label>
+          </div>
+          <button id="queue-btn" class="primary" data-i18n="add_to_queue" onclick="enqueueProject()">Add to Queue</button>
+          <div id="queue-output" class="status-box"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="tab-visualqa" style="display:none">
+    <div class="card">
+      <h2 data-i18n="gui_tester">GUI Tester</h2>
+      <p class="muted" data-i18n="gui_tester_sub">Watch a native live walkthrough of every tab and button, then copy the UX prompt for the Architect Studio.</p>
+      <div class="row" style="margin-bottom:12px;">
+        <button id="visual-qa-run" class="primary" data-i18n="test_gui_live" onclick="runVisualQa()">Test GUI Live</button>
+        <button id="visual-qa-stop" data-i18n="stop_test" onclick="stopVisualQa()">Stop Test</button>
+      </div>
+      <div id="visual-qa-status" class="muted" data-i18n="gui_idle">Idle - press Test GUI Live to start the walkthrough.</div>
+      <div id="visual-qa-viewport">
+        <img id="visual-qa-screenshot" alt="Live GUI walkthrough screenshot" src="">
+        <div id="visual-qa-cursor" hidden></div>
+        <div id="visual-qa-caption">Waiting for the first live screenshot...</div>
+      </div>
+      <h3 data-i18n="ux_prompt_title">UX Prompt Output</h3>
+      <textarea id="visual-qa-prompt-box" readonly data-i18n-ph="ux_prompt_ph" placeholder="The CLINE_PROMPT-formatted UX/UI improvement prompt appears here after the live test."></textarea>
+      <div class="row" style="margin-top:12px;">
+        <button data-i18n="copy_prompt" onclick="copyVisualQaPrompt()">Copy Prompt</button>
+        <button data-i18n="send_studio" onclick="sendVisualQaToStudio()">Send to Architect Studio</button>
+        <button data-i18n="send_expand_scope" onclick="sendToExpandScope('visualqa')">Send to Expand Scope</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<div id="write-guard-modal" class="write-guard-overlay" role="alertdialog" aria-modal="true" hidden>
+  <div class="write-guard-card">
+    <h3 data-i18n="guard_title">Save blocked - your files are safe</h3>
+    <p id="write-guard-modal-text" data-i18n="guard_text">The built-in safety tests for overwriting files did not pass, so nothing was saved to your project. Fix the problem shown below the warning, then try saving again.</p>
+    <div class="row"><button class="primary" data-i18n="guard_got_it" onclick="dismissWriteGuard()">Got it</button></div>
+  </div>
+</div>
+
+<script>
+__UI_SCRIPT__</script>
+</body>
+</html>
