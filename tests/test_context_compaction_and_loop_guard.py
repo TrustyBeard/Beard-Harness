@@ -856,8 +856,10 @@ def test_execute_ticket_signature_frozen():
 
 
 def test_chat_send_validation_frozen():
+    # T94 (§44): the trailing model_override picker kwarg extends the
+    # frozen parameter list; the validation behavior below is unchanged.
     assert list(inspect.signature(dashboard.architect_chat_send).parameters) == [
-        "messages", "role", "target_path"]
+        "messages", "role", "target_path", "model_override"]
     with pytest.raises(ValueError):
         dashboard.architect_chat_send([])
     with pytest.raises(ValueError):

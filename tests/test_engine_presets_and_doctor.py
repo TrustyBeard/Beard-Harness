@@ -25,7 +25,7 @@ import harness
 ROOT = Path(__file__).resolve().parent.parent
 
 PRESET_NAMES = ("single_model_quickstart", "ollama", "lm_studio", "llama_cpp",
-                "basalt_dual", "strata_rocm")
+                "basalt_dual", "strata_rocm", "colibri")
 
 
 def _model_file(base, name, payload):

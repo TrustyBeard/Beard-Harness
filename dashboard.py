@@ -1120,6 +1120,24 @@ def _guide_chat_completion(cfg, guide, messages):
     return _chat(url, model, messages, guide.get("temperature", 0.2))
 
 
+def _override_chat_completion(cfg, override, messages, role_name):
+    """T94 (§44): route a Studio chat through an explicitly selected
+    discovered-model endpoint (payload-supplied url + model). The role's
+    configured temperature/timeout still apply; the §6.7 thermal guard
+    rides every dashboard LLM call, but no managed server is started
+    for an external loopback endpoint."""
+    _guard = globals().get("thermal_guard")
+    if callable(_guard):
+        _guard(cfg)
+    _chat = globals().get("chat_completion")
+    if not callable(_chat):
+        raise RuntimeError("chat_completion unavailable")
+    default_temp = 0.35 if role_name == "planner_and_triage" else 0.7
+    return _chat(override.get("url"), override.get("model"), messages,
+                 temperature=_role_temperature(cfg, role_name, default_temp),
+                 timeout=_chat_timeout(cfg))
+
+
 def _planner_context_window(cfg):
     """The planner role's optional ``context_window`` config (T54, §14.9):
     missing, non-dict, or garbage values yield None (baseline budget).
@@ -1368,7 +1386,8 @@ def restore_checkpoint(payload=None, root=None):
         return {"ok": False, "error": str(exc)}
 
 
-def architect_chat_send(messages, role=None, target_path=None):
+def architect_chat_send(messages, role=None, target_path=None,
+                        model_override=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
     ``role`` defaults to planner_and_triage; the frozen one-arg call
@@ -1379,12 +1398,26 @@ def architect_chat_send(messages, role=None, target_path=None):
     When the target is an existing directory, T51 (§14.6) also appends
     the read-only file-inspection protocol block and runs up to
     ``MAX_CHAT_READ_ROUNDS`` grounded inspection rounds before returning.
+    T94 (§44): an optional ``model_override`` ({"url", "model"}) from
+    the Studio discovered-models picker routes the chat through that
+    explicit loopback endpoint instead of the configured role.
     """
     if not isinstance(messages, list) or not messages:
         raise ValueError("messages must be a non-empty list")
     if role is not None and (not isinstance(role, str)
                              or role not in config.REQUIRED_ROLES):
         raise ValueError("invalid role: %r" % (role,))
+    # T94 (§44): the picker override must be a dict with non-empty
+    # string url + model; anything else is a ValueError (the HTTP route
+    # pre-validates to a 400, mirroring the role handling).
+    if model_override is not None and not (
+            isinstance(model_override, dict)
+            and isinstance(model_override.get("url"), str)
+            and model_override.get("url", "").strip()
+            and isinstance(model_override.get("model"), str)
+            and model_override.get("model", "").strip()):
+        raise ValueError("invalid model_override: expected {'url': ..., "
+                         "'model': ...}")
     try:
         cfg = _load_config_file()
     except Exception:
@@ -1471,10 +1504,16 @@ def architect_chat_send(messages, role=None, target_path=None):
     # T70 (§20): the studio_guide sidekick - lightweight chat routing
     # (auto mode + a discovered/configured small model) while no explicit
     # role was chosen; manual mode or garbage keep the frozen
-    # planner_and_triage path.
+    # planner_and_triage path. T94 (§44): an explicit model_override
+    # from the Studio picker wins over the sidekick entirely.
     guide = studio_guide_endpoint(cfg) if role is None else None
+    if model_override is not None:
+        guide = None
 
     def _route_chat(msgs):
+        if model_override is not None:
+            return _override_chat_completion(cfg, model_override, msgs,
+                                             role_name)
         if isinstance(guide, dict):
             return _guide_chat_completion(cfg, guide, msgs)
         return _planner_chat_completion(cfg, msgs, role_name)
@@ -1527,10 +1566,12 @@ def architect_chat_send(messages, role=None, target_path=None):
     return reply
 
 
-def _chat_send_with_role(messages, role, target_path=None):
-    """Call the architect_chat_send seam with an optional role and an
-    optional target_path (T47), tolerating the frozen one-arg signature
-    (§11.4): signature-checked, never double-called.
+def _chat_send_with_role(messages, role, target_path=None, model_override=None):
+    """Call the architect_chat_send seam with an optional role, an
+    optional target_path (T47) and an optional model_override (T94),
+    tolerating the frozen one-arg signature (§11.4): signature-checked,
+    never double-called; a seam without the override parameter simply
+    drops it so the frozen degradations stay green.
     """
     fn = globals()["architect_chat_send"]
     try:
@@ -1541,6 +1582,15 @@ def _chat_send_with_role(messages, role, target_path=None):
                 or any(p.kind == p.VAR_POSITIONAL for p in params.values()))
     has_tp = ("target_path" in params
               or any(p.kind == p.VAR_KEYWORD for p in params.values()))
+    has_mo = ("model_override" in params
+              or any(p.kind is p.VAR_KEYWORD for p in params.values()))
+    if model_override and has_mo:
+        if target_path and has_tp and has_role:
+            return fn(messages, role, target_path=target_path,
+                      model_override=model_override)
+        if has_role:
+            return fn(messages, role, model_override=model_override)
+        return fn(messages, model_override=model_override)
     if target_path and has_tp:
         if has_role:
             return fn(messages, role, target_path=target_path)
@@ -2064,6 +2114,57 @@ def spawn_queue_runner():
 
 ROLE_ORDER = ("planner_and_triage", "implementer", "deep_audit")
 
+# T94 (§44): display labels for the 1-click engine presets (Studio
+# vocabulary); additive metadata only - the presets live in
+# config.ENGINE_PRESETS.
+PRESET_LABELS = {"colibri": "Colibri (VRAM + RAM + NVMe MoE)"}
+
+# T94 (§44): hard cap for the live discovered-models picker payload -
+# bounds the /api/roles response regardless of how many local models
+# are reachable.
+DISCOVERED_MODELS_CAP = 24
+
+
+def _discover_local_models():
+    """T94 seam: the live discovery call; monkeypatchable in tests."""
+    return config.discover_local_models()
+
+
+def _discovered_models_payload(discover_fn=None):
+    """T94 (§44): the discovered-models list for the Studio picker.
+
+    Endpoint-sourced models carry their loopback chat URL (parsed from
+    the endpoint:<engine>:<port> source) so the frontend can route a
+    model_override; directory-sourced models keep url None. Never
+    raises - any discovery failure degrades to [].
+    """
+    fn = discover_fn if callable(discover_fn) else _discover_local_models
+    try:
+        models = fn()
+    except Exception:
+        models = []
+    out = []
+    for model in models if isinstance(models, list) else []:
+        if not isinstance(model, dict):
+            continue
+        model_id = model.get("model_id")
+        if not (isinstance(model_id, str) and model_id.strip()):
+            continue
+        source = (model.get("source")
+                  if isinstance(model.get("source"), str) else "")
+        url = None
+        if source.startswith("endpoint:"):
+            port = source.rsplit(":", 1)[-1]
+            if port.isdigit():
+                url = "http://127.0.0.1:%s/v1/chat/completions" % port
+        engine = (model.get("engine")
+                  if isinstance(model.get("engine"), str) else None)
+        out.append({"model_id": model_id, "engine": engine,
+                    "url": url, "source": source})
+        if len(out) >= DISCOVERED_MODELS_CAP:
+            break
+    return out
+
 
 def roles_catalog(cfg):
     """GET /api/roles payload (§11.4): role catalog for the Studio Model Role
@@ -2080,6 +2181,10 @@ def roles_catalog(cfg):
         "roles": roles_out,
         "single_model_mode": bool(cfg.get("single_model_mode")) if isinstance(cfg, dict) else False,
         "single_model": {"model": sm.get("model")} if isinstance(sm, dict) else {"model": None},
+        # T94 (§44): additive keys - the frozen roles/single_model
+        # pins above stay byte-identical.
+        "discovered_models": _discovered_models_payload(),
+        "preset_labels": dict(PRESET_LABELS),
     }
 
 
@@ -4007,6 +4112,20 @@ async function loadRoles() {
       const sm = data.single_model || {};
       html += "<option value=\"\">" + esc(sm.model || "single model") + "</option>";
     }
+    // T94 (§44): live discovered local models - each entry routes the
+    // chat through an explicit model_override endpoint.
+    const discovered = data.discovered_models || [];
+    let discoveredHtml = "";
+    discovered.forEach(function (m) {
+      if (!m || !m.url || !m.model_id) return;
+      discoveredHtml += "<option value=\"discovered::\"" + esc(m.model_id) +
+        "\" data-url=\"" + esc(m.url) + \">\"" + esc(m.model_id) +
+        " - " + esc(m.engine || "local") + "</option>";
+    });
+    if (discoveredHtml) {
+      html += "<optgroup label=\"Discovered Models\">" + discoveredHtml +
+        "</optgroup>";
+    }
     sel.innerHTML = html;
   } catch (e) {
     // keep the default planner routing when the catalog is unavailable
@@ -4574,7 +4693,18 @@ async function sendChat() {
   if (thinking) thinking.style.display = "block";
   const roleSel = document.getElementById("chat-role");
   const body = {messages: chatHistory};
-  if (roleSel && roleSel.value) body.role = roleSel.value;
+  // T94 (§44): a Discovered Models selection routes through an explicit
+  // model_override endpoint instead of the configured role.
+  const roleOpt = roleSel && roleSel.selectedIndex >= 0
+    ? roleSel.options[roleSel.selectedIndex] : null;
+  if (roleOpt && roleOpt.value && roleOpt.value.indexOf("discovered::") === 0) {
+    body.model_override = {
+      url: roleOpt.getAttribute("data-url") || "",
+      model: roleOpt.value.slice("discovered::".length)
+    };
+  } else if (roleSel && roleSel.value) {
+    body.role = roleSel.value;
+  }
   const targetEl = document.getElementById("compile-target");
   if (targetEl && targetEl.value.trim()) body.target_path = targetEl.value.trim();
   try {
@@ -5601,9 +5731,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "invalid role", "status": 400})
                 return
             target_path = payload.get("target_path")
+            # T94 (§44): the live discovered-models picker sends an
+            # explicit {url, model} override; omitted keeps the frozen
+            # role routing, malformed shapes are a 400 (never a 502).
+            model_override = payload.get("model_override")
+            if model_override is not None and not (
+                    isinstance(model_override, dict)
+                    and isinstance(model_override.get("url"), str)
+                    and model_override.get("url", "").strip()
+                    and isinstance(model_override.get("model"), str)
+                    and model_override.get("model", "").strip()):
+                self._send_json(400, {"error": "model_override must carry "
+                                              "non-empty url and model",
+                                      "status": 400})
+                return
+            extra = ({"model_override": model_override}
+                     if model_override is not None else {})
             try:
                 reply = _chat_send_with_role(payload["messages"], role,
-                                             target_path)
+                                             target_path, **extra)
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return

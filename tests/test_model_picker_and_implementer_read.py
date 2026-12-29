@@ -189,7 +189,7 @@ class FakeChat:
         self.router = router
 
     def __call__(self, url, model, messages, temperature=1.0, timeout=1800):
-        self.calls.append({"url": url, "model": model, "messages": messages,
+        self.calls.append({"url": url, "model": model, "messages": list(messages),  # T94: snapshot at call time
                            "temperature": temperature})
         if self.router is not None:
             out = self.router(messages, len(self.calls))
@@ -223,6 +223,13 @@ def _seams(monkeypatch):
         @staticmethod
         def now():
             return RealDateTime(2000, 1, 1, Clock.hour, Clock.minute)
+
+        @classmethod
+        def fromtimestamp(cls, timestamp, tz=None):
+            # The loopback route tests serve HTTP while this
+            # patched module attribute is active; email.utils
+            # needs fromtimestamp on it.
+            return RealDateTime.fromtimestamp(timestamp, tz)
 
     monkeypatch.setattr(harness.datetime, "datetime", Clock)
     log["clock"] = Clock
@@ -422,14 +429,53 @@ def test_chat_send_with_role_degrades_for_frozen_seams(monkeypatch):
         [_msg("user", "hi")], None, None, dict(OVERRIDE)) == "no-mo"
 
 
+def test_chat_send_with_role_override_without_role_param(monkeypatch):
+    # A seam with **kwargs but no explicit role parameter still routes the
+    # override (the frozen role is dropped, never crashes).
+    monkeypatch.setattr(
+        dashboard, "architect_chat_send",
+        lambda messages, **kw: "mo-"
+        + (kw.get("model_override") or {}).get("model", ""))
+    assert dashboard._chat_send_with_role(
+        [_msg("user", "hi")], None, None, dict(OVERRIDE)) == "mo-colibri-local"
+
+
+def test_chat_send_with_role_override_with_target_and_role(monkeypatch):
+    seen = {}
+
+    def fake(messages, role=None, target_path=None, model_override=None):
+        seen["role"] = role
+        seen["target_path"] = target_path
+        seen["model_override"] = model_override
+        return "full"
+
+    monkeypatch.setattr(dashboard, "architect_chat_send", fake)
+    ov = dict(OVERRIDE)
+    assert dashboard._chat_send_with_role(
+        [_msg("user", "hi")], "implementer", "/tmp/x", ov) == "full"
+    assert seen == {"role": "implementer", "target_path": "/tmp/x",
+                    "model_override": ov}
+
+
+def test_override_chat_completion_without_chat_seam(monkeypatch):
+    monkeypatch.setattr(dashboard, "chat_completion", None)
+    monkeypatch.setattr(dashboard, "thermal_guard", lambda cfg: None)
+    with pytest.raises(RuntimeError):
+        dashboard.architect_chat_send([_msg("user", "idea")],
+                                      model_override=dict(OVERRIDE))
+
+
 # ---------- C: bounded 1-round <read_request> implementer inspection ----------
 
 def _grounded_calls(chat):
-    """Chat calls whose last user message carries the grounded block."""
+    """Chat calls whose message history carries the grounded block.
+
+    FakeChat records the live messages list, so later loop appends
+    move the tail - the block is located anywhere in the history.
+    """
     return [c for c in chat.calls
-            if c["messages"]
-            and c["messages"][-1].get("role") == "user"
-            and READ_RESULT_MARK in str(c["messages"][-1].get("content", ""))]
+            if any(READ_RESULT_MARK in str(m.get("content", ""))
+                   for m in c["messages"] if isinstance(m, dict))]
 
 
 def test_read_round_helper_no_tag_is_none(tmp_path):
@@ -705,7 +751,8 @@ def test_doctor_colibri_model_attributed(tmp_path):
 
 def test_studio_picker_js_pins():
     html = dashboard.index_html()
-    assert 'optgroup label="Discovered Models"' in html
+    q = chr(92) + chr(34)  # JS-escaped quote as the raw page shows it
+    assert ("optgroup label=" + q + "Discovered Models" + q + ">") in html
     assert "discovered::" in html
     assert "model_override" in html
     assert "data-url" in html

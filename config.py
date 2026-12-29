@@ -710,6 +710,9 @@ DISCOVERY_ENDPOINTS = {
     "llama_cpp": (8080,),
     "basalt": (8080, 8081),
     "strata": (8080, 8081),
+    # T94 (§44): Colibri - the VRAM+RAM+NVMe MoE offload engine's
+    # OpenAI-compatible loopback endpoint.
+    "colibri": (8000,),
 }
 DISCOVERY_IGNORE_NAMES = ("CMakePresets.json",)
 DISCOVERY_IGNORE_SUFFIXES = (".cdx.json",)
@@ -763,6 +766,35 @@ ENGINE_PRESETS = {
                            "url": "http://127.0.0.1:8081/v1/chat/completions",
                            "model": "strata-local"},
         },
+    },
+    # T94 (§44): Colibri - every role plus the studio_guide sidekick
+    # rides the single loopback MoE endpoint; COLI_PARK=1 parks idle
+    # weights to NVMe between calls (operator-side env, documented in
+    # ARCHITECTURE.md §44 / HARNESS_ARCHITECTURE.md §53).
+    "colibri": {
+        "roles_mode": "manual",
+        "single_model_mode": False,
+        "backend": {"managed_by_harness": False},
+        "roles": {
+            "implementer": {"managed_by_harness": False,
+                            "url": "http://127.0.0.1:8000/v1/chat/completions",
+                            "model": "colibri-local"},
+            "planner_and_triage": {"managed_by_harness": False,
+                                   "url": "http://127.0.0.1:8000/v1/chat/completions",
+                                   "model": "colibri-local"},
+            "deep_audit": {"managed_by_harness": False,
+                           "url": "http://127.0.0.1:8000/v1/chat/completions",
+                           "model": "colibri-local"},
+            "visual_qa": {"managed_by_harness": False,
+                          "url": "http://127.0.0.1:8000/v1/chat/completions",
+                          "model": "colibri-local"},
+            "studio_guide": {"managed_by_harness": False,
+                             "url": "http://127.0.0.1:8000/v1/chat/completions",
+                             "model": "colibri-local",
+                             "context_window": 32768,
+                             "temperature": 0.2},
+        },
+        "runtime": {"chat_timeout_sec": 1800},
     },
 }
 

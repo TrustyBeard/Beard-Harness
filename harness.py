@@ -1356,6 +1356,58 @@ def _ticket_budget_hit(cfg, ticket, t0, tok):
     return ""
 
 
+def _implementer_read_round(reply, wt_dir):
+    """T94 (§44): the bounded one-round read-only inspection block.
+
+    When the implementer's reply carries a <read_request>, fulfill it
+    through the architect_compiler read helpers (write_guard sandbox
+    enforced inside read_workspace_slice; policy refusals become inline
+    notes the model can correct against) and return the grounded
+    <workspace_read_result> user block; None when there is no request
+    or anything goes wrong - never raises, so a broken protocol simply
+    degrades to the frozen no-blocks path. The lazy import keeps the
+    §1 module boundary.
+    """
+    try:
+        import architect_compiler as _ac
+        request = _ac.extract_read_request(reply)
+        if request is None:
+            return None
+        return _ac.format_read_result_block(request, str(wt_dir))
+    except Exception:
+        return None
+
+
+def _repo_context_blob(cfg, wt_dir, ticket):
+    """T94 (§44): the ticket's repo-map context blob.
+
+    Prefers the cached T93 1-hop AST symbol subgraph around the
+    ticket's scope_files (unrelated modules never leak into the
+    context) and falls back cleanly to the full T4 build_repo_map dump
+    when scope_files is empty, the subgraph query yields nothing, or
+    the query fails. Returns None when the repo map is disabled.
+    """
+    rm_cfg = cfg.get("context", {}).get("repo_map", {})
+    if not rm_cfg.get("enabled", False):
+        return None
+    scope = [str(f) for f in (ticket.get("scope_files") or [])
+             if str(f).strip()]
+    if scope:
+        try:
+            blob = repo_map.query_relevant_subgraph(
+                wt_dir, scope, max_hops=1, max_chars=4000)
+        except Exception:
+            blob = ""
+        if blob:
+            return blob
+    return repo_map.build_repo_map(
+        wt_dir,
+        include_globs=rm_cfg.get("include_globs", ["*.py"]),
+        exclude_dirs=rm_cfg.get("exclude_dirs", []),
+        max_chars=rm_cfg.get("max_chars", 12000),
+    )
+
+
 def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
     """Frozen contract (T5): (ok, detail, attempts) for one ticket.
 
@@ -1444,15 +1496,9 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
     ensure_server(cfg, role)
     baseline = capture_regression_baseline(cfg, wt_dir, ticket, timeout=cto)
 
-    repo_blob = None
-    rm_cfg = cfg.get("context", {}).get("repo_map", {})
-    if rm_cfg.get("enabled", False):
-        repo_blob = repo_map.build_repo_map(
-            wt_dir,
-            include_globs=rm_cfg.get("include_globs", ["*.py"]),
-            exclude_dirs=rm_cfg.get("exclude_dirs", []),
-            max_chars=rm_cfg.get("max_chars", 12000),
-        )
+    # T94 (§44): the cached 1-hop AST subgraph around the ticket's scope
+    # files, with the clean T4 build_repo_map fallback inside the helper.
+    repo_blob = _repo_context_blob(cfg, wt_dir, ticket)
 
     rolling_summary = ""
     last_error = ""
@@ -1477,6 +1523,8 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
         prev_fp = ""
 
         for try_no in range(1, tries + 1):
+            # T94 (§44): at most one read-only inspection round per attempt.
+            read_round_used = False
             if runtime_stop_requested(cfg):
                 return False, "Halted: stop_requested in runtime overlay.", attempts
             if past_cutoff(cfg):
@@ -1497,6 +1545,24 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
             _sample = get_gpu_temp(cfg)
             if _sample is not None:
                 _peak[0] = _sample if _peak[0] is None else max(_peak[0], _sample)
+            # T94 (§44): bounded one-round read-only implementer inspection
+            # - a <read_request> in the reply is fulfilled once per attempt
+            # through the compiler's sandboxed helpers; zero extra calls
+            # without a request; the helper never raises, so a broken
+            # protocol degrades to the frozen no-blocks path below.
+            if role == "implementer" and not read_round_used:
+                read_block = _implementer_read_round(reply, wt_dir)
+                if read_block is not None:
+                    read_round_used = True
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": read_block})
+                    _tok["prompt"] += estimate_prompt_tokens(messages)
+                    with midstream_thermal_watch(
+                            cfg, _THERMAL_WATCH_ROOT[0] or wt_dir):
+                        reply = chat_completion(
+                            impl_url, impl_model, messages, temperature=temp,
+                            timeout=cfg["runtime"]["chat_timeout_sec"])
+                    _tok["completion"] += boa.estimate_token_count(reply or "")
             problems = []
             written = apply_file_blocks(wt_dir, reply, set(ticket["scope_files"]),
                                         problems_out=problems)
