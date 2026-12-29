@@ -5647,3 +5647,158 @@ def compact_studio_history(messages, max_chars=COMPACT_MAX_CHARS,
             continue  # already emitted above (the recap rides after them)
         out.append(m)
     return out
+
+# ---------------------------------------------------------------------------
+# T93 (§43): Cross-project user preferences memory - an opt-in
+# user_preferences.md at the harness root that Studio remembers across
+# new projects: load/save/remember IO + the "remember that I prefer ..."
+# statement extractor + the bounded [User Preferences] prompt block.
+# Mirrors the T74 profile trio's sanitization/capping/atomicity discipline
+# (sanitize_machine_facts + _cap_profile_lines + atomic_write_text), but
+# is opt-in by design: no scaffold fallback - the block never rides a
+# prompt without real content, so the frozen target_path=None Studio
+# shape stays byte-identical while the document is absent.
+# ---------------------------------------------------------------------------
+
+USER_PREFERENCES_FILE = "user_preferences.md"
+USER_PREFERENCES_MAX_LINES = 40
+USER_PREFERENCES_BLOCK_MAX_CHARS = 2000
+_PREFERENCE_CLAUSE_MAX_CHARS = 300
+_PREFERENCE_RE = re.compile(
+    r"\bremember\b(?:\s+that|\s*:)?\s+i\s+prefer\b\s*:?\s*(.+)",
+    re.IGNORECASE)
+
+
+def user_preferences_path(root, file_name=None):
+    """T93 (§43): the cross-project preferences document path. An
+    empty/invalid file_name degrades to the default ``user_preferences.md``
+    under ``root``; absolute file names are honored as-is by Path join
+    semantics. Pure; the callers guard the IO."""
+    name = (file_name if isinstance(file_name, str) and file_name.strip()
+            else USER_PREFERENCES_FILE)
+    return Path(str(root or "")) / name.strip()
+
+
+def load_user_preferences(root, file_name=None):
+    """T93 (§43): the cross-project preferences document as sanitized
+    markdown, or '' when it is missing/unreadable/whitespace-only.
+    Opt-in by design: no scaffold fallback - the [User Preferences]
+    block never rides a prompt without real content. Never raises."""
+    try:
+        root_text = _profile_root_text(root)
+        if not root_text:
+            return ""
+        root_path = Path(root_text)
+        if not root_path.is_dir():
+            return ""
+        pref_file = user_preferences_path(root_path, file_name)
+        if not pref_file.is_file():
+            return ""
+        text = sanitize_machine_facts(
+            pref_file.read_text(encoding="utf-8"))
+        return text if text.strip() else ""
+    except Exception:
+        return ""
+
+
+def save_user_preferences(root, content, file_name=None):
+    """T93 (§43): atomically persist the cross-project preferences
+    document - sanitized through sanitize_machine_facts, capped at
+    USER_PREFERENCES_MAX_LINES and normalized to a trailing newline
+    before atomic_write_text. Returns False - never raises - on
+    non-string content or any I/O failure."""
+    if not isinstance(content, str):
+        return False
+    try:
+        root_text = _profile_root_text(root)
+        if not root_text:
+            return False
+        root_path = Path(root_text)
+        if not root_path.is_dir():
+            return False
+        body = _cap_profile_lines(sanitize_machine_facts(content),
+                                  USER_PREFERENCES_MAX_LINES)
+        if not body.endswith("\n"):
+            body += "\n"
+        atomic_write_text(user_preferences_path(root_path, file_name), body)
+        return True
+    except Exception:
+        return False
+
+
+def remember_user_preference(root, clause, file_name=None):
+    """T93 (§43): append one normalized preference bullet to the
+    cross-project preferences document. The clause is whitespace-
+    normalized + clause-capped and sanitized; the document is created
+    with a minimal ``# User Preferences`` header when missing; an
+    existing case-insensitive duplicate bullet is a no-op. Sanitized +
+    capped + atomic like save_user_preferences. Returns True only when
+    the document actually changed; False for empty/wordless clauses and
+    any I/O failure. Never raises."""
+    normalized = clause if isinstance(clause, str) else ""
+    normalized = " ".join(normalized.split())
+    if not normalized or not re.search(r"\w", normalized):
+        return False
+    if len(normalized) > _PREFERENCE_CLAUSE_MAX_CHARS:
+        normalized = normalized[:_PREFERENCE_CLAUSE_MAX_CHARS].rstrip()
+    try:
+        root_text = _profile_root_text(root)
+        if not root_text:
+            return False
+        root_path = Path(root_text)
+        if not root_path.is_dir():
+            return False
+        pref_file = user_preferences_path(root_path, file_name)
+        existing = ""
+        if pref_file.is_file():
+            existing = pref_file.read_text(encoding="utf-8")
+        existing = sanitize_machine_facts(existing)
+        bullet = "- " + sanitize_machine_facts(normalized)
+        if bullet.casefold() in [ln.strip().casefold()
+                                 for ln in existing.split("\n")]:
+            return False  # duplicate - nothing new to record
+        if existing.strip():
+            updated = existing.rstrip("\n") + "\n" + bullet + "\n"
+        else:
+            updated = "# User Preferences\n\n" + bullet + "\n"
+        updated = _cap_profile_lines(updated, USER_PREFERENCES_MAX_LINES)
+        atomic_write_text(pref_file, updated)
+        return True
+    except Exception:
+        return False
+
+
+def extract_preference_statement(user_message):
+    """T93 (§43): the clause of a "remember that I prefer ..." style
+    statement - the three trigger variants ("remember that I prefer",
+    "remember: I prefer", "remember I prefer") match case-insensitively;
+    the clause stops at the first line break and is whitespace-
+    normalized. Returns None for non-triggers, clause-less messages and
+    clauses without word characters. Pure; never raises."""
+    if not isinstance(user_message, str):
+        return None
+    match = _PREFERENCE_RE.search(user_message)
+    if match is None:
+        return None
+    clause = " ".join(match.group(1).split())
+    if not re.search(r"\w", clause):
+        return None
+    return clause
+
+
+def user_preferences_context_block(root,
+                                   max_chars=USER_PREFERENCES_BLOCK_MAX_CHARS,
+                                   file_name=None):
+    """T93 (§43): the bounded [User Preferences] prompt block for the
+    cross-project memory - the "[User Preferences]" header line plus the
+    sanitized document body hard-sliced to max_chars (the T88 user-guide
+    slice precedent). '' when the document is missing, unreadable or
+    whitespace-only, so the frozen target_path=None Studio prompt shape
+    never sees it without a document. Never raises."""
+    try:
+        text = load_user_preferences(root, file_name)
+        if not text.strip():
+            return ""
+        return "[User Preferences]\n" + text.strip()[:max_chars]
+    except Exception:
+        return ""

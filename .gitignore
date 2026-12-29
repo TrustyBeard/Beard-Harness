@@ -26,3 +26,5 @@ USER_PROFILE_*.md
 .queue_runner.lock
 .harness_runtime.json.lock
 .harness_chat_history.json
+.harness_repo_graph.json
+user_preferences.md

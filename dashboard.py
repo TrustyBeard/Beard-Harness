@@ -266,6 +266,8 @@ I18N_CATALOG = {
         "format_prompt_fail": "Prompt formatting failed - try again.",
         "user_profile_label": "Profile",
         "user_profile_save": "Save",
+        "user_preferences_label": "My Preferences",
+        "user_preferences_save": "Save",
         "thermal_badge": "GPU thermal pause",
         "batch_prompts_btn": "Batch prompts/ Folder",
         "batch_prompts_scan": "prompts/ folder preview",
@@ -398,6 +400,8 @@ I18N_CATALOG = {
         "format_prompt_fail": "Prompt-Formatierung fehlgeschlagen - erneut versuchen.",
         "user_profile_label": "Profil",
         "user_profile_save": "Speichern",
+        "user_preferences_label": "Meine Einstellungen",
+        "user_preferences_save": "Speichern",
         "thermal_badge": "GPU-Thermische Pause",
         "batch_prompts_btn": "Prompts-Ordner bündeln",
         "batch_prompts_scan": "Vorschau des prompts/-Ordners",
@@ -530,6 +534,8 @@ I18N_CATALOG = {
         "format_prompt_fail": "Falló el formateo del prompt - inténtelo de nuevo.",
         "user_profile_label": "Perfil",
         "user_profile_save": "Guardar",
+        "user_preferences_label": "Mis preferencias",
+        "user_preferences_save": "Guardar",
         "thermal_badge": "Pausa térmica de GPU",
         "batch_prompts_btn": "Prompts/ por lotes",
         "batch_prompts_scan": "Vista previa de la carpeta prompts/",
@@ -1255,6 +1261,40 @@ def _user_profile_context(target_path, goal_text=""):
         return ""
 
 
+def _harness_root_dir():
+    """T93 (§43): the harness root directory carrying user_preferences.md
+    (the module's own directory - the same resolution as the T88 self-mode
+    USER_GUIDE root). Pure path math; never raises."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _preferences_file_name(cfg=None):
+    """T93 (§43): the configured user_preferences_file document name from
+    the effective config; None degrades to the compiler default.
+    ``_load_config_file`` never raises (internal guards + default
+    fallback), so no wrapper is needed here."""
+    if cfg is None:
+        cfg = _load_config_file()
+    if isinstance(cfg, dict):
+        cand = cfg.get("user_preferences_file")
+        if isinstance(cand, str) and cand.strip():
+            return cand.strip()
+    return None
+
+
+def _user_preferences_context(cfg=None):
+    """T93 (§43): the cross-project [User Preferences] block for the
+    Studio system prompt - it rides every chat regardless of target_path
+    (cross-project by design); '' when user_preferences.md is missing,
+    unreadable or whitespace-only, so the frozen target_path=None prompt
+    shape never sees it without a document. Never raises."""
+    try:
+        return _architect_compiler_module.user_preferences_context_block(
+            _harness_root_dir(), file_name=_preferences_file_name(cfg))
+    except Exception:
+        return ""
+
+
 def _live_build_context(target_path):
     """T78 (§28): <live_build_status> block for Studio chat while a build
     is active on the target folder; '' when no target folder is active or
@@ -1379,6 +1419,30 @@ def architect_chat_send(messages, role=None, target_path=None):
     guide_block = _user_guide_block(target_path, _last_user_text(messages))
     if guide_block:
         system_prompt = system_prompt + "\n\n" + guide_block
+    # T93 (§43): cross-project user preferences - a "remember that I
+    # prefer ..." statement is stored before the dispatch so the fresh
+    # preference rides the very same prompt, then the bounded [User
+    # Preferences] block rides every Studio chat regardless of
+    # target_path (a missing/empty document keeps the frozen shape
+    # byte-identical).
+    remember_clause = _architect_compiler_module.extract_preference_statement(
+        _last_user_text(messages))
+    if remember_clause:
+        changed = False
+        try:
+            changed = _architect_compiler_module.remember_user_preference(
+                _harness_root_dir(), remember_clause,
+                file_name=_preferences_file_name(cfg))
+        except Exception:
+            changed = False
+        if changed:
+            pref_msg = "Remembered your preference: " + remember_clause
+            print(pref_msg)
+            import harness as _harness
+            _harness.log_harness_event(pref_msg)
+    prefs_block = _user_preferences_context(cfg)
+    if prefs_block:
+        system_prompt = system_prompt + "\n\n" + prefs_block
     # T73 (§23): decisive "just build it" fast-track - an actionable goal
     # with an active target folder locks discovery immediately; the frozen
     # target_path=None prompt shape never sees the clause.
@@ -2980,6 +3044,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
       <textarea id="user-profile-view" rows="8" spellcheck="false" aria-label="Profile content"></textarea>
       <button id="user-profile-save" data-i18n="user_profile_save" aria-label="Save profile" onclick="saveUserProfile()">Save</button>
     </details>
+    <details id="user-preferences-details" ontoggle="loadUserPreferences()">
+      <summary data-i18n="user_preferences_label" aria-label="User preferences">My Preferences</summary>
+      <textarea id="user-preferences-view" rows="8" spellcheck="false" aria-label="User preferences content"></textarea>
+      <button id="user-preferences-save" data-i18n="user_preferences_save" aria-label="Save preferences" onclick="saveUserPreferences()">Save</button>
+    </details>
     <button id="reload-studio-btn" data-i18n="reload_studio" aria-label="Reload Studio server" onclick="reloadStudio()">Reload Studio</button>
   </div>
 </header>
@@ -3465,6 +3534,30 @@ async function saveUserProfile() {
       body: JSON.stringify({ profile: sel.value, content: view.value })
     });
     if (!resp.ok) throw new Error("profile save failed");
+  } catch (e) { /* the status banner surfaces save failures */ }
+}
+
+async function loadUserPreferences() {
+  const view = document.getElementById("user-preferences-view");
+  if (!view) return;
+  try {
+    const resp = await fetch("/api/user-preferences");
+    if (!resp.ok) throw new Error("preferences load failed");
+    const data = await resp.json();
+    view.value = data.content || "";
+  } catch (e) { /* keep the previously shown preferences */ }
+}
+
+async function saveUserPreferences() {
+  const view = document.getElementById("user-preferences-view");
+  if (!view) return;
+  try {
+    const resp = await fetch("/api/user-preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: view.value })
+    });
+    if (!resp.ok) throw new Error("preferences save failed");
   } catch (e) { /* the status banner surfaces save failures */ }
 }
 
@@ -5366,6 +5459,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "profile": name,
                                   "exists": profile_file.is_file(),
                                   "content": content})
+        elif path == "/api/user-preferences":
+            # T93 (§43): cross-project user preferences read endpoint.
+            root = getattr(self.server, "root_dir", Path.cwd())
+            file_name = _preferences_file_name()
+            pref_file = _architect_compiler_module.user_preferences_path(
+                root, file_name)
+            content = _architect_compiler_module.load_user_preferences(
+                root, file_name)
+            self._send_json(200, {"ok": True,
+                                  "exists": pref_file.is_file(),
+                                  "content": content})
         else:
             self._send_json(404, {"error": "not found", "path": path, "status": 404})
 
@@ -5961,6 +6065,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                       "status": 502})
                 return
             self._send_json(200, {"ok": True, "profile": name})
+            return
+        if path == "/api/user-preferences":
+            # T93 (§43): cross-project user preferences save endpoint.
+            root = getattr(self.server, "root_dir", Path.cwd())
+            payload = self._read_json_body()
+            if (not isinstance(payload, dict)
+                    or not isinstance(payload.get("content"), str)):
+                self._send_json(400, {"error": "content string required",
+                                      "status": 400})
+                return
+            if not _architect_compiler_module.save_user_preferences(
+                    root, payload["content"], _preferences_file_name()):
+                self._send_json(502, {"error": "preferences save failed",
+                                      "status": 502})
+                return
+            self._send_json(200, {"ok": True})
             return
         self._send_json(405, {
             "error": "method not allowed",

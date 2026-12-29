@@ -122,6 +122,9 @@ DEFAULT_CONFIG = {
     },
     "dashboard": {"host": "127.0.0.1", "port": 8090},
     "state_file": ".harness_state.json",
+    # T93 (§43): cross-project user preferences document at the harness
+    # root (gitignored); presence-conditional validation below (T88 rule).
+    "user_preferences_file": "user_preferences.md",
 }
 
 
@@ -329,6 +332,10 @@ def _validate_config(cfg):
         errs.append("dashboard.allow_non_loopback must be a bool")
     if not _is_str(cfg.get("state_file")) or not cfg.get("state_file", "").strip():
         errs.append("state_file must be a non-empty string")
+    if "user_preferences_file" in cfg:  # optional (T93); merged defaults carry it
+        if (not _is_str(cfg["user_preferences_file"])
+                or not cfg["user_preferences_file"].strip()):
+            errs.append("user_preferences_file must be a non-empty string")
     return errs
 
 

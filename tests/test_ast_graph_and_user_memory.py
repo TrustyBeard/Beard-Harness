@@ -131,6 +131,7 @@ def test_graph_extracts_relative_imports(tmp_path):
 
 def test_graph_resolves_package_dotted_imports(tmp_path):
     root = tmp_path / "repo"
+    root.mkdir()
     pkg = root / "pkg"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("", encoding="utf-8")
@@ -162,13 +163,18 @@ def test_graph_renders_top_level_signatures(tmp_path):
         "class Greeter(Base):\n"
         "    pass\n\n\n"
         "def helper(a, b=2):\n"
-        "    return a\n\n\n"
+        "    return a.strip()\n\n\n"
         "async def coro(values):\n"
         "    return values\n", encoding="utf-8")
+    (root / "plain.py").write_text("class Plain:\n    pass\n",
+                                   encoding="utf-8")
     graph = repo_map.build_symbol_graph(root)
     sigs = graph["files"]["m.py"]["sigs"]
     assert sigs == ["class Greeter(Base):", "def helper(a, b=2):",
                     "async def coro(values):"]
+    assert graph["files"]["plain.py"]["sigs"] == ["class Plain:"]
+    # Attribute-style calls land in the call index too.
+    assert "strip" in graph["files"]["m.py"]["calls"]
 
 
 def test_graph_skips_broken_source(tmp_path):
@@ -247,6 +253,12 @@ def test_graph_corrupt_cache_recovers(tmp_path):
                                       "helper.py", "ui.py"]
     reparsed = json.loads(cache_path.read_text(encoding="utf-8"))
     assert reparsed["version"] == 1
+    # A valid-JSON cache with the wrong version also rebuilds silently.
+    cache_path.write_text(json.dumps({"version": 999, "files": {}}),
+                          encoding="utf-8")
+    graph = repo_map.build_symbol_graph(root)
+    assert sorted(graph["files"]) == ["core.py", "deep.py", "far.py",
+                                      "helper.py", "ui.py"]
 
 
 def test_graph_cache_custom_path(tmp_path):
@@ -256,6 +268,61 @@ def test_graph_cache_custom_path(tmp_path):
     repo_map.build_symbol_graph(root, cache_file=custom)
     assert custom.is_file()
     assert not (root / ".harness_repo_graph.json").exists()
+
+
+def test_graph_skips_broken_symlink(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "ghost_target.py").symlink_to(root / "ghost_missing.py")
+    (root / "good.py").write_text("X = 1\n", encoding="utf-8")
+    graph = repo_map.build_symbol_graph(root)
+    assert "ghost_target.py" not in graph["files"]
+    assert "good.py" in graph["files"]
+
+
+def test_graph_cache_unwritable_path_still_builds(tmp_path):
+    root = _graph_tree(tmp_path)
+    missing_dir = tmp_path / "no_such_dir"
+    graph = repo_map.build_symbol_graph(root,
+                                        cache_file=missing_dir / "g.json")
+    assert sorted(graph["files"]) == ["core.py", "deep.py", "far.py",
+                                      "helper.py", "ui.py"]
+    assert not missing_dir.exists()
+
+
+def test_graph_and_query_seams_never_raise(tmp_path, monkeypatch):
+    root = _graph_tree(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("walk down")
+
+    monkeypatch.setattr(repo_map, "_graph_walk", _boom)
+    assert repo_map.build_symbol_graph(root) == {"version": 1, "files": {}}
+
+    def _boom_build(*args, **kwargs):
+        raise RuntimeError("build down")
+
+    monkeypatch.setattr(repo_map, "build_symbol_graph", _boom_build)
+    assert repo_map.query_relevant_subgraph(root, ["core.py"]) == ""
+    # Malformed cached records are skipped; valid ones still render.
+    broken_graph = {"version": 1, "files": {
+        "a.py": "not-a-record",
+        "b.py": {"sigs": ["def ok():"], "imports_resolved": [],
+                 "names": [], "calls": []},
+    }}
+    assert (repo_map.query_relevant_subgraph(root, ["b.py"],
+                                             graph=broken_graph)
+            == "b.py: def ok():")
+
+
+def test_graph_deep_relative_import_above_root(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "top.py").write_text("from ..pkg import x\n", encoding="utf-8")
+    graph = repo_map.build_symbol_graph(root)
+    rec = graph["files"]["top.py"]
+    assert "..pkg" in rec["imports"]
+    assert rec["imports_resolved"] == []
 
 
 # ---------- Section B: query_relevant_subgraph ------------------------------
@@ -275,12 +342,24 @@ def test_subgraph_two_hops_includes_caller_chain(tmp_path):
     out = repo_map.query_relevant_subgraph(root, ["core.py"], max_hops=2)
     assert "deep.py: def bridge():" in out
     assert "far.py" not in out
+    # Extra hops exhaust without new neighbors (the BFS break path).
+    assert (repo_map.query_relevant_subgraph(root, ["core.py"],
+                                             max_hops=5) == out)
 
 
 def test_subgraph_zero_hops_targets_only(tmp_path):
     root = _graph_tree(tmp_path)
     out = repo_map.query_relevant_subgraph(root, ["core.py"], max_hops=0)
     assert out == "core.py: def run(cfg):"
+    # Negative hops clamp to 0 (targets only).
+    assert (repo_map.query_relevant_subgraph(root, ["core.py"],
+                                             max_hops=-1) == out)
+    # A garbage max_hops degrades to the default 1.
+    assert (repo_map.query_relevant_subgraph(root, ["core.py"],
+                                             max_hops="garbage")
+            == ("core.py: def run(cfg):\n"
+                "helper.py: def helper(x):\n"
+                "ui.py: def render():"))
 
 
 def test_subgraph_default_max_hops_is_one(tmp_path):
@@ -321,7 +400,8 @@ def test_subgraph_empty_and_unknown_targets(tmp_path):
     assert repo_map.query_relevant_subgraph(root, None) == ""
     assert repo_map.query_relevant_subgraph(root, ["nope.py"]) == ""
     # Unknown entries are ignored; known ones still render.
-    assert (repo_map.query_relevant_subgraph(root, ["core", "core.py"])
+    assert (repo_map.query_relevant_subgraph(root, ["core", "core.py"],
+                                             max_hops=0)
             == "core.py: def run(cfg):")
 
 
@@ -440,6 +520,11 @@ def test_save_preferences_rejects_bad_input(tmp_path):
     assert ac.save_user_preferences(str(tmp_path), 42) is False
     assert ac.save_user_preferences(None, "x\n") is False
     assert sorted(p.name for p in tmp_path.iterdir()) == []
+    # A non-directory root is refused without any write attempt.
+    file_root = tmp_path / "not_a_dir"
+    file_root.write_text("x", encoding="utf-8")
+    assert ac.save_user_preferences(str(file_root), "x\n") is False
+    assert file_root.read_text(encoding="utf-8") == "x"  # untouched
 
 
 def test_save_preferences_custom_file_name(tmp_path):
@@ -454,6 +539,16 @@ def test_save_preferences_never_raises_on_io_failure(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ac, "atomic_write_text", _boom)
     assert ac.save_user_preferences(str(tmp_path), "x\n") is False
+
+
+def test_preferences_seams_never_raise(tmp_path, monkeypatch):
+    def _boom(*args, **kwargs):
+        raise RuntimeError("path down")
+
+    monkeypatch.setattr(ac, "user_preferences_path", _boom)
+    assert ac.load_user_preferences(str(tmp_path)) == ""
+    assert ac.save_user_preferences(str(tmp_path), "x\n") is False
+    assert ac.remember_user_preference(str(tmp_path), "short answers") is False
 
 
 # ---------- Section E: [User Preferences] block + frozen prompt shape -------
@@ -518,6 +613,36 @@ def test_chat_send_preferences_block_rides_cross_project(tmp_path,
     assert system["content"] == (ac.ARCHITECT_SYSTEM_PROMPT + "\n\n"
                                  + ac.user_preferences_context_block(
                                      str(tmp_path)))
+
+
+def test_user_preferences_context_seam_never_raises(tmp_path, monkeypatch):
+    def _boom(*args, **kwargs):
+        raise RuntimeError("block down")
+
+    # The real _harness_root_dir/_preferences_file_name run here (the
+    # compiler block is the patched seam, so no document is ever read).
+    monkeypatch.setattr(dashboard._architect_compiler_module,
+                        "user_preferences_context_block", _boom)
+    assert dashboard._user_preferences_context() == ""
+
+
+def test_chat_send_remember_failure_stays_silent(tmp_path, monkeypatch,
+                                                 capsys):
+    def _boom(*args, **kwargs):
+        raise RuntimeError("remember down")
+
+    monkeypatch.setattr(ac, "remember_user_preference", _boom)
+    events = _events(monkeypatch)
+    recorded = _scripted_chat(monkeypatch, tmp_path)
+    reply = dashboard.architect_chat_send(
+        [_msg("user", "remember that I prefer short answers")])
+    assert reply == "OK"
+    out = capsys.readouterr().out
+    assert "Remembered your preference" not in out
+    assert events == []
+    assert not (tmp_path / "user_preferences.md").exists()
+    # The chat still dispatches with the frozen shape.
+    assert recorded["messages"][0][0]["content"] == ac.ARCHITECT_SYSTEM_PROMPT
 
 
 # ---------- Section F: dashboard routes, drawer & i18n ----------------------
@@ -681,6 +806,7 @@ def test_extract_preference_non_triggers():
     assert ac.extract_preference_statement("I prefer tea") is None
     assert ac.extract_preference_statement("remember that I") is None
     assert ac.extract_preference_statement("remember that I prefer") is None
+    assert ac.extract_preference_statement("remember that I prefer ...") is None
     assert ac.extract_preference_statement("") is None
     assert ac.extract_preference_statement(None) is None
     assert ac.extract_preference_statement(42) is None
@@ -715,6 +841,13 @@ def test_remember_invalid_clauses(tmp_path):
     for bad in ("", "   ", None, 42, "...", "---"):
         assert ac.remember_user_preference(str(tmp_path), bad) is False
     assert sorted(p.name for p in tmp_path.iterdir()) == []
+    # Bad roots degrade to False without any write.
+    assert ac.remember_user_preference(None, "short answers") is False
+    assert ac.remember_user_preference("", "short answers") is False
+    file_root = tmp_path / "not_a_dir"
+    file_root.write_text("x", encoding="utf-8")
+    assert ac.remember_user_preference(str(file_root), "short answers") is False
+    assert file_root.read_text(encoding="utf-8") == "x"  # untouched
 
 
 def test_remember_sanitizes_clause(tmp_path):
@@ -729,6 +862,11 @@ def test_remember_caps_bullets(tmp_path):
         ac.remember_user_preference(str(tmp_path), "bullet %d" % i)
     body = (tmp_path / "user_preferences.md").read_text(encoding="utf-8")
     assert len(body.splitlines()) <= ac.USER_PREFERENCES_MAX_LINES
+    # An over-long clause is clause-capped before it lands.
+    assert ac.remember_user_preference(str(tmp_path), "x" * 400) is True
+    body = (tmp_path / "user_preferences.md").read_text(encoding="utf-8")
+    assert ("x" * 300) in body
+    assert ("x" * 301) not in body
 
 
 def test_remember_respects_custom_file_name(tmp_path):

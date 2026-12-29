@@ -6,6 +6,7 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- T93 — pure-stdlib AST symbol subgraph caching + cross-project user preferences memory
 - T92 — live studio chat context compaction + hash-based repeat-edit loop detection + bounded domain event log
 - T91 — user-intent end-to-end outcome tests in compiled blueprints
 - T90 — one-round concise discovery + automatic privacy / anti-spam defaults
