@@ -441,3 +441,19 @@ weaken them.
 - **Full TDD rigor reserved:** the 100% stdlib trace line coverage
   Two-Step TDD suite stays reserved for Python applications, CLIs,
   data pipelines, and backend logic - where it earns its keep.
+## 24. User-Intent End-to-End Outcome Tests
+
+- **Observable outcomes, not wiring:** every feature ticket verifies
+  observable end-user behavior - full input to rendered output, a
+  persisted file, or interactive UI state change - never bare
+  endpoint wiring (an `HTTP 200` without a state change proves
+  nothing) and never tautological stubs (`assert True`).
+- **Journeys from the stated goal:** assertions derive directly
+  from the user's stated goal - websites: rendered content,
+  interactive controls, and privacy/anti-spam behavior
+  (section 22); CLIs/tools: real sample input producing
+  valid output files; stateful UIs: persistence across reload.
+- **Proportional pairing:** outcome tests pair with - never replace -
+  structural unit tests, at the rigor section 23 scopes
+  (lightweight plain-pytest checks for static sites; full
+  Two-Step TDD for Python applications).

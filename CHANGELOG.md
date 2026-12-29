@@ -6,6 +6,7 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- T91 — user-intent end-to-end outcome tests in compiled blueprints
 - T90 — one-round concise discovery + automatic privacy / anti-spam defaults
 - T89 — target-repo .venv interpreter fallback + persistent queue removal (✕)
 - T88 — pre-run git checkpoints + per-ticket budgets + living USER_GUIDE.md + auto-maintained CHANGELOG.md
