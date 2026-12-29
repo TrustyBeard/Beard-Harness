@@ -6,6 +6,7 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- T96 — calm modern dark-slate dashboard redesign + beginner-friendly progressive disclosure
 - T95 — static ui/ asset extraction + historical tasks_archive.json rotation + opt-in auto-archive flag
 - T94 — live discovered-models picker in Architect Studio + one-round read-only implementer inspection + Colibri engine support
 - T93 — pure-stdlib AST symbol subgraph caching + cross-project user preferences memory

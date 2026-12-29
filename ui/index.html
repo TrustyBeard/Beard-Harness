@@ -50,6 +50,7 @@ __UI_STYLES__</style>
   <div id="tab-monitor">
     <section id="gpu" class="kpi-grid"></section>
 
+    <div class="monitor-grid">
     <section id="merge-card" class="card">
       <h2>
         <span data-i18n="finished_builds">Finished Builds</span>
@@ -64,10 +65,10 @@ __UI_STYLES__</style>
         </div>
       </div>
       <div id="undo-wrap" style="display:none;margin-top:8px;">
-        <button id="undo-merge-btn" class="secondary" data-i18n="undo_merge" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
+        <button id="undo-merge-btn" class="secondary danger" data-i18n="undo_merge" onclick="askUndoMergeConfirm()">Undo Last Merge</button>
       </div>
       <div id="checkpoint-wrap" style="margin-top:8px;">
-        <button id="restore-checkpoint-btn" class="secondary" data-i18n="restore_checkpoint_btn" onclick="askRestoreCheckpointConfirm()">Restore Pre-Run Checkpoint</button>
+        <button id="restore-checkpoint-btn" class="secondary danger" data-i18n="restore_checkpoint_btn" onclick="askRestoreCheckpointConfirm()">Restore Pre-Run Checkpoint</button>
       </div>
       <div id="checkpoint-confirm" class="confirm-panel" style="display:none">
         <p class="muted" style="margin:0 0 8px;" data-i18n="restore_checkpoint_confirm_text">Restore the project to the state saved before the last overnight run? Your current work is kept safe in a backup tag first.</p>
@@ -97,11 +98,11 @@ __UI_STYLES__</style>
       </details>
     </section>
 
-    <section id="report-card" class="card">
-      <h2>
+    <details id="report-card" class="card drawer">
+      <summary>
         <span data-i18n="morning_report">Morning Report</span>
         <span class="muted" data-i18n="morning_report_sub">What happened while you slept</span>
-      </h2>
+      </summary>
       <div id="report"></div>
       <h3 data-i18n="next_step_title">Next-Step Upgrade &amp; Polish Prompt</h3>
       <textarea id="morning-prompt-box" readonly data-i18n-ph="next_step_ph" placeholder="The next-step prompt appears here after the run."></textarea>
@@ -109,26 +110,26 @@ __UI_STYLES__</style>
         <button data-i18n="copy_next_step" onclick="copyMorningPrompt()">Copy Next-Step Prompt</button>
         <button data-i18n="send_expand_scope" onclick="sendToExpandScope('morning')">Send to Expand Scope</button>
       </div>
-    </section>
+    </details>
 
-    <section id="analytics-card" class="card">
-      <h2>
+    <details id="analytics-card" class="card drawer">
+      <summary>
         <span data-i18n="analytics_title">Build Telemetry</span>
         <span class="muted" data-i18n="analytics_sub">Cumulative tokens, speed, and GPU heat per task</span>
-      </h2>
+      </summary>
       <div id="analytics-grid" class="kpi-grid"></div>
-    </section>
+    </details>
 
-    <section id="readiness-card" class="card">
-      <h2>
+    <details id="readiness-card" class="card drawer">
+      <summary>
         <span data-i18n="readiness_title">Project Readiness Score</span>
         <span class="muted" data-i18n="readiness_sub">How build-ready the pointed project folder is</span>
-      </h2>
+      </summary>
       <div id="readiness-score" class="kpi-grid"></div>
       <div class="row" style="margin-top:8px;">
         <button class="secondary" data-i18n="readiness_refresh" onclick="refreshHealthScore()">Refresh Score</button>
       </div>
-    </section>
+    </details>
 
     <section class="card">
       <h2>
@@ -154,6 +155,8 @@ __UI_STYLES__</style>
       <h2>Recent Changes</h2>
       <div id="commits"></div>
     </section>
+
+    </div>
 
     <details id="advanced" class="card">
       <summary>Advanced settings</summary>

@@ -767,3 +767,11 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Rotation.** `config.archive_completed_tickets` rotates older done tickets into `tasks_archive.json` (`{"archived_tickets": [...]}`, atomic unique-tmp writes, idempotent, accumulating dedup, error dicts, never raises); `harness.maybe_archive_manifest` fires from `run_overnight_pass` only under the presence-conditional `auto_archive_completed` flag (seed `False`), so the repo's own manifest stays invariant-tested while opt-in projects rotate.
 - **Numbering.** `validate_manifest(archived_ids=...)`, `_manifest_prior_ids`/`load_existing_context` (tasks ∪ archive) and the batch-prompts `_max_ticket_number` scan keep replacement ticket ids collision-free with archived tickets.
 - **Suite.** `tests/test_ui_split_and_task_archive.py` (27 tests, sections A-F); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
+
+## 55. T96 - Calm, Modern Dark-Slate Dashboard Redesign & Beginner-Friendly Progressive Disclosure
+
+- **Dark-slate tokens.** `ui/styles.css` `:root` gains the 60-30-10 calm palette (`--bg-canvas`/`--bg-surface`/`--bg-elevated`/`--border-subtle`/`--text-primary`/`--text-secondary`/`--accent-primary`/`--status-ok`/`--status-warn`/`--status-err` + `--on-accent`) with every legacy alias remapped onto the new tokens; WCAG AA >= 4.5:1 verified for all text/accent/status pairs across the three surfaces.
+- **Action hierarchy + ergonomics.** Primary/secondary/danger button hierarchy (38px click targets, `:active` press feedback, clear `:disabled`, one consistent `:focus-visible` outline), an unmistakable elevated + accent-indicator active tab, and clean `prefers-reduced-motion` suppression.
+- **Grid + drawers.** The responsive `.monitor-grid` (2 columns >= 1200px / single column < 900px) keeps the frozen T27 DOM order with a 12px-radius / 20-24px-padding card rhythm and `tabular-nums` numerals; Morning Report / Build Telemetry / Project Readiness become collapsible `<details>` disclosure drawers with their ids + i18n keys intact.
+- **Zero regression.** Every frozen id/handler/i18n key/GUI-Tester selector survives; `ui/app.js` + `dashboard.py` stay byte-identical.
+- **Suite.** `tests/test_modern_ui_redesign.py` (26 tests, sections A-F); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
