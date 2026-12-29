@@ -312,8 +312,11 @@ def test_t90_manifest_shape():
 
 def test_manifest_validates_with_t90():
     data = json.loads((ROOT / "tasks.json").read_text(encoding="utf-8"))
-    assert len(data["tickets"]) == 90
-    assert config.validate_manifest({"tickets": data["tickets"]}) == []
+    # T91: count-independent per the T86 pattern - appending a later
+    # ticket must never break this pin.
+    tickets = data["tickets"]
+    assert len([t for t in tickets if t.get("id") == "T90"]) == 1
+    assert config.validate_manifest({"tickets": tickets}) == []
 
 
 def test_changelog_carries_the_t89_bullet():
