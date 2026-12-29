@@ -6,6 +6,8 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- T90 — one-round concise discovery + automatic privacy / anti-spam defaults
+- T89 — target-repo .venv interpreter fallback + persistent queue removal (✕)
 - T88 — pre-run git checkpoints + per-ticket budgets + living USER_GUIDE.md + auto-maintained CHANGELOG.md
 - T87 — verified blueprint queue handoff with automatic queue_runner start and empty-queue guard
 - T86 — tighten has_explicit_build_approval against quoted & meta-descriptive false positives

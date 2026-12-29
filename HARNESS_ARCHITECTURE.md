@@ -726,3 +726,11 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Manifests.** The tasks prompt allows the portable `python -m pytest ... -q` form for projects without `.venv`; project-manifest validation maps it onto the strict prefix in a copy - the harness's own config rules stay untouched.
 - **Queue ✕.** Removal now matches normalized paths (`~`, trailing slashes, symlinked folders); the Monitor row only disappears after the server confirms `removed === true`, and a failed removal shows a localized err-text warning instead of silently reverting.
 - **Suite.** `tests/test_venv_fallback_and_queue_remove.py` (46 tests, sections A-E); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
+
+## 49. T90 - One-Round Discovery Pacing & Automatic Privacy / Anti-Spam Defaults
+
+- **One-round pacing.** The architect system prompt appends the one-round rule: at most one brief round of 2-3 high-impact clarifying questions when key intent is missing, then sensible self-decided technical/layout defaults and the `<spec>` build plan on the very next turn (immediately on enough context or "just build it"); every frozen discovery/consensus/ethics substring and ordering pin stays byte-identical (append-only).
+- **Privacy defaults.** BASE §22 + all three prompt builders bake in protected contact details (click-to-reveal / safe contact form) and zero unrequested tracking/analytics/external-font/CDN leakage automatically, without asking the non-technical user.
+- **Proportional rigor.** BASE §23 scopes static sites / simple client-side pages to standalone `index.html` / `styles.css` / `script.js` with lightweight plain pytest verification (stdlib `html.parser` DOM structure, click-to-reveal contact safety, zero console/syntax errors) and reserves the full Two-Step TDD coverage rigor for Python applications, CLIs, data pipelines, and backend logic.
+- **Changelog currency.** The missing T89 bullet + the T90 bullet land under `## [Unreleased]` newest-first via `harness.append_changelog_entry`.
+- **Suite.** `tests/test_concise_discovery_and_privacy_defaults.py` (38 tests, sections A-F); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.

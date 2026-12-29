@@ -409,3 +409,35 @@ weaken them.
 - **Human-readable only:** guide and changelog entries describe
   user-facing outcomes in the project's domain vocabulary - never raw
   git diffs, internal variable dumps, or machine facts.
+
+## 22. Automatic Privacy & Anti-Spam Defaults
+
+- **Protected contact details:** published contact information is
+  protected by default - click-to-reveal interaction, client-side
+  assembly, or a safe contact form instead of raw, harvestable
+  mailto links or plain phone numbers in the markup.
+- **Zero unrequested third-party leakage:** no tracking beacons,
+  analytics, external font, or CDN requests unless the user
+  explicitly asks for them; the project never phones home.
+- **Local by default:** user data stays local unless the user
+  explicitly requests otherwise.
+- **Automatic, not opt-in:** these protections are baked into every
+  blueprint and ticket without asking the non-technical user first -
+  privacy is a default, never a question.
+
+## 23. Proportional Stack & Rigor Scoping
+
+- **Match the stack to the ask:** a static website or simple
+  client-side page (GitHub Pages, a landing page, a portfolio)
+  ships as clean standalone `index.html`, `styles.css`, and
+  `script.js` files generated directly - never an invented
+  Python static-site generator, heavy build tooling, or a CMS
+  unless the user explicitly asks for them.
+- **Lightweight verification:** such pages are verified
+  lightweightly with plain pytest checks - stdlib `html.parser`
+  DOM structure, click-to-reveal contact safety, and zero console
+  or syntax errors - keeping the harness verify prefix intact
+  without a heavy Python test harness.
+- **Full TDD rigor reserved:** the 100% stdlib trace line coverage
+  Two-Step TDD suite stays reserved for Python applications, CLIs,
+  data pipelines, and backend logic - where it earns its keep.
