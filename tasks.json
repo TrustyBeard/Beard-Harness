@@ -1887,6 +1887,30 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §39, HARNESS_ARCHITECTURE.md §48). RED: tests/test_venv_fallback_and_queue_remove.py (46 tests, sections A-E) pins harness.resolve_verify_cmd (POSIX + Windows venv-token rewrites when the pinned interpreter is missing under repo_dir, bare python/python3 rewrites when the repo has no .venv at all, injectable fallback_python incl. None -> sys.executable + shlex quoting, byte-identical passthrough for non-strings/absolute interpreters/python3 venv tokens, preserved leading whitespace, the plain-English VERIFY_FALLBACK_MSG via the injected _log seam), the run_scoped_verify wiring (repo-without-venv rewrites, the non-repo byte-identical passthrough gate intact, verify_env untouched), the build_tasks_prompt cross-platform clause + _manifest_for_validation (portable prefixes mapped onto the strict VERIFY_PREFIX form in a copy, original untouched, config.validate_manifest harness rules stay byte-strict), the normalized remove_queue_entry matching (_queue_path_keys/_queue_paths_match: exact, expanduser+normpath, realpath; ~ vs expanded, trailing slash, symlinked folder; distinct paths + non-string entries stay False/kept; queue_entry_present stays exact-match per the T87 pin), the frozen /api/queue/remove body shape, removeQueueProject's removed===true re-render + localized queue_remove_failed err-text warning (en/de/es strict parity), the frozen UI substrings, docs section 39/48 + section-1 rows, and the manifest shape. GREEN: resolve_verify_cmd + _log seam + the run_scoped_verify wiring; the tasks-prompt clause + validation-copy accommodation; the normalization helpers + the remove_queue_entry filter; the removeQueueProject rewrite + catalog keys. Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_venv_fallback_and_queue_remove.py -q",
       "result": "Implemented: harness gains resolve_verify_cmd (pure-stdlib cross-platform interpreter fallback - missing .venv/bin/python + .venv\\Scripts\\python.exe leading tokens and bare python/python3 tokens in a repo without .venv rewrite to the quoted injectable fallback_python, default sys.executable; plain-English VERIFY_FALLBACK_MSG via the injected _log seam; byte-identical passthrough for non-strings/absolute interpreters/python3 venv tokens) wired into run_scoped_verify behind the preserved T56 .git gate (non-repo cwd stays byte-identical); architect_compiler gains the build_tasks_prompt cross-platform clause (portable 'python -m pytest ... -q' for projects without an existing .venv) + _manifest_for_validation (portable prefixes mapped onto the strict VERIFY_PREFIX form in a validation copy - config.validate_manifest harness rules byte-strict, original manifest untouched) + the _queue_path_keys/_queue_paths_match normalization in remove_queue_entry (exact, expanduser+normpath, realpath; queue_entry_present stays exact-match per the T87 pin); dashboard gains the removeQueueProject removed===true re-render + localized queue_remove_failed err-text warning (en/de/es strict parity, frozen route body shape + UI substrings untouched). Docs ARCHITECTURE.md section 39 + section-1 rows and HARNESS_ARCHITECTURE.md section 48. T89 flipped to done (89 tickets, validate_manifest []). Gates: scoped suite 46/46, full suite 1992 passed / 0 failed / 0 skipped, stdlib sys.settrace coverage gate 100% of added executable lines, check_repo_hygiene []. Frozen pins untouched."
+    },
+    {
+      "id": "T90",
+      "title": "one-round concise discovery + automatic privacy / anti-spam defaults",
+      "status": "pending",
+      "depends_on": [
+        "T89"
+      ],
+      "scope_files": [
+        "CHANGELOG.md",
+        "BASE_ARCHITECTURE.md",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "architect_compiler.py",
+        "tasks.json",
+        "tests/test_concise_discovery_and_privacy_defaults.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §40",
+        "HARNESS_ARCHITECTURE.md §49"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §40, HARNESS_ARCHITECTURE.md §49, BASE_ARCHITECTURE.md §22/§23). RED: tests/test_concise_discovery_and_privacy_defaults.py (38 tests, sections A-F) pins BASE §22 automatic privacy & anti-spam defaults (protected click-to-reveal contact details, zero unrequested tracking/analytics/external-font/CDN leakage, local by default, applied without asking the non-technical user) + BASE §23 proportional stack & rigor scoping (standalone index.html/styles.css/script.js for static sites and simple client-side pages, lightweight pytest verification via stdlib html.parser DOM structure + click-to-reveal contact safety + zero console/syntax errors, never an invented Python static-site generator, full Two-Step TDD coverage rigor reserved for Python applications/CLIs/data pipelines/backend logic) with §17/§18 still reserved, the appended ARCHITECT_SYSTEM_PROMPT one-round discovery pacing clause (at most one brief round of 2-3 high-impact clarifying questions when key intent is missing, then sensible self-decided technical/layout defaults and the <spec> build plan on the very next turn, immediately on enough context or 'just build it'), the privacy + proportional-rigor clauses in the system prompt and both builder prompts, docs §40/§49 + the compiler section-1 row, CHANGELOG.md currency (the missing T89 bullet + the T90 bullet under ## [Unreleased], newest-first, via harness.append_changelog_entry), and the manifest shape; every frozen prompt substring and ordering pin (T34/T55/T73/T76/T85/T88) stays byte-identical via append-only additions. GREEN: BASE §22/§23; the three appended system-prompt segments; the build_architecture_prompt + build_tasks_prompt rule bullets; docs §40/§49 + the compiler section-1 row; the changelog appends; T90 flipped to done (90 tickets, validate_manifest []). Frozen pins untouched.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_concise_discovery_and_privacy_defaults.py -q",
+      "result": ""
     }
   ]
 }
