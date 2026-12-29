@@ -2051,6 +2051,22 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §47, HARNESS_ARCHITECTURE.md §56). RED: tests/test_release_readiness_and_license.py (sections A-G) pins (A) the Apache-2.0 LICENSE + NOTICE attribution + SPDX headers on all ten runtime modules + the deliberate test_release.py MIT-pin flip, (B) the README Pre-Alpha WIP callout + ## License section + POSIX platform note with every frozen literal/section intact, (C) .gitignore coverage for .env/.env.*/.clinerules/harness_config.json.lock + check_repo_hygiene() == [] + tracked-JSON machine-fact scan, (D) M-1 the apply-preset route drops bare write_text for config.write_config_json (atomic unique-tmp + overlay flock), (E) M-5 validate_run_cmd gates default_run_cmd strings (metacharacter refusal rc 125, argv lists shlex-quoted), (F) L-1..L-6 masked 5xx error text (_safe_error_text), the L-2 catch-all JSON-500 route wrapper, L-3 unique-mkstemp repo_map cache writer, L-4 bounded atexit registration, L-5 ProcessLookupError-guarded killpg in run_cmd, L-6 sys_version suppression, (G) docs §47/§56 + CHANGELOG T97 entry + manifest tail pin normalized T96->T97. GREEN: implement all fixes + license files + SPDX headers + README/gitignore + docs + CHANGELOG via append_changelog_entry; T97 flipped to done.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_release_readiness_and_license.py -q",
       "result": "Implemented: official Apache-2.0 LICENSE (Copyright 2026 Marcus Eley (TrustyBeard)) replacing the MIT text + concise NOTICE attribution + SPDX-License-Identifier headers on all ten runtime modules (docstring stays the first statement); deliberate test_release.py MIT pin flipped to test_license_is_apache_2; README Pre-Alpha WIP callout + POSIX (Linux/macOS) platform note + ## License section with every frozen literal/section intact (M-2/M-4); .gitignore .env/.env.*/.clinerules/harness_config.json.lock + tracked-JSON machine-fact scan (T65 note literal rephrased) (M-3); config.write_config_json overlay-flock + unique-tmp atomic seam wired into /api/models/apply-preset (M-1); architect_compiler validate_run_cmd metacharacter gate refusing default_run_cmd strings with rc 125, argv lists shlex-quoted (M-5); dashboard _safe_error_text + _send_json status>=500 masking (L-1), do_GET/do_POST catch-all wrappers -> masked JSON 500 via _handle_route_exception + _response_started guard (L-2), sys_version suppression (L-6), _register_atexit_cleanup once-per-process guard with fake-atexit identity check keeping the frozen T81 pin green (L-4); harness run_cmd killpg OSError guard (L-5); repo_map _save_graph_cache unique mkstemp tmp, str/Path tolerant (L-3); docs §47/§56; CHANGELOG via append_changelog_entry; manifest tail pin T96->T97 normalized in RED. Gates: scoped 32/32, full 2327 passed / 0 failed / 0 skipped, hygiene [], validate_manifest [] (97 tickets)"
+    },
+    {
+      "id": "T98",
+      "title": "tag milestone-1 + recorded pre-change test baseline (BASELINE.md, manifest tail pin advanced T97->T98)",
+      "status": "done",
+      "depends_on": ["T97"],
+      "scope_files": [
+        "BASELINE.md",
+        "tasks.json",
+        "CHANGELOG.md",
+        "tests/test_ast_graph_and_user_memory.py"
+      ],
+      "spec_refs": [],
+      "notes": "Record-only ticket (approved scope): baseline pytest run on the clean tree at bc541f5, tag milestone-1 placed at that commit before any new edits, BASELINE.md recording commit hash + Python/pytest versions + OS + passed/failed/skipped counts, one-line tail-pin advance in tests/test_ast_graph_and_user_memory.py (T97 -> T98, user-approved), CHANGELOG.md entry via harness.append_changelog_entry. No runtime code changes, no test-logic changes, no package installs, nothing pushed.",
+      "verify_cmd": ".venv/bin/python -m pytest -q",
+      "result": "Baseline on the clean tree at bc541f5 (tag milestone-1): 2327 passed / 0 failed / 0 skipped in 100.26s via .venv/bin/python -m pytest -q. BASELINE.md added at the repo root (sanitized: no absolute home paths, no secret-like tokens). Manifest tail advanced T97 -> T98; the test_manifest_validates tail pin advanced in lockstep per approval. CHANGELOG.md carries the T98 bullet. Post-change full-suite rerun reported with the ticket."
     }
   ]
 }

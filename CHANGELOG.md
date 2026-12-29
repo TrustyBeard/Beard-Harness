@@ -6,6 +6,7 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- T98 — tag milestone-1 + recorded pre-change test baseline (BASELINE.md, manifest tail pin advanced T97->T98)
 - T97 — release hardening: Apache-2.0 license migration + NOTICE + SPDX headers, public-repo hygiene gates, and pre-push audit fixes (M-1..M-5, L-1..L-6)
 - T96 — calm modern dark-slate dashboard redesign + beginner-friendly progressive disclosure
 - T95 — static ui/ asset extraction + historical tasks_archive.json rotation + opt-in auto-archive flag
