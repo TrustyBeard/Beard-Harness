@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Zero-dependency local web UI for beard-harness (ARCHITECTURE.md §5).
 
 Stdlib only: ``http.server.ThreadingHTTPServer`` bound strictly to
@@ -2503,13 +2504,57 @@ def index_html():
 # HTTP handler
 # ---------------------------------------------------------------------------
 
+def _safe_error_text(value):
+    """T97 (L-1): mask hygiene-shaped literals (machine home paths and
+    secret tokens - §15.4 rule reuse) before an error string leaves the
+    server; plain text passes through byte-identical. Never raises."""
+    text = str(value or "")
+    if not text:
+        return ""
+    try:
+        for regex in (write_guard.HYGIENE_HOME_RE,
+                      write_guard.HYGIENE_USERS_RE,
+                      write_guard.HYGIENE_WINDOWS_RE):
+            text = regex.sub("[redacted]", text)
+        for regex in write_guard.HYGIENE_SECRET_RES:
+            text = regex.sub(lambda m: write_guard.mask_secret(m.group(0)),
+                             text)
+    except Exception:
+        pass
+    return text
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "beard-harness/1.0"
+    sys_version = ""           # T97 (L-6): no Python version disclosure
+    _response_started = False  # T97 (L-2): response-started guard
 
     def log_message(self, format, *args):  # keep test output quiet
         return
 
+    def _handle_route_exception(self, exc):
+        """T97 (L-2): catch-all so a route exception still answers with a
+        masked JSON 500 instead of a bare connection reset; once the
+        response already started, the connection is simply dropped."""
+        if self._response_started:
+            try:
+                self.close_connection = True
+            except Exception:
+                pass
+            return
+        try:
+            self._send_json(500, {"error": _safe_error_text(exc),
+                                  "status": 500})
+        except Exception:
+            pass
+
     def _send_json(self, status, payload):
+        # T97 (L-1): 5xx bodies never carry raw machine facts.
+        self._response_started = True
+        if status >= 500 and isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, str):
+                payload = dict(payload, error=_safe_error_text(err))
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -2519,6 +2564,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _send_html(self, status, text):
+        self._response_started = True
         body = str(text).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2549,6 +2595,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _send_asset(self, status, text, content_type):
         """T95 (§45): utf-8 asset response with an explicit Content-Type."""
+        self._response_started = True
         body = str(text).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -2590,6 +2637,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_asset(200, body, ctype)
 
     def do_GET(self):
+        # T97 (L-2): catch-all wrapper around the route dispatch.
+        try:
+            self._dispatch_GET()
+        except Exception as exc:
+            self._handle_route_exception(exc)
+
+    def _dispatch_GET(self):
         parsed, path = self._path()
         if path in ("/api/architect/chat", "/api/architect/compile",
                     "/api/architect/approve-plan",
@@ -2766,6 +2820,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return length > _MAX_JSON_BODY_BYTES
 
     def do_POST(self):
+        # T97 (L-2): catch-all wrapper around the route dispatch.
+        try:
+            self._dispatch_POST()
+        except Exception as exc:
+            self._handle_route_exception(exc)
+
+    def _dispatch_POST(self):
         if self._body_too_large():
             self._send_json(413, {"error": "request body too large",
                                   "status": 413})
@@ -3334,8 +3395,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not isinstance(current, dict):
                 current = copy.deepcopy(config.DEFAULT_CONFIG)
             merged = config.apply_engine_preset(preset, cfg=current)
-            cfg_path.write_text(json.dumps(merged, indent=2) + "\n",
-                                encoding="utf-8")
+            # T97 (M-1): atomic unique-tmp + overlay-flock write seam.
+            config.write_config_json(cfg_path, merged)
             self._send_json(200, {"ok": True, "preset": preset,
                                   "roles_mode": merged.get("roles_mode")})
             return
@@ -3608,6 +3669,25 @@ def _atexit_cleanup(cfg):
         pass
 
 
+_ATEXIT_ARMED = False   # T97 (L-4): bounded atexit registration
+_ATEXIT_MODULE = None   # the atexit module the guard was armed against
+
+
+def _register_atexit_cleanup(cfg):
+    """T97 (L-4): arm the model-server cleanup atexit guard exactly once
+    per process, so long-lived serve/test processes never accumulate one
+    atexit entry per create_server call. The identity check on the atexit
+    module keeps injected fake-atexit test seams registering normally.
+    Returns True when this call armed the guard."""
+    global _ATEXIT_ARMED, _ATEXIT_MODULE
+    if _ATEXIT_ARMED and _ATEXIT_MODULE is atexit:
+        return False
+    atexit.register(_atexit_cleanup, cfg)
+    _ATEXIT_ARMED = True
+    _ATEXIT_MODULE = atexit
+    return True
+
+
 def create_server(*args, **kwargs):
     """Create (but do not start) a ThreadingHTTPServer bound to host:port.
 
@@ -3643,7 +3723,7 @@ def create_server(*args, **kwargs):
         raise ValueError(host_err)
     root_path = Path(root) if root else Path.cwd()
     resolved_state = _resolve_state_file(cfg, root_path, state_file)
-    atexit.register(_atexit_cleanup, cfg)
+    _register_atexit_cleanup(cfg)
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.config = cfg
     server.root_dir = root_path

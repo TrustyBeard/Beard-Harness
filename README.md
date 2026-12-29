@@ -9,7 +9,15 @@ implementer. Runtime code uses only the Python standard library; the only
 third-party tool is `pytest`, used exclusively for tests and verification
 commands.
 
+> **Pre-Alpha WIP** — beard-harness is pre-alpha, work-in-progress software:
+> APIs, prompt templates, and the Studio UI change without notice, and rough
+> edges are expected.
+
 ## Quickstart
+
+**Platform:** POSIX only (Linux/macOS). The harness relies on `fcntl` file
+locks and process-group signals (`os.killpg`, `SIGSTOP`/`SIGCONT`); Windows
+is not supported.
 
 **Recommended (first run):** the root `setup.sh` bootstrap script does the
 whole first-run for you - Python check, `.venv` creation, pytest install,
@@ -151,3 +159,10 @@ exists. Blocked tickets are requeued with hints and summarized in
 
 **Contact and Availability:** @trustybeard on Discord. Available for
 questions, hardware notes, and harness support via Discord.
+
+## License
+
+beard-harness is released under the Apache License, Version 2.0. See
+[LICENSE](LICENSE) for the full text and [NOTICE](NOTICE) for attribution.
+
+Copyright 2026 Marcus Eley (TrustyBeard).

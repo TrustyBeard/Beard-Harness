@@ -775,3 +775,10 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Grid + drawers.** The responsive `.monitor-grid` (2 columns >= 1200px / single column < 900px) keeps the frozen T27 DOM order with a 12px-radius / 20-24px-padding card rhythm and `tabular-nums` numerals; Morning Report / Build Telemetry / Project Readiness become collapsible `<details>` disclosure drawers with their ids + i18n keys intact.
 - **Zero regression.** Every frozen id/handler/i18n key/GUI-Tester selector survives; `ui/app.js` + `dashboard.py` stay byte-identical.
 - **Suite.** `tests/test_modern_ui_redesign.py` (26 tests, sections A-F); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
+
+## 56. T97 - Release Hardening: Apache-2.0 Migration, Public-Repo Hygiene & Pre-Push Audit Fixes
+
+- **License & attribution.** Official Apache-2.0 `LICENSE` (Copyright 2026 Marcus Eley (TrustyBeard)) + concise `NOTICE`; `# SPDX-License-Identifier: Apache-2.0` line 1 on all ten runtime modules (the docstring stays the first statement); README Pre-Alpha WIP callout + POSIX (Linux/macOS) platform note + `## License` section, every frozen literal intact.
+- **Hygiene.** `.gitignore` covers `.env`, `.env.*`, `.clinerules` and `harness_config.json.lock`; the tracked-JSON machine-fact scan joins `check_repo_hygiene() == []` (T65 note literal rephrased).
+- **Audit fixes.** M-1 atomic+locked preset write (`config.write_config_json`); M-5 `validate_run_cmd` metacharacter gate on `default_run_cmd` strings (rc 125 refusal, argv lists shlex-quoted); L-1 masked 5xx error text (`_safe_error_text` + `_send_json` status>=500 hook); L-2 catch-all masked JSON-500 route wrappers with a response-started guard; L-3 unique-mkstemp graph-cache writer; L-4 once-per-process atexit guard (frozen T81 pin green via the fake-atexit identity check); L-5 `OSError`-guarded timeout killpg; L-6 suppressed `sys_version`.
+- **Suite.** `tests/test_release_readiness_and_license.py` (32 tests, sections A-G); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.

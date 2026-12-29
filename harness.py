@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 #!/usr/bin/env python3
 """harness.py - core isolated-worktree execution engine (tickets T5-T7).
 
@@ -400,7 +401,12 @@ def run_cmd(cmd, cwd, shell=False, timeout=180, env=None):
         stdout, stderr = proc.communicate(timeout=timeout)
         return proc.returncode, (stdout + "\n" + stderr).strip()
     except subprocess.TimeoutExpired:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        # T97 (L-5): the child may exit in the race window between the
+        # timeout and the kill - a vanished pid must never escape here.
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            pass
         proc.communicate()
         return 124, f"Command timed out after {timeout}s and process group was killed."
 

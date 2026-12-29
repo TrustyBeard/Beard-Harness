@@ -28,3 +28,7 @@ USER_PROFILE_*.md
 .harness_chat_history.json
 .harness_repo_graph.json
 user_preferences.md
+.env
+.env.*
+.clinerules
+harness_config.json.lock

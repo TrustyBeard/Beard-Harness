@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 #!/usr/bin/env python3
 """repo_map.py - AST repo-map context builder (ticket T4).
 
@@ -15,6 +16,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import tempfile
 
 MIDDLE_SEPARATOR = "\n... [middle truncated] ...\n"
 
@@ -296,16 +298,28 @@ def _load_graph_cache(cache_path):
 
 
 def _save_graph_cache(cache_path, payload):
-    """Atomic best-effort cache write (unique .tmp sibling + os.replace;
-    the *.tmp line in .gitignore covers the transient); a cache problem
-    never breaks the build. Never raises."""
+    """Atomic best-effort cache write (unique mkstemp tmp + os.replace;
+    T97 (L-3): the transient tmp name is mkstemp-unique instead of a fixed
+    ".tmp" sibling, so concurrent builders can never clobber each other's
+    temp file; the *.tmp line in .gitignore still covers the transient);
+    a cache problem never breaks the build. Never raises."""
+    tmp = None
     try:
-        tmp = cache_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        cache_path = str(cache_path)
+        parent = os.path.dirname(cache_path) or "."
+        fd, tmp = tempfile.mkstemp(dir=parent,
+                                   prefix=os.path.basename(cache_path) + ".",
+                                   suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, sort_keys=True)
         os.replace(tmp, cache_path)
         return True
     except (OSError, ValueError):
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return False
 
 

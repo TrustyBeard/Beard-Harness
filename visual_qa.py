@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """visual_qa.py - native local-VLM GUI pilot + live UX advisor (ticket T36).
 
 ARCHITECTURE.md §15.2. 100% Python stdlib - no third-party browser

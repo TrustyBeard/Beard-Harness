@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """write_guard.py - runtime overwrite-protection safety lock (ticket T35).
 
 ARCHITECTURE.md §15.1. Before ANY function copies, backs up, merges, or

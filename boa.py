@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 #!/usr/bin/env python3
 """boa.py - pure BoA reliability primitives (ticket T3).
 

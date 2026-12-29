@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 #!/usr/bin/env python3
 """server_ctl.py - config-driven model-server lifecycle manager (ticket T2).
 

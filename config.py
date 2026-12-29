@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 #!/usr/bin/env python3
 """config.py - config-driven schema loader + manifest validation (ticket T1).
 
@@ -699,6 +700,18 @@ def _overlay_write_lock(path):
                 fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
         finally:
             lf.close()
+
+
+def write_config_json(path, data):
+    """T97 (M-1): public atomic + flock-locked JSON write seam for config
+    rewrites (engine-preset apply). The sibling .lock flock serializes
+    cross-process read-modify-writes exactly like the runtime overlay, and
+    the payload lands through the unique-tmp atomic writer (os.replace), so
+    a concurrent reader never observes a torn file. The sibling lock file
+    is gitignored next to the runtime overlay lock."""
+    path = Path(path)
+    with _overlay_write_lock(path):
+        _atomic_write_json(path, data)
 
 
 def validate_runtime_overlay(overlay):

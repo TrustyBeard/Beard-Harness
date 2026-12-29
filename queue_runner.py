@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Priority-ordered multi-project driver for beard-harness.
 
 Reads ``projects_queue.json`` via :mod:`config`, sorts projects by

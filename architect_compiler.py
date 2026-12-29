@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 #!/usr/bin/env python3
 """architect_compiler.py - offline 3-stage project compiler (ticket T13).
 
@@ -1791,8 +1792,33 @@ def validate_test_source(src) -> list:
     return errors
 
 
+_RUN_CMD_METACHARS = ";|&$`><\n\r"
+
+
+def validate_run_cmd(cmd):
+    """T97 (M-5): tokenized gate for the compiler run seam. argv lists are
+    always accepted (default_run_cmd shlex.join-quotes every part, so
+    metacharacters inside a list element stay literal); string commands
+    must carry no shell metacharacters, mirroring the harness run_cmd
+    security gate so LLM-adjacent content can never reach the shell
+    through this seam. Returns None when safe, else the refusal reason.
+    Pure stdlib, never raises."""
+    if isinstance(cmd, (list, tuple)):
+        return None
+    if not isinstance(cmd, str) or not cmd.strip():
+        return "command must be a non-empty string or argv list"
+    for ch in _RUN_CMD_METACHARS:
+        if ch in cmd:
+            return f"command contains shell metacharacter {ch!r}"
+    return None
+
+
 def default_run_cmd(cmd, cwd, timeout=180):
-    """Stdlib subprocess seam: (rc, combined-output); timeout => (124, msg)."""
+    """Stdlib subprocess seam: (rc, combined-output); timeout => (124, msg);
+    T97 (M-5): a string that fails validate_run_cmd => (125, refusal)."""
+    reason = validate_run_cmd(cmd)
+    if reason:
+        return 125, f"command rejected by security gate: {reason}"
     if isinstance(cmd, (list, tuple)):
         cmd = shlex.join(str(part) for part in cmd)
     try:
