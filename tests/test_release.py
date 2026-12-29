@@ -15,12 +15,15 @@ def _gitignore_lines():
     return [line.strip() for line in _read(".gitignore").splitlines() if line.strip()]
 
 
-def test_license_is_mit():
+def test_license_is_apache_2():
+    """T97: the deliberate MIT -> Apache-2.0 license-migration pin."""
     text = _read("LICENSE")
-    assert "MIT" in text
-    assert "Permission is hereby granted" in text
-    assert "AS IS" in text
-    assert "trustybeard" in text
+    assert "Apache License" in text
+    assert "Version 2.0, January 2004" in text
+    assert "Marcus Eley" in text
+    assert "TrustyBeard" in text
+    assert "MIT License" not in text
+    assert "Permission is hereby granted" not in text
 
 
 def test_gitignore_has_runtime_artifacts():
