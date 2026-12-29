@@ -44,6 +44,7 @@ ATTEMPTS_DIR = ".harness_attempts"
 FULL_SUITE_CMD = ".venv/bin/python -m pytest -q"
 _sleep = time.sleep  # test seam for thermal cooldowns
 _monotonic = time.monotonic  # T88 (§38): test seam for per-ticket budgets
+_log = print  # T89 (§39): test seam for plain-English domain messages
 
 # T84 (§34): repo root for the midstream watchdog's overlay writes -
 # run_overnight_pass sets it from repo_root; unit tests keep the
@@ -494,17 +495,62 @@ def verify_env(wt_dir):
     return env
 
 
+# T89 (§39): cross-platform interpreter fallback for verify commands.
+VERIFY_FALLBACK_MSG = ("No local .venv found in target project \u2014 running "
+                       "tests with harness Python interpreter")
+_VENV_INTERP_POSIX = ".venv/bin/python"
+_VENV_INTERP_WIN = ".venv\\Scripts\\python.exe"
+_BARE_PYTHON_RE = re.compile(r"^(python3?)(?=\s|$)")
+
+
+def resolve_verify_cmd(verify_cmd, repo_dir, fallback_python=sys.executable):
+    r"""T89 (§39): cross-platform interpreter fallback for verify commands.
+
+    Rewrites a leading '.venv/bin/python' (POSIX) or
+    '.venv\Scripts\python.exe' (Windows) token to the quoted
+    ``fallback_python`` (default ``sys.executable`` - the harness
+    interpreter already has pytest) when that interpreter does not exist
+    inside ``repo_dir``, and rewrites a bare 'python'/'python3' token
+    when the repo has no local '.venv' directory at all (verify_env
+    cannot put a venv first on PATH then), so scoped verifies work out
+    of the box on Windows, macOS and Linux without per-project venv
+    setup. Every rewrite logs the plain-English VERIFY_FALLBACK_MSG
+    through the injected ``_log`` seam. Non-string/empty commands pass
+    through byte-identical; pure stdlib string operations - never raises.
+    """
+    if not isinstance(verify_cmd, str) or not verify_cmd.strip():
+        return verify_cmd
+    root = Path(str(repo_dir))
+    lead = verify_cmd.lstrip()
+    pad = verify_cmd[:len(verify_cmd) - len(lead)]
+    fb = str(fallback_python) if fallback_python else str(sys.executable)
+    quoted = shlex.quote(fb)
+    for token, venv_py in (
+            (_VENV_INTERP_POSIX, root / ".venv" / "bin" / "python"),
+            (_VENV_INTERP_WIN, root / ".venv" / "Scripts" / "python.exe")):
+        if (lead.startswith(token) and len(lead) > len(token)
+                and lead[len(token)].isspace()):
+            if not venv_py.exists():
+                _log(VERIFY_FALLBACK_MSG)
+                return pad + quoted + lead[len(token):]
+    bare = _BARE_PYTHON_RE.match(lead)
+    if bare and not (root / ".venv").exists():
+        _log(VERIFY_FALLBACK_MSG)
+        return pad + quoted + lead[bare.end():]
+    return verify_cmd
+
+
 def run_scoped_verify(wt_dir, ticket, timeout=180):
-    """Run the ticket's verify_cmd inside the worktree, normalized to
-    sys.executable when the cwd is a repo checkout whose venv python is
-    missing (T56, §14.10) so rc=127 'command not found' can never hit
+    """Run the ticket's verify_cmd inside the worktree, resolved to the
+    harness interpreter when the repo checkout lacks the pinned venv
+    interpreter (T89, §39 - the cross-platform successor of the T56
+    §14.10 normalization) so rc=127 'command not found' can never hit
     scoped verifies. A plain non-repo cwd passes the command through
     byte-identical (the frozen FakeRunCmd exact-match scaffolds rely
     on this passthrough)."""
     cmd = ticket["verify_cmd"]
     if Path(str(wt_dir)).joinpath(".git").exists():
-        import architect_compiler  # lazy: keeps the documented dep order intact
-        cmd = architect_compiler.normalize_verify_cmd(cmd, wt_dir)
+        cmd = resolve_verify_cmd(cmd, wt_dir)
     return run_cmd(cmd, cwd=wt_dir, shell=True,
                    env=verify_env(wt_dir), timeout=timeout)
 

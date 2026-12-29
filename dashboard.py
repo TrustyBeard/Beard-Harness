@@ -175,6 +175,7 @@ I18N_CATALOG = {
         "queue_empty_hint": "No projects in the queue yet — add one from Architect Studio",
         "view_build_banner": "View Live Code Build in Monitor →",
         "remove_project": "Remove",
+        "queue_remove_failed": "This project could not be removed from the queue — it may already be gone.",
         "stop_all_unload": "Stop All & Unload Model",
         "build_files": "2. Build Your Project Files",
         "build_files_sub": "We turn your idea into a project plan, a task list, and automatic tests. Your existing files are backed up first and kept safe.",
@@ -306,6 +307,7 @@ I18N_CATALOG = {
         "queue_empty_hint": "Noch keine Projekte in der Warteschlange — füge eines im Architect Studio hinzu",
         "view_build_banner": "Live-Code-Build im Monitor ansehen →",
         "remove_project": "Entfernen",
+        "queue_remove_failed": "Dieses Projekt konnte nicht aus der Warteschlange entfernt werden — es ist möglicherweise schon entfernt.",
         "stop_all_unload": "Alle stoppen & Modell entladen",
         "build_files": "2. Projektdateien erstellen",
         "build_files_sub": "Wir machen aus deiner Idee einen Projektplan, eine Aufgabenliste und automatische Tests. Deine vorhandenen Dateien werden zuerst gesichert.",
@@ -437,6 +439,7 @@ I18N_CATALOG = {
         "queue_empty_hint": "Aún no hay proyectos en la cola — añade uno desde Architect Studio",
         "view_build_banner": "Ver la compilación en vivo en el Monitor →",
         "remove_project": "Eliminar",
+        "queue_remove_failed": "No se pudo eliminar este proyecto de la cola — es posible que ya no esté.",
         "stop_all_unload": "Detener todo y descargar el modelo",
         "build_files": "2. Crear los archivos del proyecto",
         "build_files_sub": "Convertimos tu idea en un plan, una lista de tareas y pruebas automáticas. Tus archivos existentes se respaldan primero.",
@@ -4058,11 +4061,21 @@ function removeQueueProject(i) {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify({path: path})
-  }).then(function (resp) { return resp.json(); })
-    .then(function () { loadState(); })
-    .catch(function (e) {
-      document.getElementById("runtime-output").textContent = String(e);
+  }).then(function (resp) {
+    return resp.json().then(function (data) {
+      return {ok: resp.ok, data: data};
     });
+  }).then(function (result) {
+    const out = document.getElementById("runtime-output");
+    if (result.ok && result.data && result.data.removed === true) {
+      loadState();
+      return;
+    }
+    out.innerHTML = "<span class=\"err-text\">" + esc(uiText("queue_remove_failed")) + "</span>";
+  }).catch(function (e) {
+    document.getElementById("runtime-output").innerHTML =
+      "<span class=\"err-text\">" + esc(String(e)) + "</span>";
+  });
 }
 
 function startQueueRunner() {

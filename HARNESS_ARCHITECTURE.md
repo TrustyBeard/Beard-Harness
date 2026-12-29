@@ -719,3 +719,10 @@ regression safety net without per-ticket full-suite overhead. T67
 - **Per-ticket budgets.** `max_ticket_minutes` (default 15) / `max_ticket_tokens` (default 0 = unlimited) are presence-conditional top-level config keys; a runaway ticket is marked blocked mid-flight with a plain-English line and the queue advances to the next ticket.
 - **Living documents.** Every project carries a root `USER_GUIDE.md` (warm plain English) and a `CHANGELOG.md` (Keep a Changelog); the overnight pass appends one `- T<N> — title` entry per completed ticket (deduped) and lands them in an end-of-pass docs commit; the compiler prompts + BASE_ARCHITECTURE.md section 21 require generated projects to maintain both in the same commit as the change.
 - **Suite.** `tests/test_checkpoints_budgets_guides_changelog.py` (46 tests, sections A-H); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.
+
+## 48. T89 - Target-Repo Interpreter Fallback & Persistent Queue Removal
+
+- **Fallback.** `harness.resolve_verify_cmd` resolves missing local venv interpreters (POSIX + Windows forms) and bare `python`/`python3` tokens onto the harness interpreter, logging the plain-English fallback line; `run_scoped_verify` keeps the non-repo byte-identical passthrough gate.
+- **Manifests.** The tasks prompt allows the portable `python -m pytest ... -q` form for projects without `.venv`; project-manifest validation maps it onto the strict prefix in a copy - the harness's own config rules stay untouched.
+- **Queue ✕.** Removal now matches normalized paths (`~`, trailing slashes, symlinked folders); the Monitor row only disappears after the server confirms `removed === true`, and a failed removal shows a localized err-text warning instead of silently reverting.
+- **Suite.** `tests/test_venv_fallback_and_queue_remove.py` (46 tests, sections A-E); full suite 0 failed / 0 skipped; native trace coverage: 100% of added executable lines.

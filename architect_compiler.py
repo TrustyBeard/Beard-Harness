@@ -1242,6 +1242,10 @@ def build_tasks_prompt(architecture_md: str, transcript, existing_context=None,
         f"- every verify_cmd starts with {VERIFY_PREFIX} and ends with '-q', "
         "references at least one tests/ path, and contains no test selection "
         "filters (-k, -m, --deselect).\n"
+        "- cross-platform rule (T89): when the target project has no "
+        "existing .venv directory, emit the portable 'python -m pytest ... "
+        "-q' form instead of the venv prefix - the harness resolves both "
+        "interpreter forms to a pytest-capable Python automatically.\n"
         "- notes carry the symbol contracts: the module.function names the "
         "ticket implements and its tests must cover.\n"
         "- spec_refs point at the ARCHITECTURE.md sections the ticket "
@@ -1512,6 +1516,43 @@ def validate_architecture_md(md) -> list:
     return errors
 
 
+# T89 (§39): portable verify_cmd prefixes a compiled project may use when
+# it has no existing .venv; validation maps them onto the strict
+# VERIFY_PREFIX form in a copy so config.validate_manifest stays untouched.
+_ALT_VERIFY_PREFIXES = (
+    "python -m pytest",
+    "python3 -m pytest",
+    ".venv\\Scripts\\python.exe -m pytest",
+)
+
+
+def _manifest_for_validation(manifest):
+    """T89 (§39): copy whose portable verify_cmd prefixes are mapped onto
+    the strict VERIFY_PREFIX form for config.validate_manifest, so the
+    harness's own manifest rules stay byte-strict while compiled projects
+    may emit the cross-platform 'python -m pytest ...' shape. The
+    original manifest is never mutated; non-list tickets pass through.
+    """
+    tickets = manifest.get("tickets")
+    if not isinstance(tickets, list):
+        return manifest
+    out_tickets = []
+    changed = False
+    for ticket in tickets:
+        verify = ticket.get("verify_cmd") if isinstance(ticket, dict) else None
+        if isinstance(verify, str):
+            for alt in _ALT_VERIFY_PREFIXES:
+                if verify.startswith(alt + " "):
+                    ticket = {**ticket,
+                              "verify_cmd": VERIFY_PREFIX + verify[len(alt):]}
+                    changed = True
+                    break
+        out_tickets.append(ticket)
+    if not changed:
+        return manifest
+    return {**manifest, "tickets": out_tickets}
+
+
 def validate_project_manifest(manifest) -> list:
     """Strict project-manifest rules on top of config.validate_manifest (§8.2)."""
     if not isinstance(manifest, dict):
@@ -1524,7 +1565,7 @@ def validate_project_manifest(manifest) -> list:
     if not isinstance(tickets, list):
         errors.append("tickets must be a list")
         return errors
-    errors.extend(config.validate_manifest(manifest))
+    errors.extend(config.validate_manifest(_manifest_for_validation(manifest)))
     position = {}
     for index, ticket in enumerate(tickets):
         if isinstance(ticket, dict) and isinstance(ticket.get("id"), str):
@@ -4336,14 +4377,44 @@ def append_queue_entry(queue_path, name, path, priority=1, allow_expansion=False
     return {"projects": data["projects"], "duplicate": duplicate}
 
 
+def _queue_path_keys(raw):
+    """T89 (§39): (normalized, realpath) comparison keys for a queue path.
+
+    expanduser + normpath absorb '~', './', doubled slashes and trailing
+    slashes; realpath absorbs symlinked folders. None for unusable input;
+    pure stdlib path operations - never raises.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    norm = os.path.normpath(os.path.expanduser(raw.strip()))
+    return (norm, os.path.realpath(norm))
+
+
+def _queue_paths_match(entry_path, target_path):
+    """T89 (§39): True when a stored queue path denotes the same project
+    folder as the removal target - exact string first, then the
+    normalized/realpath keys. Non-string entry paths never match.
+    """
+    if entry_path == target_path:
+        return True
+    entry_keys = _queue_path_keys(entry_path)
+    if entry_keys is None:
+        return False
+    target_keys = _queue_path_keys(target_path)
+    if target_keys is None:
+        return False
+    return entry_keys[0] == target_keys[0] or entry_keys[1] == target_keys[1]
+
+
 def remove_queue_entry(queue_path, target_path):
     """T81 (§31): atomically remove one queued project by path.
 
-    Returns True when an entry with ``item["path"] == target_path`` was
-    removed and the queue file rewritten (dict {"projects": [...]} or
-    bare-list shape, normalized to the dict shape on write), False when
-    the path is not queued, the target is not a usable string, or the
-    file is missing, corrupt or unwritable. Never raises.
+    Returns True when an entry whose ``path`` matches ``target_path``
+    (T89, §39: exact string, normalized, or realpath match) was removed
+    and the queue file rewritten (dict {"projects": [...]} or bare-list
+    shape, normalized to the dict shape on write), False when the path
+    is not queued, the target is not a usable string, or the file is
+    missing, corrupt or unwritable. Never raises.
     """
     if not isinstance(target_path, str) or not target_path.strip():
         return False
@@ -4360,7 +4431,9 @@ def remove_queue_entry(queue_path, target_path):
         projects = [p for p in loaded["projects"] if isinstance(p, dict)]
     else:
         return False
-    kept = [p for p in projects if p.get("path") != target_path.strip()]
+    stripped = target_path.strip()
+    kept = [p for p in projects
+            if not _queue_paths_match(p.get("path"), stripped)]
     if len(kept) == len(projects):
         return False
     try:

@@ -424,6 +424,7 @@ def test_paths_match_helper():
     assert ac._queue_paths_match("~/x/alpha", expanded) is True
     assert ac._queue_paths_match(expanded, "~/x/alpha") is True
     assert ac._queue_paths_match(42, "~/x/alpha") is False
+    assert ac._queue_paths_match("~/x/alpha", 42) is False
     assert ac._queue_paths_match("~/x/alpha", "~/x/ghost") is False
 
 
