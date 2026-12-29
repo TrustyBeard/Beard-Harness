@@ -1863,6 +1863,30 @@
       "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §38, HARNESS_ARCHITECTURE.md §47, BASE_ARCHITECTURE.md §21). RED: tests/test_checkpoints_budgets_guides_changelog.py pins harness.create_prerun_checkpoint / restore_prerun_checkpoint (backup/pre-run-<stamp> tags, dirty refusal + confirm, safety tag before reset, never pushes, never raises), the run_overnight_pass pre-run hook (latest_checkpoint overlay key, dirty-repo graceful skip), per-ticket runaway budgets (max_ticket_minutes 15 / max_ticket_tokens 0 presence-conditional config keys, injected _monotonic clock seam, exact blocked line 'Ticket T<N> exceeded its ... budget - marking blocked and advancing to next ticket'), append_changelog_entry (Keep a Changelog prepend under ## [Unreleased], dedupe, skeleton, never raises), the overnight changelog landing (per-ticket entries + end-of-pass docs commit), the root USER_GUIDE.md + compiler living-document prompt rules, the question-gated _user_guide_block seam + frozen None-target prompt pin, the dashboard restore_checkpoint seam + POST /api/checkpoint/restore route (200/409, GET 405) + Restore button/JS + en/de/es i18n parity, and the manifest/docs shape. Also normalizes the T87 manifest pin to the count-independent T86 pattern and the T85 append-only prompt pin to a position-based ordering check (both serial pins break when any ticket is appended). GREEN: all four features + root USER_GUIDE.md/CHANGELOG.md + docs §38/§47/§21 + section-1 rows. Frozen pins untouched.",
       "verify_cmd": ".venv/bin/python -m pytest tests/test_checkpoints_budgets_guides_changelog.py -q",
       "result": "Implemented: harness gains create_prerun_checkpoint / restore_prerun_checkpoint (backup/pre-run-<stamp> tags, dirty refusal + confirm, backup/pre-restore-* safety tag, hard-reset, never pushes/raises), the run_overnight_pass pre-run hook (latest_checkpoint overlay key, dirty-repo graceful skip) + per-ticket append_changelog_entry (Keep a Changelog prepend under ## [Unreleased], dedupe) landed by an end-of-pass docs commit, and _ticket_budget_hit per-ticket runaway budgets (max_ticket_minutes 15 / max_ticket_tokens 0 presence-conditional keys, injected _monotonic seam, top-of-loop + post-loop guard sites, plain-English blocked line); config gains the two budget keys + validation; dashboard gains the restore_checkpoint seam + POST /api/checkpoint/restore route (200/409, GET 405) + Finished-Builds Restore button/JS + en/de/es i18n + the question-gated _user_guide_block injection; architect_compiler bakes the living-document defaults into ARCHITECT_SYSTEM_PROMPT / build_architecture_prompt / build_tasks_prompt; root USER_GUIDE.md + bootstrapped CHANGELOG.md; docs section 38/47/21 + section-1 rows; the T87 manifest pin normalized to the count-independent T86 pattern and the T85 append-only prompt pin to a position-based ordering check (both serial pins break on any append). T88 flipped to done (88 tickets, validate_manifest []). Frozen pins untouched."
+    },
+    {
+      "id": "T89",
+      "title": "target-repo .venv interpreter fallback + persistent queue removal (✕)",
+      "status": "pending",
+      "depends_on": [
+        "T88"
+      ],
+      "scope_files": [
+        "harness.py",
+        "architect_compiler.py",
+        "dashboard.py",
+        "ARCHITECTURE.md",
+        "HARNESS_ARCHITECTURE.md",
+        "tasks.json",
+        "tests/test_venv_fallback_and_queue_remove.py"
+      ],
+      "spec_refs": [
+        "ARCHITECTURE.md §39",
+        "HARNESS_ARCHITECTURE.md §48"
+      ],
+      "notes": "TWO-STEP TDD ticket (ARCHITECTURE.md §39, HARNESS_ARCHITECTURE.md §48). RED: tests/test_venv_fallback_and_queue_remove.py (46 tests, sections A-E) pins harness.resolve_verify_cmd (POSIX + Windows venv-token rewrites when the pinned interpreter is missing under repo_dir, bare python/python3 rewrites when the repo has no .venv at all, injectable fallback_python incl. None -> sys.executable + shlex quoting, byte-identical passthrough for non-strings/absolute interpreters/python3 venv tokens, preserved leading whitespace, the plain-English VERIFY_FALLBACK_MSG via the injected _log seam), the run_scoped_verify wiring (repo-without-venv rewrites, the non-repo byte-identical passthrough gate intact, verify_env untouched), the build_tasks_prompt cross-platform clause + _manifest_for_validation (portable prefixes mapped onto the strict VERIFY_PREFIX form in a copy, original untouched, config.validate_manifest harness rules stay byte-strict), the normalized remove_queue_entry matching (_queue_path_keys/_queue_paths_match: exact, expanduser+normpath, realpath; ~ vs expanded, trailing slash, symlinked folder; distinct paths + non-string entries stay False/kept; queue_entry_present stays exact-match per the T87 pin), the frozen /api/queue/remove body shape, removeQueueProject's removed===true re-render + localized queue_remove_failed err-text warning (en/de/es strict parity), the frozen UI substrings, docs section 39/48 + section-1 rows, and the manifest shape. GREEN: resolve_verify_cmd + _log seam + the run_scoped_verify wiring; the tasks-prompt clause + validation-copy accommodation; the normalization helpers + the remove_queue_entry filter; the removeQueueProject rewrite + catalog keys. Frozen pins untouched.",
+      "verify_cmd": ".venv/bin/python -m pytest tests/test_venv_fallback_and_queue_remove.py -q",
+      "result": ""
     }
   ]
 }
