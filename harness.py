@@ -12,7 +12,9 @@ context-budget decomposition (§16.2, T40), the morning-report handoff
 """
 import ast
 import datetime
+import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -23,6 +25,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import boa
@@ -45,6 +48,13 @@ FULL_SUITE_CMD = ".venv/bin/python -m pytest -q"
 _sleep = time.sleep  # test seam for thermal cooldowns
 _monotonic = time.monotonic  # T88 (§38): test seam for per-ticket budgets
 _log = print  # T89 (§39): test seam for plain-English domain messages
+# T92 (§42): bounded domain-language event log (BASE_ARCHITECTURE.md
+# section 20) - rotating logs/beard-harness.log under the 5 MB / 3-backup
+# cap; domain lines ride stdout alongside the file.
+_REPO_LOG_DIR = str(Path(__file__).resolve().parent / "logs")
+_LOG_FILENAME = "beard-harness.log"
+_LOG_MAX_BYTES = 5000000
+_LOG_BACKUP_COUNT = 3
 
 # T84 (§34): repo root for the midstream watchdog's overlay writes -
 # run_overnight_pass sets it from repo_root; unit tests keep the
@@ -332,12 +342,16 @@ def thermal_guard(cfg):
     if temp is None:
         return
     if temp >= thermal["hard_limit_c"]:
-        print(f"[thermal] GPU at {temp}C (>={thermal['hard_limit_c']}C hard limit); "
-              f"cooling for {thermal['hard_cooldown_sec']}s...")
+        msg = (f"[thermal] GPU at {temp}C (>={thermal['hard_limit_c']}C hard limit); "
+               f"cooling for {thermal['hard_cooldown_sec']}s...")
+        print(msg)
+        log_harness_event(msg)  # T92 (§42): bounded domain event log
         _sleep(thermal["hard_cooldown_sec"])
     elif temp >= thermal["soft_limit_c"]:
-        print(f"[thermal] GPU at {temp}C (>={thermal['soft_limit_c']}C); "
-              f"brief {thermal['soft_cooldown_sec']}s cooldown...")
+        msg = (f"[thermal] GPU at {temp}C (>={thermal['soft_limit_c']}C); "
+               f"brief {thermal['soft_cooldown_sec']}s cooldown...")
+        print(msg)
+        log_harness_event(msg)  # T92 (§42): bounded domain event log
         _sleep(thermal["soft_cooldown_sec"])
 
 
@@ -936,12 +950,14 @@ def _report_full_suite_checkpoint(regressions, since, end_of_pass=False):
     baseline are reported, never acted upon (§3.5.3 sibling, T67)."""
     where = "end of pass: " if end_of_pass else ""
     if regressions:
-        print(f"[checkpoint] {where}REGRESSION: newly failing tests vs "
-              f"pristine baseline: {', '.join(sorted(regressions))} "
-              f"({since} ticket(s) since last checkpoint)")
+        msg = (f"[checkpoint] {where}REGRESSION: newly failing tests vs "
+               f"pristine baseline: {', '.join(sorted(regressions))} "
+               f"({since} ticket(s) since last checkpoint)")
     else:
-        print(f"[checkpoint] {where}full suite clean "
-              f"({since} ticket(s) since last checkpoint)")
+        msg = (f"[checkpoint] {where}full suite clean "
+               f"({since} ticket(s) since last checkpoint)")
+    print(msg)
+    log_harness_event(msg)  # T92 (§42): bounded domain event log
 
 
 def select_top(attempts):
@@ -1442,6 +1458,7 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
     last_error = ""
     best = None  # {temp, try, passed_count} high-water mark (§3.2.5)
     temp_failures = []
+    edit_sigs = []  # T92 (§42): cross-temperature edit signatures
 
     for temp in temps:
         if past_cutoff(cfg):
@@ -1627,6 +1644,22 @@ def execute_ticket(cfg, wt_dir, ticket, telemetry=None, manifest_data=None):
                       "attempts; breaking early to escalate.")
                 break
             prev_fp = fp
+            # T92 (§42): hash-based repeat-edit loop guard - the same
+            # normalized patch + failure signature recurring across
+            # attempts (any temperature) escalates early instead of
+            # burning GPU tokens on the identical edit.
+            sig = compute_edit_signature(
+                _read_snapshot_contents(wt_dir, rec["files"]),
+                rec["fingerprint"])
+            if detect_repeat_edit_loop(edit_sigs, sig):
+                loop_msg = ("Detected repeated identical patch on %s "
+                            "\u2014 escalating early to save GPU time"
+                            % ticket["id"])
+                _log(loop_msg)
+                log_harness_event(loop_msg)
+                break
+            if sig:
+                edit_sigs.append(sig)
 
         # T88 (§38): post-loop budget guard - covers single-try configs
         # where the top-of-loop guard never gets a second iteration.
@@ -3421,6 +3454,108 @@ def run_doctor(root=None, run_cmd=None, probe_url=None, which=None):
     lines.append("doctor: %s" % ("all checks passed" if ok
                                  else "issues found - see checks above"))
     return {"ok": ok, "checks": checks, "lines": lines}
+
+
+# --- T92 (§42): repeat-edit loop guard + bounded domain event log -----------
+
+def log_harness_event(message, log_dir=None):
+    """T92 (§42): append one plain-English domain line to the bounded
+    rotating logs/beard-harness.log (BASE_ARCHITECTURE.md section 20).
+
+    Secret-shaped tokens are masked via the reused write_guard
+    HYGIENE_SECRET_RES shapes + mask_secret before they ever reach the
+    file (fail-closed: a masking problem never writes an unmasked line);
+    RotatingFileHandler caps the file at _LOG_MAX_BYTES with
+    _LOG_BACKUP_COUNT backups. Never raises - returns True only when a
+    line was actually written.
+    """
+    try:
+        text = str(message or "").strip()
+        if not text:
+            return False
+        directory = Path(log_dir) if log_dir else Path(_REPO_LOG_DIR)
+        directory.mkdir(parents=True, exist_ok=True)
+        import write_guard
+        for regex in write_guard.HYGIENE_SECRET_RES:
+            text = regex.sub(lambda m: write_guard.mask_secret(m.group(0)),
+                             text)
+        handler = RotatingFileHandler(str(directory / _LOG_FILENAME),
+                                      maxBytes=_LOG_MAX_BYTES,
+                                      backupCount=_LOG_BACKUP_COUNT,
+                                      encoding="utf-8")
+        try:
+            handler.emit(logging.LogRecord(
+                "harness", logging.INFO, __file__, 0, text, None, None))
+        finally:
+            handler.close()
+        return True
+    except Exception:
+        return False
+
+
+def compute_edit_signature(file_contents, failure_summary):
+    """T92 (§42): SHA-256 signature over normalized candidate file
+    contents + the failure test summary (the attempt's failure
+    fingerprint).
+
+    Per-file normalization: CRLF -> LF and per-line trailing-whitespace
+    strip, then a per-file SHA-256; paths sorted so dict ordering never
+    matters. Empty contents AND empty summary -> "" (the falsy
+    convention failure_fingerprint follows). Pure; never raises.
+    """
+    fp = failure_summary if isinstance(failure_summary, str) else ""
+    if not isinstance(file_contents, dict) or not file_contents:
+        files_blob = ""
+    else:
+        parts = []
+        for rel in sorted(file_contents):
+            content = file_contents[rel]
+            if not isinstance(content, str):
+                content = str(content or "")
+            normalized = content.replace("\r\n", "\n")
+            normalized = "\n".join(
+                ln.rstrip() for ln in normalized.split("\n")).rstrip()
+            parts.append("%s %s" % (rel, hashlib.sha256(
+                normalized.encode("utf-8", "replace")).hexdigest()))
+        files_blob = "\n".join(parts)
+    if not files_blob and not fp:
+        return ""
+    return hashlib.sha256(
+        (files_blob + "\n" + fp).encode("utf-8", "replace")).hexdigest()
+
+
+def detect_repeat_edit_loop(attempt_signatures, current_sig):
+    """T92 (§42): True when ``current_sig`` repeats a signature already
+    seen on earlier attempts (cross-temperature, unlike the §3.5.4
+    consecutive-fingerprint breaker). Total function: non-strings /
+    non-lists degrade to False; never raises.
+    """
+    if not isinstance(current_sig, str) or not current_sig:
+        return False
+    if not isinstance(attempt_signatures, list):
+        return False
+    return current_sig in attempt_signatures
+
+
+def _read_snapshot_contents(wt_dir, rel_dir):
+    """T92 (§42): {rel_path: text} for every file under one attempt's
+    snapshot dir; {} on any problem (missing dir, bad args). Feeds
+    compute_edit_signature on the verify-failure path.
+    """
+    try:
+        if not rel_dir:
+            return {}
+        root = Path(wt_dir) / rel_dir
+        if not root.is_dir():
+            return {}
+        out = {}
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                out[str(path.relative_to(root))] = path.read_text(
+                    encoding="utf-8", errors="replace")
+        return out
+    except Exception:
+        return {}
 
 
 if __name__ == "__main__":

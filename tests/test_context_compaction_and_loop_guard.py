@@ -77,12 +77,12 @@ class _ChatRecorder:
 
 def _big_transcript():
     """12 non-system turns: 6 older (spec + vision preserve-able) + 6 recent
-    (one small dump keeps, one bulky dump folds)."""
+    (one small dump keeps, one bulky dump folds). The chat seam prepends the
+    system prompt itself, so the transcript carries only user/assistant turns."""
     bulky_a = "<workspace_read_result>" + "B" * 2000 + "</workspace_read_result>"
     bulky_b = "<workspace_read_result>" + "D" * 2000 + "</workspace_read_result>"
     small = "<workspace_read_result>" + "S" * 100 + "</workspace_read_result>"
-    return [_msg("system", "SYS PROMPT"),
-            _msg("user", "goal A " + "a" * 2400),
+    return [_msg("user", "goal A " + "a" * 2400),
             _msg("assistant", "<spec>build the plan</spec> " + "p" * 2400),
             _msg("user", bulky_a),
             _msg("assistant", "answer B " + "b" * 2400),
@@ -255,7 +255,9 @@ def test_compact_passthrough_below_budget():
 
 
 def test_compact_budget_boundary():
-    msgs = [_msg("system", "S" * 10), _msg("user", "old " + "x" * 9986)]
+    msgs = [_msg("system", "S" * 10),
+            _msg("user", "old " + "x" * 9386)]
+    msgs += [_msg("user", "r" * 100) for _ in range(6)]
     # total == 10000 exactly: passthrough at max_chars=10000, folds at 9999
     assert ac.compact_studio_history(msgs, max_chars=10000) == msgs
     out = ac.compact_studio_history(msgs, max_chars=9999)
@@ -287,13 +289,13 @@ def test_compact_keep_recent_window_verbatim():
 
 def test_compact_recap_note_shape_and_count():
     msgs = [_msg("system", "SYS")]
-    msgs += [_msg("user", "older %d" % i) for i in range(8)]
+    msgs += [_msg("user", "older %d" % i) for i in range(2)]
     msgs += [_msg("assistant", "recent %d" % i) for i in range(6)]
     out = ac.compact_studio_history(msgs, max_chars=10)
     recaps = [m for m in out if ac.COMPACT_RECAP_MARKER in m.get("content", "")]
     assert len(recaps) == 1
     assert recaps[0]["role"] == "system"
-    assert "2 older Studio turns folded" in recaps[0]["content"]
+    assert "2 earlier Studio turns folded" in recaps[0]["content"]
 
 
 def test_compact_preserves_latest_spec_block():

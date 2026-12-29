@@ -6,6 +6,7 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- T92 — live studio chat context compaction + hash-based repeat-edit loop detection + bounded domain event log
 - T91 — user-intent end-to-end outcome tests in compiled blueprints
 - T90 — one-round concise discovery + automatic privacy / anti-spam defaults
 - T89 — target-repo .venv interpreter fallback + persistent queue removal (✕)

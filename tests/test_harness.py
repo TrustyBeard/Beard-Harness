@@ -784,7 +784,11 @@ def test_fingerprint_breaker_escalates_early(tmp_path, _seams, monkeypatch, caps
     ok, detail, attempts = harness.execute_ticket(cfg, wt, t)
     assert ok is False
     coords = [(a["temp"], a["try"]) for a in attempts]
-    assert coords == [(0.7, 1), (0.7, 2), (0.95, 1), (0.95, 2)]  # identical fp breaks each temp
+    # T92 (§42): §3.5.4 still breaks each temp on consecutive identical
+    # fingerprints, but the cross-temperature repeat-edit guard now stops
+    # the pass at (0.95, 1) - the identical patch+failure signature
+    # recurred from temp 0.7, so no further GPU tokens are spent.
+    assert coords == [(0.7, 1), (0.7, 2), (0.95, 1)]
     assert attempts[0]["fingerprint"] == attempts[1]["fingerprint"]
     assert "[fingerprint]" in capsys.readouterr().out
 

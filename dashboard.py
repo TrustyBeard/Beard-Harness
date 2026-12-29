@@ -1388,6 +1388,21 @@ def architect_chat_send(messages, role=None, target_path=None):
         system_prompt = (system_prompt
                          + _architect_compiler_module.JUST_BUILD_IT_CLAUSE)
     full = [{"role": "system", "content": system_prompt}] + list(messages)
+    # T92 (§42): compact the Studio context before the first planner
+    # dispatch so a long brainstorming transcript can never blow the
+    # VRAM context budget; frozen short chats stay byte-identical.
+    compacted = _architect_compiler_module.compact_studio_history(full)
+    folded = (sum(1 for m in full
+                  if not (isinstance(m, dict) and m.get("role") == "system"))
+              - sum(1 for m in compacted
+                    if not (isinstance(m, dict) and m.get("role") == "system")))
+    if folded > 0:
+        compact_msg = ("Compacted %d earlier Studio turns to keep VRAM "
+                       "context fast" % folded)
+        print(compact_msg)
+        import harness as _harness
+        _harness.log_harness_event(compact_msg)
+    full = compacted
     role_name = role or "planner_and_triage"
     # T70 (§20): the studio_guide sidekick - lightweight chat routing
     # (auto mode + a discovered/configured small model) while no explicit

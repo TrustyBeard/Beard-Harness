@@ -5558,3 +5558,92 @@ def compile_project(cfg, transcript, target_dir, chat, run_cmd=None,
         return False, manifest, errors, written
     written.extend(sorted(stage3_written))
     return True, manifest, errors, written
+
+
+# --- T92 (§42): Studio chat context compaction ------------------------------
+
+# Deterministic compaction of a long Studio chat transcript before the
+# first planner dispatch: the system prompt, the latest <spec> /
+# <vision_update> messages, and the most recent keep_recent non-system
+# messages stay verbatim; older turns and bulky <workspace_read_result>
+# dumps fold into one deterministic recap note so a long brainstorm can
+# never blow the VRAM context budget. Pure function - never raises, the
+# input list is never mutated. The T79 bounded-distill functions above
+# are untouched.
+COMPACT_MAX_CHARS = 14000
+COMPACT_KEEP_RECENT = 6
+COMPACT_BULKY_DUMP_CHARS = 1500
+COMPACT_RECAP_MARKER = "[Compacted earlier session recap]"
+
+
+def compact_studio_history(messages, max_chars=COMPACT_MAX_CHARS,
+                           keep_recent=COMPACT_KEEP_RECENT):
+    """Fold older Studio turns into one deterministic recap note.
+
+    When the total message characters (system prompt included) exceed
+    ``max_chars``: every system message is preserved verbatim, the latest
+    ``<spec>`` and ``<vision_update>`` messages survive even when older
+    than the window, the most recent ``keep_recent`` non-system messages
+    stay verbatim (minus bulky ``<workspace_read_result>`` dumps over
+    ``COMPACT_BULKY_DUMP_CHARS``, which fold even inside the window), and
+    everything else folds into a single ``COMPACT_RECAP_MARKER`` system
+    note placed after the last original system message. Total function:
+    garbage in, graceful out; never raises.
+    """
+    if not isinstance(messages, list):
+        return []
+    try:
+        keep = max(0, int(keep_recent))
+    except Exception:
+        return list(messages)
+    total = 0
+    for m in messages:
+        if isinstance(m, dict):
+            content = m.get("content")
+            if isinstance(content, str):
+                total += len(content)
+    if total <= max_chars:
+        return list(messages)
+    non_system = [i for i, m in enumerate(messages)
+                  if not (isinstance(m, dict) and m.get("role") == "system")]
+    keep_idx = set(non_system[-keep:]) if keep else set()
+    latest_spec = None
+    latest_vision = None
+    for i in reversed(non_system):
+        m = messages[i]
+        content = m.get("content") if isinstance(m, dict) else None
+        content = content if isinstance(content, str) else ""
+        if latest_spec is None and "<spec>" in content:
+            latest_spec = i
+        if latest_vision is None and "<vision_update>" in content:
+            latest_vision = i
+    preserve_idx = ({latest_spec} | {latest_vision}) - {None}
+    fold = set()
+    for i in non_system:
+        m = messages[i]
+        content = m.get("content") if isinstance(m, dict) else None
+        content = content if isinstance(content, str) else ""
+        bulky = ("<workspace_read_result>" in content
+                 and len(content) > COMPACT_BULKY_DUMP_CHARS)
+        if i in keep_idx and not bulky:
+            continue
+        if i in preserve_idx:
+            continue
+        fold.add(i)
+    if not fold:
+        return list(messages)
+    systems = [m for m in messages
+               if isinstance(m, dict) and m.get("role") == "system"]
+    recap = {"role": "system",
+             "content": ("%s %d earlier Studio turns folded to keep the "
+                         "VRAM context fast."
+                         % (COMPACT_RECAP_MARKER, len(fold)))}
+    out = list(systems)
+    out.append(recap)
+    for i, m in enumerate(messages):
+        if i in fold:
+            continue
+        if isinstance(m, dict) and m.get("role") == "system":
+            continue  # already emitted above (the recap rides after them)
+        out.append(m)
+    return out
