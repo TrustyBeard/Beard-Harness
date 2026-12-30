@@ -337,7 +337,11 @@ def test_extending_prompt_offers_targeted_amendments():
     assert "VERBATIM" in prompt
 
 
-def test_continuation_amendment_end_to_end_in_worktree(tmp_path):
+def test_continuation_amendment_end_to_end_in_worktree(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target = tmp_path / "proj"
     target.mkdir()
     legacy = _CORE + "\n## " + _LEGACY_MARKER + "\nOld rules.\n"

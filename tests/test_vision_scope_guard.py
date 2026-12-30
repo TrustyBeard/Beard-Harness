@@ -338,7 +338,11 @@ def _chat_from(replies):
     return lambda prompt: next(it)
 
 
-def test_continuation_synthesizes_missing_vision(tmp_path):
+def test_continuation_synthesizes_missing_vision(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target = tmp_path / "proj"
     target.mkdir()
     (target / "README.md").write_text(
@@ -354,7 +358,11 @@ def test_continuation_synthesizes_missing_vision(tmp_path):
     assert "VISION.md" not in out["written"]
 
 
-def test_continuation_preserves_existing_vision(tmp_path):
+def test_continuation_preserves_existing_vision(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target = tmp_path / "proj"
     target.mkdir()
     (target / "README.md").write_text("demo\n", encoding="utf-8")

@@ -120,6 +120,8 @@ def _make_overnight_repo(tmp_path):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("demo\n", encoding="utf-8")
     (repo / "t4.py").write_text("READY_T4 = True\n", encoding="utf-8")
     tickets = [
@@ -257,6 +259,8 @@ def _make_flush_repo(tmp_path, ticket):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("base\n", encoding="utf-8")
     manifest = {"project": "demo", "description": "d", "tickets": [ticket]}
     (repo / "tasks.json").write_text(json.dumps(manifest, indent=2),
@@ -309,6 +313,8 @@ def _make_substep_repo(tmp_path):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "src").mkdir()
     (repo / "src" / "a.py").write_text("A = 0\n", encoding="utf-8")
     (repo / "src" / "b.py").write_text("B = 0\n", encoding="utf-8")
@@ -506,6 +512,8 @@ def _two_branch_repo(tmp_path):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("base\n", encoding="utf-8")
     (repo / "ARCHITECTURE.md").write_text("# arch\n", encoding="utf-8")
     _git(repo, "add", "-A")
@@ -637,6 +645,8 @@ def _make_feat_repo(tmp_path, ticket):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "src").mkdir()
     (repo / "src" / "feat.py").write_text("FEAT = 0\n", encoding="utf-8")
     manifest = {"project": "demo", "description": "d", "tickets": [ticket]}

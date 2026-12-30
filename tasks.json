@@ -2067,6 +2067,30 @@
       "notes": "Record-only ticket (approved scope): baseline pytest run on the clean tree at bc541f5, tag milestone-1 placed at that commit before any new edits, BASELINE.md recording commit hash + Python/pytest versions + OS + passed/failed/skipped counts, one-line tail-pin advance in tests/test_ast_graph_and_user_memory.py (T97 -> T98, user-approved), CHANGELOG.md entry via harness.append_changelog_entry. No runtime code changes, no test-logic changes, no package installs, nothing pushed.",
       "verify_cmd": ".venv/bin/python -m pytest -q",
       "result": "Baseline on the clean tree at bc541f5 (tag milestone-1): 2327 passed / 0 failed / 0 skipped in 100.26s via .venv/bin/python -m pytest -q. BASELINE.md added at the repo root (sanitized: no absolute home paths, no secret-like tokens). Manifest tail advanced T97 -> T98; the test_manifest_validates tail pin advanced in lockstep per approval. CHANGELOG.md carries the T98 bullet. Post-change full-suite rerun reported with the ticket."
+    },
+    {
+      "id": "T99",
+      "title": "test-suite hermeticity: repo-local git identity in fixtures + ensure_server seam stub in chat tests (runs without user git config or engine dir)",
+      "status": "done",
+      "depends_on": ["T98"],
+      "scope_files": [
+        "tests/test_checkpoints_budgets_guides_changelog.py",
+        "tests/test_incremental_checkpoints.py",
+        "tests/test_security_baseline_and_periodic_suite.py",
+        "tests/test_vision_scope_guard.py",
+        "tests/test_ticket_id_normalization.py",
+        "tests/test_studio_continuation_reliability.py",
+        "tests/test_stage1_validation.py",
+        "tests/test_continuation.py",
+        "tests/test_chunked_editing.py",
+        "tests/test_ast_graph_and_user_memory.py",
+        "tasks.json",
+        "CHANGELOG.md"
+      ],
+      "spec_refs": [],
+      "notes": "Test-hermeticity ticket (approved scope): reproduce the suite under an isolated HOME with no git identity (env HOME=$(mktemp -d) GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 plus user.useConfigOnly=true); 51 failures classified as test setup problems: 40 fixture commits without repo-local identity (7 makers across 3 files), 8 continuation/adopt tests whose runtime commit paths need an identity, 3 dashboard chat tests that launched the engine server through the ensure_server seam (default engine_dir points at the user home). Fixes: repo-local git config user.name/user.email in the 7 makers (precedent test_continuation.py), GIT_AUTHOR_*/GIT_COMMITTER_* env identity in the 8 tests (precedent test_dashboard_merge.py), ensure_server no-op stub in the 3 chat tests (assertions unchanged). Runtime observations reported, not fixed: commit paths require a pre-existing identity (structured error, no fallback guidance); server_ctl Popen cwd=engine_dir raises FileNotFoundError when the engine dir is absent (dashboard masks it to a JSON 500; harness paths propagate it raw). Tail pin T98 -> T99.",
+      "verify_cmd": ".venv/bin/python -m pytest -q",
+      "result": "Implemented: 7 test repo-makers set repo-local git identity after init (test_checkpoints_budgets_guides_changelog.py _repo; test_incremental_checkpoints.py _make_overnight_repo, _make_flush_repo, _make_substep_repo, _two_branch_repo, _make_feat_repo; test_security_baseline_and_periodic_suite.py _make_suite_repo); 8 continuation/adopt tests set GIT_AUTHOR_*/GIT_COMMITTER_* env identity; 3 dashboard chat tests stub the ensure_server seam with identical assertions. No runtime code touched; no assertions weakened; no skips added. Verification: isolated-HOME reproduce (fresh mktemp HOME, GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1, user.useConfigOnly=true): 2327 passed / 0 failed / 0 skipped in 103s; normal .venv/bin/python -m pytest -q: 2327 passed / 0 failed / 0 skipped in 102s."
     }
   ]
 }

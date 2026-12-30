@@ -302,6 +302,10 @@ def test_expand_normalizes_invalid_ids_before_merge(tmp_path):
 
 
 def test_adopt_normalizes_beyond_existing_sequence(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target = tmp_path / "proj"
     target.mkdir()
     (target / "ARCHITECTURE.md").write_text("old arch\n", encoding="utf-8")

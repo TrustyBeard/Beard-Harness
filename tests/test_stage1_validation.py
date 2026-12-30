@@ -299,7 +299,11 @@ def _preserving_reply():
             "```\n")
 
 
-def test_continuation_preserves_existing_sections_in_worktree(tmp_path):
+def test_continuation_preserves_existing_sections_in_worktree(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target, _legacy = _legacy_target(tmp_path)
     chat = FakeChat([_preserving_reply(), _stage2_reply(), _stage3_reply()])
     out = ac.compile_project_continuation(_COLLECT_CFG, "idea",

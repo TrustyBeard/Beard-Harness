@@ -51,6 +51,8 @@ def _repo(tmp_path, name="proj"):
     repo = tmp_path / name
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("demo\n", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "initial")
@@ -260,6 +262,8 @@ def _make_pass_repo(tmp_path, dirty=False):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("demo\n", encoding="utf-8")
     (repo / "t1.py").write_text("READY = 0\n", encoding="utf-8")
     tickets = [{"id": "T1", "title": "first ticket", "status": "pending",
@@ -369,6 +373,8 @@ def _budget_repo(tmp_path, name="proj"):
     repo = tmp_path / name
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("demo\n", encoding="utf-8")
     (repo / "t1.py").write_text("READY = 0\n", encoding="utf-8")
     _git(repo, "add", "-A")
@@ -741,6 +747,7 @@ def test_restore_checkpoint_seam_never_raises(tmp_path, monkeypatch):
 
 
 def test_chat_send_injects_guide_for_target(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, "ensure_server", lambda *a, **k: None)
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "USER_GUIDE.md").write_text(
@@ -762,6 +769,7 @@ def test_chat_send_injects_guide_for_target(tmp_path, monkeypatch):
 
 def test_chat_send_self_mode_prompt_stays_frozen_without_question(
         monkeypatch):
+    monkeypatch.setattr(dashboard, "ensure_server", lambda *a, **k: None)
     seen = {}
 
     def fake_chat(url, model, messages, **kw):
@@ -776,6 +784,7 @@ def test_chat_send_self_mode_prompt_stays_frozen_without_question(
 
 
 def test_chat_send_self_mode_question_sees_guide(monkeypatch):
+    monkeypatch.setattr(dashboard, "ensure_server", lambda *a, **k: None)
     seen = {}
 
     def fake_chat(url, model, messages, **kw):

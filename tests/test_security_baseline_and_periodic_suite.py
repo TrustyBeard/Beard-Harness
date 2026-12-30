@@ -198,6 +198,8 @@ def _make_suite_repo(tmp_path, n_tickets):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
     (repo / "README.md").write_text("demo\n", encoding="utf-8")
     tickets = []
     for i in range(1, n_tickets + 1):

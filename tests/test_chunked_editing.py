@@ -533,7 +533,11 @@ def _arch_replies(manifest):
             '<file path="tests/test_new.py">\ndef test_new():\n    assert True\n</file>']
 
 
-def test_continuation_chunks_large_arch(tmp_path):
+def test_continuation_chunks_large_arch(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     import architect_compiler as ac
     target = tmp_path / "proj"
     target.mkdir()

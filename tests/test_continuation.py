@@ -34,7 +34,11 @@ def test_backup_uses_harness_backups_compile_stamp(tmp_path):
     assert (Path(out["backup_dir"]) / "ARCHITECTURE.md").read_text() == "old arch\n"
 
 
-def test_continuation_preserves_done_status_and_passes_existing_context(tmp_path):
+def test_continuation_preserves_done_status_and_passes_existing_context(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target = tmp_path / "proj"
     target.mkdir()
     (target / "ARCHITECTURE.md").write_text("old arch\n")
@@ -120,7 +124,11 @@ def _replies(manifest):
     ]
 
 
-def test_continuation_non_repo_inits_git_backs_up_and_preserves_existing_ticket(tmp_path):
+def test_continuation_non_repo_inits_git_backs_up_and_preserves_existing_ticket(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@harness.invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Beard Harness Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@harness.invalid")
     target = tmp_path / "proj"
     target.mkdir()
     (target / "ARCHITECTURE.md").write_text("old arch\n")
