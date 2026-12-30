@@ -2091,6 +2091,21 @@
       "notes": "Test-hermeticity ticket (approved scope): reproduce the suite under an isolated HOME with no git identity (env HOME=$(mktemp -d) GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 plus user.useConfigOnly=true); 51 failures classified as test setup problems: 40 fixture commits without repo-local identity (7 makers across 3 files), 8 continuation/adopt tests whose runtime commit paths need an identity, 3 dashboard chat tests that launched the engine server through the ensure_server seam (default engine_dir points at the user home). Fixes: repo-local git config user.name/user.email in the 7 makers (precedent test_continuation.py), GIT_AUTHOR_*/GIT_COMMITTER_* env identity in the 8 tests (precedent test_dashboard_merge.py), ensure_server no-op stub in the 3 chat tests (assertions unchanged). Runtime observations reported, not fixed: commit paths require a pre-existing identity (structured error, no fallback guidance); server_ctl Popen cwd=engine_dir raises FileNotFoundError when the engine dir is absent (dashboard masks it to a JSON 500; harness paths propagate it raw). Tail pin T98 -> T99.",
       "verify_cmd": ".venv/bin/python -m pytest -q",
       "result": "Implemented: 7 test repo-makers set repo-local git identity after init (test_checkpoints_budgets_guides_changelog.py _repo; test_incremental_checkpoints.py _make_overnight_repo, _make_flush_repo, _make_substep_repo, _two_branch_repo, _make_feat_repo; test_security_baseline_and_periodic_suite.py _make_suite_repo); 8 continuation/adopt tests set GIT_AUTHOR_*/GIT_COMMITTER_* env identity; 3 dashboard chat tests stub the ensure_server seam with identical assertions. No runtime code touched; no assertions weakened; no skips added. Verification: isolated-HOME reproduce (fresh mktemp HOME, GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1, user.useConfigOnly=true): 2327 passed / 0 failed / 0 skipped in 103s; normal .venv/bin/python -m pytest -q: 2327 passed / 0 failed / 0 skipped in 102s."
+    },
+    {
+      "id": "T100",
+      "title": "Run the full test suite on Linux in GitHub Actions",
+      "status": "pending",
+      "depends_on": ["T99"],
+      "scope_files": [
+        ".github/workflows/ci.yml",
+        "tasks.json",
+        "CHANGELOG.md",
+        "tests/test_ast_graph_and_user_memory.py"
+      ],
+      "spec_refs": [],
+      "notes": "CI ticket (approved scope): new .github/workflows/ci.yml runs on push and pull_request on ubuntu-latest with a python-version matrix [3.11, 3.14]; actions/setup-python@v7 selects the matrix interpreter before venv creation so each leg demonstrably uses its specified Python; the job creates .venv (python -m venv .venv), installs the pinned pytest==9.2.0 (matching BASELINE.md), and runs .venv/bin/python -m pytest -q. Top-level permissions: contents: read only; no git identity is configured anywhere in the workflow. Manifest tail pin advanced T99 -> T100 in tests/test_ast_graph_and_user_memory.py test_manifest_validates (one line, per T98 precedent). Local verification with harness_config.json relocated (clean-checkout independence, not seeded from the example). Completion gate: status stays pending until a successful pushed GitHub Actions run proves both matrix legs green; CHANGELOG.md entry deferred to that point per approval.",
+      "verify_cmd": ".venv/bin/python -m pytest -q"
     }
   ]
 }

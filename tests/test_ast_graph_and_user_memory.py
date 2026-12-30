@@ -931,7 +931,7 @@ def test_manifest_validates():
     assert config.validate_manifest(data) == []
     ids = [t["id"] for t in data["tickets"]]
     # T95 (§45): the manifest tail advances with each shipped ticket.
-    assert ids[-1] == "T99"
+    assert ids[-1] == "T100"
     assert len(ids) == len(set(ids))
 
 
