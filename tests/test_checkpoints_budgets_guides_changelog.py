@@ -746,7 +746,19 @@ def test_restore_checkpoint_seam_never_raises(tmp_path, monkeypatch):
     assert weird["ok"] is False
 
 
-def test_chat_send_injects_guide_for_target(tmp_path, monkeypatch):
+@pytest.fixture()
+def isolated_chat_config(monkeypatch):
+    """T100A: pin dashboard's config seam to a deterministic, role-
+    complete dict so the guide-injection tests never depend on a
+    machine-local harness_config.json (absent on a clean checkout)."""
+    cfg = _cfg()
+    monkeypatch.setattr(dashboard, "_load_config_file",
+                        lambda *a, **k: copy.deepcopy(cfg))
+    return cfg
+
+
+def test_chat_send_injects_guide_for_target(tmp_path, monkeypatch,
+                                            isolated_chat_config):
     monkeypatch.setattr(dashboard, "ensure_server", lambda *a, **k: None)
     proj = tmp_path / "proj"
     proj.mkdir()
@@ -768,7 +780,7 @@ def test_chat_send_injects_guide_for_target(tmp_path, monkeypatch):
 
 
 def test_chat_send_self_mode_prompt_stays_frozen_without_question(
-        monkeypatch):
+        monkeypatch, isolated_chat_config):
     monkeypatch.setattr(dashboard, "ensure_server", lambda *a, **k: None)
     seen = {}
 
@@ -783,7 +795,8 @@ def test_chat_send_self_mode_prompt_stays_frozen_without_question(
     assert system == ac.ARCHITECT_SYSTEM_PROMPT
 
 
-def test_chat_send_self_mode_question_sees_guide(monkeypatch):
+def test_chat_send_self_mode_question_sees_guide(monkeypatch,
+                                                 isolated_chat_config):
     monkeypatch.setattr(dashboard, "ensure_server", lambda *a, **k: None)
     seen = {}
 
