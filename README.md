@@ -13,6 +13,29 @@ commands.
 > APIs, prompt templates, and the Studio UI change without notice, and rough
 > edges are expected.
 
+## Development Documentation
+
+Beard-Harness is undergoing architectural review and incremental
+development toward an accessible, local-first software engineering
+and maintenance environment.
+
+The following documents distinguish intended product behavior,
+current implementation evidence, development priorities, and
+engineering procedures:
+
+- [Design & Direction](development/DESIGN_AND_DIRECTION.md) — product
+  vision, requirements, engineering obligations, and architectural decisions.
+- [Implementation Assessment](development/IMPLEMENTATION_ASSESSMENT.md) —
+  implementation findings, verification evidence, and unresolved concerns.
+- [Development Roadmap](development/DEVELOPMENT_ROADMAP.md) — development
+  priorities, sprint objectives, and progress tracking.
+- [Development Process](development/DEVELOPMENT_PROCESS.md) — planning,
+  authorization, implementation, verification, and acceptance procedures.
+
+These documents describe development governance and intended direction.
+They do not imply that all proposed capabilities are currently implemented
+or verified.
+
 ## Quickstart
 
 **Platform:** POSIX only (Linux/macOS). The harness relies on `fcntl` file
