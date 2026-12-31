@@ -145,13 +145,40 @@ def _is_str(v):
 
 
 def _deep_merge(base, over):
-    out = dict(base)
-    for key, val in over.items():
-        if isinstance(val, dict) and isinstance(out.get(key), dict):
-            out[key] = _deep_merge(out[key], val)
+    """Authoritative deep merge of ``over`` onto ``base`` (Sprint 1).
+
+    Contract (owner-approved strict input requirements):
+    - ``base`` must be a dict; ``over`` must be a dict or ``None``.
+      Violations raise ``TypeError`` naming the invalid argument and the
+      expected type; the base is validated even when ``over`` is ``None``.
+    - ``None`` and empty-dict ``over`` return an independent deep copy of
+      ``base``.
+    - dict-on-dict values merge recursively; every other nested value is
+      replaced by a deep copy of the override value.
+    - Neither input is mutated and the result shares no mutable structure
+      with either input.  Success always returns a dict.
+
+    ``queue_runner._deep_merge`` / ``queue_runner.deep_merge`` are thin
+    call-time delegations to this function; it is the single merge
+    implementation in the runtime graph.
+    """
+    if not isinstance(base, dict):
+        raise TypeError(
+            "base must be a dict, got %s" % type(base).__name__
+        )
+    if over is None:
+        return copy.deepcopy(base)
+    if not isinstance(over, dict):
+        raise TypeError(
+            "over must be a dict or None, got %s" % type(over).__name__
+        )
+    result = copy.deepcopy(base)
+    for key, value in over.items():
+        if isinstance(result.get(key), dict) and isinstance(value, dict):
+            result[key] = _deep_merge(result[key], value)
         else:
-            out[key] = val
-    return out
+            result[key] = copy.deepcopy(value)
+    return result
 
 
 def _validate_config(cfg):

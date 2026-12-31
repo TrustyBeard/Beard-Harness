@@ -17,7 +17,6 @@ project-specific logic live in this module.
 """
 
 import argparse
-import copy
 import inspect
 import json
 import os
@@ -42,22 +41,18 @@ __all__ = [
 
 
 def _deep_merge(base, over):
-    """Recursively merge ``over`` onto ``base``; dicts merge, other values replace.
+    """Compatibility seam: delegate to the authoritative ``config._deep_merge``.
 
-    ``base`` is not mutated.  ``None`` for ``over`` returns a deep copy
-    of ``base``.
+    Resolved at call time through the config module, so monkeypatched
+    seams stay visible (tests/test_security_hardening.py,
+    tests/test_deep_merge.py).  The strict input contract (dict base,
+    dict-or-None override, independent deep copy) lives in config; this
+    wrapper adds no validation of its own - queue_runner recognizes
+    arguments invalid for its operation independently (see
+    ``_default_runner`` and ``_run_project``), so no duplicate
+    configuration validation is introduced here.
     """
-    if over is None:
-        return copy.deepcopy(base)
-    if not isinstance(over, dict):
-        return copy.deepcopy(over)
-    result = copy.deepcopy(base) if isinstance(base, dict) else {}
-    for key, value in over.items():
-        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-            result[key] = _deep_merge(result[key], value)
-        else:
-            result[key] = copy.deepcopy(value)
-    return result
+    return config._deep_merge(base, over)
 
 
 deep_merge = _deep_merge
