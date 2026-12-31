@@ -181,7 +181,17 @@ def _deep_merge(base, over):
     return result
 
 
-def _validate_config(cfg):
+def validate_config(cfg):
+    """Authoritative configuration validation (AR-003 public interface).
+
+    Returns a list of error strings; empty list = valid.  Accepts an
+    already-resolved configuration dict: it never rereads configuration
+    files and never reapplies defaults, so it validates a merged effective
+    configuration as-is (unknown keys are ignored).  ``load_config`` and
+    ``queue_runner._run_project`` share this single implementation;
+    ``_validate_config`` remains a compatibility alias for existing
+    callers.
+    """
     errs = []
     b = cfg.get("backend", {})
     if not isinstance(b, dict):
@@ -373,6 +383,11 @@ def _validate_config(cfg):
     return errs
 
 
+# Compatibility alias for the historical private name; both names resolve
+# to the one authoritative implementation (AR-003).
+_validate_config = validate_config
+
+
 def load_config(path="harness_config.json"):
     """Load, deep-merge defaults into, validate, and expand path-like values."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -408,8 +423,12 @@ def load_queue(path="projects_queue.json"):
         if not isinstance(proj.get("allow_expansion"), bool):
             raise ValueError(f"queue entry {i}: 'allow_expansion' must be a bool")
         overrides = proj.get("config_overrides", {})
+        if overrides is None:  # AR-003: explicit None means no overrides
+            overrides = {}
         if not isinstance(overrides, dict):
-            raise ValueError(f"queue entry {i}: 'config_overrides' must be an object")
+            raise ValueError(
+                f"queue entry {i}: 'config_overrides' must be an object or null"
+            )
         proj = dict(proj)
         proj["config_overrides"] = overrides
         proj["path"] = os.path.expanduser(proj["path"])

@@ -158,15 +158,54 @@ def test_queue_override_changes_child_checkpoint_behavior(tmp_path, capfd):
 
 def test_queue_invalid_override_fails_explicitly(tmp_path, capfd):
     """A3: an override producing an invalid merged config must fail the
-    project explicitly - never silently fall back to the valid disk
-    configuration."""
+    project explicitly BEFORE any subprocess dispatch - never silently fall
+    back to the valid disk configuration, and never invoke the runner.
+
+    Post-AR-003 the rejection happens in queue_runner itself, so the
+    structured result names the invalid field and the failure line rides
+    queue_runner's stdout.  The observable integration evidence here:
+    explicit project failure, the actionable diagnostic in the structured
+    result, the parent-side rejection message, and no fallback
+    configuration in use (neither the checkpoint marker nor triage ran).
+    Empty stderr and absent markers are consistent with pre-dispatch
+    rejection but do not independently prove subprocess nonexecution;
+    explicit runner non-invocation is established by the queue-level
+    regression tests with an invocation-recording injected runner
+    (tests/test_queue_runner.py:
+    test_run_project_invalid_effective_config_rejected_before_runner and
+    test_run_project_invalid_override_type_rejected_before_runner).  At
+    baseline this test was red: the invalid configuration was transferred
+    to a real child process that rejected it on stderr, and the
+    per-project error field stayed None.
+    """
     summary = _run_queue_once(tmp_path, base_interval=2, disk_interval=0,
                               overrides={"state_file": ""})
     captured = capfd.readouterr()
     assert summary["failed"] == 1
     assert summary["succeeded"] == 0
-    assert summary["projects"][0]["status"] == "failed"
-    assert "invalid harness config" in captured.err
+    entry = summary["projects"][0]
+    assert entry["status"] == "failed"
+    assert entry["ok"] is False
+    # Structured, actionable: the invalid field is named in the result.
+    # (Baseline red reason made explicit: error was None - the rejection
+    # happened in the child, never in the structured queue result.)
+    assert entry["error"] is not None
+    assert "invalid harness config" in entry["error"]
+    assert "state_file" in entry["error"]
+    # Parent-side rejection evidence: the failure line is on queue_runner's
+    # stdout and nothing arrived on stderr.  Corroborating, not conclusive:
+    # empty stderr alone does not prove the subprocess never ran.
+    assert "invalid harness config" in captured.out
+    assert captured.err == ""
+    # No fallback configuration was used: neither the checkpoint marker
+    # (interval 2) nor triage ran.  Corroborating, not conclusive: absent
+    # markers alone do not prove the subprocess never ran.
+    assert CHECKPOINT_MARKER not in captured.out
+    assert "[triage] done=1" not in captured.out
+    # Explicit runner non-invocation is not asserted here - the observable
+    # integration boundary cannot witness it directly.  It is established
+    # by the queue-level regression tests in tests/test_queue_runner.py
+    # with an invocation-recording injected runner (see docstring above).
 
 
 def test_transferred_config_reloads_identically(tmp_path):

@@ -4,9 +4,10 @@
 Reads ``projects_queue.json`` via :mod:`config`, sorts projects by
 ``priority`` ascending (1 = fixed-scope first, 2 = personal,
 expansion-eligible), loads each project's tasks manifest, deep-merges
-``config_overrides`` onto the base ``harness_config.json``, and invokes
-the harness core for that project through the module-level
-``RUNNER_FN`` seam.  Execution is strictly sequential; a failing
+``config_overrides`` onto the base ``harness_config.json``, validates
+the merged effective configuration with ``config.validate_config``
+before dispatch, and invokes the harness core for that project through
+the module-level ``RUNNER_FN`` seam.  Execution is strictly sequential; a failing
 project is logged and the queue continues (fail-collect, not
 fail-fast).  An aggregate summary is printed at the end.
 
@@ -276,7 +277,17 @@ def _invoke_runner(runner, project, cfg, manifest):
 
 
 def _run_project(project, base_cfg, runner):
-    """Run one project; never raises (per-project failures are recorded)."""
+    """Run one project; never raises (per-project failures are recorded).
+
+    AR-003 boundary contract: ``config_overrides`` must be absent, ``None``
+    or a dict - any other type is an explicit per-project failure naming
+    the invalid argument, regardless of truthiness (no ``or {}`` coercion).
+    The merged effective configuration is validated with
+    ``config.validate_config`` BEFORE any runner is invoked; an invalid
+    effective configuration is an explicit per-project failure carrying
+    the actionable diagnostics, and never reaches the runner or a
+    fallback configuration.
+    """
     if not isinstance(project, dict):
         return {
             "name": "unknown",
@@ -295,7 +306,20 @@ def _run_project(project, base_cfg, runner):
     manifest = None
     try:
         manifest = _load_manifest(project, project_path)
-        merged_cfg = _deep_merge(base_cfg, project.get("config_overrides") or {})
+        overrides = project.get("config_overrides")
+        if overrides is None:  # absent or explicit None: no overrides
+            overrides = {}
+        if not isinstance(overrides, dict):
+            raise ValueError(
+                "config_overrides must be an object or null, got %s"
+                % type(overrides).__name__
+            )
+        merged_cfg = _deep_merge(base_cfg, overrides)
+        config_errs = config.validate_config(merged_cfg)
+        if config_errs:
+            raise ValueError(
+                "invalid harness config: " + "; ".join(config_errs)
+            )
         result = _invoke_runner(runner, project, merged_cfg, manifest)
         ok, passed, failed, detail = _interpret_result(result)
         total = (

@@ -4,6 +4,7 @@ Frozen API (tasks.json T1, ARCHITECTURE.md §1-§2): load_config, load_queue,
 get_role, resolve_endpoint, validate_manifest. Defaults must mirror the seed
 constants exactly. tmp_path fixtures only; no network/subprocess/sleeps.
 """
+import copy
 import json
 import os
 
@@ -280,3 +281,44 @@ def test_load_queue_failures(tmp_path):
         config.load_queue(_write(tmp_path, "q4.json", [1]))
     with pytest.raises(ValueError):
         config.load_queue(_write(tmp_path, "q5.json", {"projects": [_queue_entry(config_overrides=5)]}))
+
+
+# ---------- AR-003: override contract + public validation interface ----------
+
+
+def test_load_queue_accepts_null_overrides(tmp_path):
+    """AR-003: explicit None means no overrides and normalizes to {}."""
+    projs = config.load_queue(
+        _write(tmp_path, "qn.json",
+               {"projects": [_queue_entry(config_overrides=None)]}))
+    assert projs[0]["config_overrides"] == {}
+
+
+def test_load_queue_absent_overrides_normalized_to_empty(tmp_path):
+    """AR-003: absent config_overrides means no overrides; normalized to {}."""
+    entry = _queue_entry()
+    del entry["config_overrides"]
+    projs = config.load_queue(_write(tmp_path, "qa.json", {"projects": [entry]}))
+    assert projs[0]["config_overrides"] == {}
+
+
+@pytest.mark.parametrize("bad", [0, "", [], False, 5, "abc", [1, 2], (1,), 3.5])
+def test_load_queue_rejects_invalid_override_types_regardless_of_truthiness(bad, tmp_path):
+    """AR-003: every other type is rejected explicitly, falsey AND truthy."""
+    with pytest.raises(ValueError):
+        config.load_queue(
+            _write(tmp_path, "qb.json",
+                   {"projects": [_queue_entry(config_overrides=bad)]}))
+
+
+def test_validate_config_public_interface():
+    """AR-003: config.validate_config is the public interface to the single
+    authoritative validation implementation; it validates an already-resolved
+    dict (no file reread, no default reapplication) and _validate_config
+    remains as a compatibility alias for existing callers."""
+    assert config.validate_config is config._validate_config
+    assert config.validate_config(copy.deepcopy(config.DEFAULT_CONFIG)) == []
+    bad = copy.deepcopy(config.DEFAULT_CONFIG)
+    bad["state_file"] = ""
+    errs = config.validate_config(bad)
+    assert any("state_file" in e for e in errs)

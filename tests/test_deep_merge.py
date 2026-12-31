@@ -240,11 +240,11 @@ def test_successive_project_configurations_stay_independent(tmp_path,
     projects = []
     seen = {}
     alpha_before = {}
-    base_cfg = {
-        "escalation": {"temperatures": [0.7, 0.95], "tries_per_temp": 3},
-        "expansion": {"enabled": True, "rounds_max": 4},
-        "shared": {"counter": [0]},
-    }
+    # AR-003 fixture upgrade: a schema-valid base derived from DEFAULT_CONFIG
+    # (the escalation/expansion values the assertions expect match the
+    # defaults); pre-dispatch effective-configuration validation requires it.
+    base_cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    base_cfg["shared"] = {"counter": [0]}
     base_snapshot = copy.deepcopy(base_cfg)
 
     def make_project(name, overrides):
@@ -288,14 +288,21 @@ def test_successive_project_configurations_stay_independent(tmp_path,
     assert summary["failed"] == 0
     # alpha's merge applied the override over the pristine base values...
     assert alpha_before["alpha"]["escalation"] == {
-        "temperatures": [0.7, 0.95], "tries_per_temp": 1}
+        "temperatures": [0.7, 0.95], "tries_per_temp": 1,
+        "max_implementer_tokens": 16000}
     # ...and the runner's destructive mutation landed only on alpha's copy.
+    # AR-003 fixture note: a schema-valid base's escalation section carries
+    # max_implementer_tokens (unconditionally required by
+    # config._validate_config); the exact-equality assertions now include
+    # the default value the valid base retains.  Test intent unchanged.
     assert seen["alpha"]["escalation"] == {
-        "temperatures": [0.7, 0.95, 1.5], "tries_per_temp": 99}
+        "temperatures": [0.7, 0.95, 1.5], "tries_per_temp": 99,
+        "max_implementer_tokens": 16000}
     assert seen["alpha"]["shared"] == {"counter": [0, 1]}
     # beta sees pristine base values - alpha's mutations cannot leak.
     assert seen["beta"]["escalation"] == {
-        "temperatures": [0.7, 0.95], "tries_per_temp": 3}
+        "temperatures": [0.7, 0.95], "tries_per_temp": 3,
+        "max_implementer_tokens": 16000}
     assert seen["beta"]["expansion"] == {"enabled": False, "rounds_max": 4}
     assert seen["beta"]["shared"] == {"counter": [0]}
     # The shared base itself was never touched by any merge or runner.

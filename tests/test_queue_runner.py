@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import sys
@@ -5,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import config
 import queue_runner
 
 
@@ -39,10 +41,10 @@ def _make_project(tmp_path, name, priority, ticket_count=1, config_overrides=Non
 
 def _patch_loaders(monkeypatch, projects, base_cfg=None):
     if base_cfg is None:
-        base_cfg = {
-            "escalation": {"temperatures": [0.7, 0.95], "tries_per_temp": 3},
-            "expansion": {"enabled": True, "rounds_max": 4},
-        }
+        # AR-003 fixture upgrade: a schema-valid base derived from
+        # DEFAULT_CONFIG.  Pre-dispatch effective-configuration validation
+        # requires a valid base; test intent and assertions are unchanged.
+        base_cfg = copy.deepcopy(config.DEFAULT_CONFIG)
 
     def _load_queue(path="projects_queue.json"):
         return projects
@@ -226,10 +228,11 @@ def test_run_queue_orders_by_priority(monkeypatch, tmp_path):
 
 
 def test_run_queue_config_overrides_deep_merge(monkeypatch, tmp_path):
-    base = {
-        "escalation": {"temperatures": [0.7, 0.95, 1.15], "tries_per_temp": 3},
-        "expansion": {"enabled": True, "rounds_max": 4},
-    }
+    # AR-003 fixture upgrade: schema-valid base derived from DEFAULT_CONFIG;
+    # the historical temperatures list is preserved so the merge assertions
+    # are unchanged.
+    base = copy.deepcopy(config.DEFAULT_CONFIG)
+    base["escalation"]["temperatures"] = [0.7, 0.95, 1.15]
     proj = _make_project(
         tmp_path,
         "smoke",
@@ -248,7 +251,13 @@ def test_run_queue_config_overrides_deep_merge(monkeypatch, tmp_path):
 
     monkeypatch.setattr(queue_runner, "RUNNER_FN", fake)
     queue_runner.run_queue()
-    assert seen[0]["escalation"] == {"temperatures": [0.7, 0.95, 1.15], "tries_per_temp": 1}
+    # AR-003 fixture note: the escalation section of a schema-valid base
+    # carries max_implementer_tokens (unconditionally required by
+    # config._validate_config); the exact-equality assertion now includes
+    # the default value the valid base retains.  Test intent unchanged.
+    assert seen[0]["escalation"] == {"temperatures": [0.7, 0.95, 1.15],
+                                     "tries_per_temp": 1,
+                                     "max_implementer_tokens": 16000}
     assert seen[0]["expansion"] == {"enabled": False, "rounds_max": 4}
     assert base["escalation"]["tries_per_temp"] == 3
 
@@ -370,6 +379,131 @@ def test_run_queue_invalid_manifest_fails_without_runner(monkeypatch, tmp_path):
     summary = queue_runner.run_queue()
     assert summary["failed"] == 1
     assert called == []
+
+
+# ---------- AR-003: effective configuration validation ----------
+
+
+def _capture_runner(monkeypatch, called):
+    def fake(project, cfg, manifest=None):
+        called.append(project["name"])
+        return True
+    monkeypatch.setattr(queue_runner, "RUNNER_FN", fake)
+
+
+@pytest.mark.parametrize("bad", [0, "", [], False, 5, "abc", [1, 2], ("t",), 3.5])
+def test_run_project_invalid_override_type_rejected_before_runner(monkeypatch, tmp_path, bad):
+    """AR-003: every non-dict, non-None config_overrides value - falsey AND
+    truthy - must be an explicit per-project failure naming the argument,
+    and the runner must never be invoked.  Baseline: falsey values were
+    silently coerced to {} by ``or {}`` and the project ran 'ok'."""
+    proj = _make_project(tmp_path, "badoverrides", 1, config_overrides=bad)
+    _patch_loaders(monkeypatch, [proj])
+    called = []
+    _capture_runner(monkeypatch, called)
+    summary = queue_runner.run_queue()
+    assert summary["failed"] == 1
+    assert summary["succeeded"] == 0
+    entry = summary["projects"][0]
+    assert entry["status"] == "failed"
+    assert entry["ok"] is False
+    assert "config_overrides" in entry["error"]
+    assert type(bad).__name__ in entry["error"]
+    assert called == []
+
+
+def test_run_project_invalid_effective_config_rejected_before_runner(monkeypatch, tmp_path):
+    """AR-003: an override that produces an invalid effective configuration
+    must fail the project explicitly BEFORE any runner invocation, with the
+    invalid field named in the structured error.  Baseline: the runner was
+    invoked with the invalid merged configuration."""
+    proj = _make_project(tmp_path, "badcfg", 1,
+                         config_overrides={"state_file": ""})
+    _patch_loaders(monkeypatch, [proj])
+    called = []
+    _capture_runner(monkeypatch, called)
+    summary = queue_runner.run_queue()
+    assert summary["failed"] == 1
+    entry = summary["projects"][0]
+    assert entry["status"] == "failed"
+    assert entry["ok"] is False
+    assert "invalid harness config" in entry["error"]
+    assert "state_file" in entry["error"]
+    assert called == []
+
+
+def test_run_project_cross_field_merge_invalid_rejected(monkeypatch, tmp_path):
+    """AR-003 cross-field case: midstream_pause_c=70 is a fine number in
+    isolation and the base midstream_resume_c=74 is fine, but the EFFECTIVE
+    merged configuration violates the thermal hysteresis invariant.
+    Validation must operate on the merged configuration, not on override
+    values in isolation.  Baseline: the runner was invoked."""
+    proj = _make_project(tmp_path, "crossfield", 1,
+                         config_overrides={"thermal": {"midstream_pause_c": 70}})
+    _patch_loaders(monkeypatch, [proj])
+    called = []
+    _capture_runner(monkeypatch, called)
+    summary = queue_runner.run_queue()
+    assert summary["failed"] == 1
+    entry = summary["projects"][0]
+    assert entry["status"] == "failed"
+    assert "midstream_pause_c" in entry["error"]
+    assert "midstream_resume_c" in entry["error"]
+    assert called == []
+
+
+@pytest.mark.parametrize("mode", ["absent", "none", "empty"])
+def test_run_project_no_override_forms_reach_runner_with_base_config(monkeypatch, tmp_path, mode):
+    """AR-003 contract characterization: absent, explicit None and {}
+    overrides all mean 'no overrides' - the runner receives an independent
+    deep copy of the base configuration and the project succeeds."""
+    proj = _make_project(tmp_path, "noov_" + mode, 1)
+    if mode == "none":
+        proj["config_overrides"] = None
+    elif mode == "empty":
+        proj["config_overrides"] = {}
+    else:  # "absent": explicitly remove the key so absent, explicit None
+        # and {} are genuinely distinct test inputs regardless of how the
+        # project helper builds it.
+        proj.pop("config_overrides", None)
+    assert ("config_overrides" in proj) == (mode != "absent")
+    base = _patch_loaders(monkeypatch, [proj])
+    seen = {}
+
+    def fake(project, cfg, manifest=None):
+        seen["cfg"] = cfg
+        return True
+
+    monkeypatch.setattr(queue_runner, "RUNNER_FN", fake)
+    summary = queue_runner.run_queue()
+    assert summary["succeeded"] == 1
+    assert summary["failed"] == 0
+    assert seen["cfg"] == base
+    assert seen["cfg"] is not base
+    # base configuration preservation
+    assert base == config.DEFAULT_CONFIG
+
+
+def test_run_queue_invalid_config_project_does_not_block_valid_projects(monkeypatch, tmp_path):
+    """AR-003 failure containment: a per-project configuration failure must
+    not prevent an independent valid project from executing, and the
+    structured result must carry the actionable diagnostic.  Baseline: both
+    projects 'succeeded' (the invalid configuration reached the runner)."""
+    bad = _make_project(tmp_path, "badcfg", 1,
+                        config_overrides={"state_file": ""})
+    good = _make_project(tmp_path, "goodcfg", 2)
+    _patch_loaders(monkeypatch, [bad, good])
+    called = []
+    _capture_runner(monkeypatch, called)
+    summary = queue_runner.run_queue()
+    assert summary["succeeded"] == 1
+    assert summary["failed"] == 1
+    bad_entry = summary["projects"][0]
+    assert bad_entry["name"] == "badcfg"
+    assert bad_entry["status"] == "failed"
+    assert "invalid harness config" in bad_entry["error"]
+    assert "state_file" in bad_entry["error"]
+    assert called == ["goodcfg"]
 
 
 def test_run_queue_prints_summary(capsys, monkeypatch, tmp_path):
