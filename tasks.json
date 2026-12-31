@@ -2095,7 +2095,7 @@
     {
       "id": "T100",
       "title": "Run the full test suite on Linux in GitHub Actions",
-      "status": "pending",
+      "status": "done",
       "depends_on": ["T99"],
       "scope_files": [
         ".github/workflows/ci.yml",
@@ -2105,7 +2105,8 @@
       ],
       "spec_refs": [],
       "notes": "CI ticket (approved scope): new .github/workflows/ci.yml runs on push and pull_request on ubuntu-latest with a python-version matrix [3.11, 3.14]; actions/setup-python@v7 selects the matrix interpreter before venv creation so each leg demonstrably uses its specified Python; the job creates .venv (python -m venv .venv), installs the pinned pytest==9.2.0 (matching BASELINE.md), and runs .venv/bin/python -m pytest -q. Top-level permissions: contents: read only; no git identity is configured anywhere in the workflow. Manifest tail pin advanced T99 -> T100 in tests/test_ast_graph_and_user_memory.py test_manifest_validates (one line, per T98 precedent). Local verification with harness_config.json relocated (clean-checkout independence, not seeded from the example). Completion gate: status stays pending until a successful pushed GitHub Actions run proves both matrix legs green; CHANGELOG.md entry deferred to that point per approval.",
-      "verify_cmd": ".venv/bin/python -m pytest -q"
+      "verify_cmd": ".venv/bin/python -m pytest -q",
+      "result": "Implemented: .github/workflows/ci.yml - ubuntu-latest, Python 3.11/3.14 matrix (actions/setup-python@v7 before venv creation), pinned pytest==9.2.0, contents: read permissions, full-suite gate .venv/bin/python -m pytest -q. T100A corrective (commit 3a5bdfd): guide tests isolated from machine-local harness_config.json. Locally observed verification: full suite 2327 passed / 0 failed / 0 skipped, zero skips, run twice - pre-edit tree 100.94s and post-edit final tree 100.70s; config.validate_manifest clean before and after the bookkeeping edits; git diff --check clean. Owner-supplied evidence (accepted by owner and reviewing assistant; not independently re-verified here): GitHub Actions run #2 Success - Linux Python 3.11 and Python 3.14 legs green; clean checkout 2327 passed; configured environment 2327 passed."
     }
   ]
 }
