@@ -23,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 import config
 
@@ -77,6 +78,19 @@ def _default_runner(project, cfg=None, manifest=None):
 
     Runs ``[sys.executable, <repo>/harness.py, <project dir>]`` with
     ``cwd`` set to the project directory and returns the exit code.
+
+    Configuration handoff contract: ``cfg is None`` means no configuration
+    was supplied - the legacy argv (no ``--config``) is preserved for
+    direct callers.  Any dict (including ``{}``) is an explicitly
+    supplied effective configuration: it is written to a private
+    (mkstemp, mode 0600) temporary JSON file and handed to the child
+    through ``--config <path>`` so the harness cannot silently replace
+    it with an on-disk configuration source.  Any other non-None type
+    is unsupported and raises ``TypeError`` without launching the
+    subprocess.  Contents are never logged.  A write failure propagates
+    (the caller records the project failed); cleanup failures are
+    reported on stderr (temp path + error text only) and never mask the
+    child's outcome.
     """
     if isinstance(project, dict):
         project_path = os.path.expanduser(str(project.get("path", ".")))
@@ -85,10 +99,31 @@ def _default_runner(project, cfg=None, manifest=None):
     harness_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "harness.py"
     )
-    result = subprocess.run(
-        [sys.executable, harness_path, project_path], cwd=project_path
-    )
-    return result.returncode
+    argv = [sys.executable, harness_path, project_path]
+    if cfg is None:
+        result = subprocess.run(argv, cwd=project_path)
+        return result.returncode
+    if not isinstance(cfg, dict):
+        raise TypeError(
+            "cfg must be a dict or None, got %s" % type(cfg).__name__
+        )
+    fd, tmp_path = tempfile.mkstemp(prefix="harness_cfg_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(cfg, handle)
+        result = subprocess.run(
+            argv + ["--config", tmp_path], cwd=project_path
+        )
+        return result.returncode
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError as exc:
+            print(
+                f"[queue_runner] WARNING: temporary config cleanup failed "
+                f"for {tmp_path}: {exc}",
+                file=sys.stderr,
+            )
 
 
 RUNNER_FN = _default_runner

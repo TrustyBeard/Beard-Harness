@@ -3223,6 +3223,26 @@ def run_overnight_pass(cfg, repo_root, manifest_data, wt_dir):
                 cwd=wt_dir, timeout=cto)
 
 
+def _cli_config_path(argv):
+    """Explicit ``--config <path>`` value from ``argv``, or None when the
+    flag is absent (legacy on-disk resolution in main() then applies).
+
+    Raises ValueError when ``--config`` is present without a usable
+    value - a missing value, a flag token in value position, or an
+    empty/whitespace-only path: an explicitly supplied but malformed
+    config argument must fail loudly, never silently fall back to an
+    on-disk configuration source.
+    """
+    for i, tok in enumerate(argv):
+        if tok == "--config":
+            if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
+                raise ValueError("--config requires a path argument")
+            if not argv[i + 1].strip():
+                raise ValueError("--config requires a non-empty path argument")
+            return argv[i + 1]
+    return None
+
+
 def main(repo_root=None, config_path=None):
     repo_root = Path(repo_root) if repo_root else Path.cwd()
     # T68 (§18): --doctor runs before any config load - checking the config
@@ -3661,4 +3681,15 @@ def _read_snapshot_contents(wt_dir, rel_dir):
 
 
 if __name__ == "__main__":
-    main()
+    _argv = sys.argv[1:]
+    if "--doctor" in _argv or "--pre-release-audit" in _argv:
+        # Existing internal scans handle these one-shot modes before any
+        # config load; a config argument is irrelevant to them.
+        main()
+    else:
+        try:
+            _explicit_cfg = _cli_config_path(_argv)
+        except ValueError as _exc:
+            print(f"harness.py: {_exc}", file=sys.stderr)
+            raise SystemExit(2)
+        main(config_path=_explicit_cfg)

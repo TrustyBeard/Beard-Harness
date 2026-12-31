@@ -80,19 +80,121 @@ def test_default_runner_invokes_subprocess(monkeypatch):
         returncode = 0
 
     def fake_run(args, cwd=None, **kwargs):
-        calls.append((args, cwd))
+        transferred = None
+        if "--config" in args:
+            idx = args.index("--config")
+            transferred = json.loads(
+                Path(args[idx + 1]).read_text(encoding="utf-8"))
+        calls.append({"args": args, "cwd": cwd, "transferred": transferred})
         return FakeResult()
 
     monkeypatch.setattr(queue_runner.subprocess, "run", fake_run)
     rc = queue_runner._default_runner({"path": "/tmp/proj"}, cfg={"x": 1})
     assert rc == 0
     assert len(calls) == 1
-    args, cwd = calls[0]
+    call = calls[0]
     expected = os.path.join(
         os.path.dirname(os.path.abspath(queue_runner.__file__)), "harness.py"
     )
-    assert args == [sys.executable, expected, "/tmp/proj"]
-    assert cwd == "/tmp/proj"
+    args = call["args"]
+    assert args[:3] == [sys.executable, expected, "/tmp/proj"]
+    assert args[3] == "--config"
+    assert call["transferred"] == {"x": 1}
+    assert not os.path.exists(args[4])  # temp config cleaned up
+    assert call["cwd"] == "/tmp/proj"
+
+
+def test_default_runner_none_cfg_keeps_legacy_argv(monkeypatch):
+    calls = []
+
+    class FakeResult:
+        returncode = 0
+
+    monkeypatch.setattr(
+        queue_runner.subprocess,
+        "run",
+        lambda args, cwd=None, **kw: (calls.append(args), FakeResult())[1],
+    )
+    assert queue_runner._default_runner({"path": "/tmp/proj"}) == 0
+    expected = os.path.join(
+        os.path.dirname(os.path.abspath(queue_runner.__file__)), "harness.py"
+    )
+    assert calls[0] == [sys.executable, expected, "/tmp/proj"]
+
+
+def test_default_runner_empty_dict_cfg_transfers_explicitly(monkeypatch):
+    captured = {}
+
+    class FakeResult:
+        returncode = 0
+
+    def fake_run(args, cwd=None, **kwargs):
+        idx = args.index("--config")
+        captured["path"] = args[idx + 1]
+        captured["content"] = Path(args[idx + 1]).read_text(encoding="utf-8")
+        return FakeResult()
+
+    monkeypatch.setattr(queue_runner.subprocess, "run", fake_run)
+    assert queue_runner._default_runner({"path": "/tmp/proj"}, cfg={}) == 0
+    assert json.loads(captured["content"]) == {}
+    assert not os.path.exists(captured["path"])
+
+
+def test_default_runner_cleanup_failure_reports_without_masking(monkeypatch, capfd):
+    import os as _os
+
+    class FakeResult:
+        returncode = 0
+
+    captured = {}
+
+    def fake_run(args, cwd=None, **kwargs):
+        idx = args.index("--config")
+        captured["tmp_path"] = args[idx + 1]
+        return FakeResult()
+
+    monkeypatch.setattr(queue_runner.subprocess, "run", fake_run)
+    real_unlink = _os.unlink
+
+    def _boom(path):
+        raise OSError("busy")
+
+    monkeypatch.setattr(queue_runner.os, "unlink", _boom)
+    rc = queue_runner._default_runner({"path": "/tmp/proj"}, cfg={"x": 1})
+    err = capfd.readouterr().err
+    assert rc == 0  # the child outcome is never masked
+    assert "temporary config cleanup failed" in err
+    assert "busy" in err
+    # The deliberately retained temp file is still on disk (cleanup
+    # failed), and the test removes it again for hygiene.
+    assert _os.path.exists(captured["tmp_path"])
+    real_unlink(captured["tmp_path"])
+    assert not _os.path.exists(captured["tmp_path"])
+
+
+def test_default_runner_config_write_failure_propagates(monkeypatch):
+    def _boom(**kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr(queue_runner.tempfile, "mkstemp", _boom)
+    with pytest.raises(OSError):
+        queue_runner._default_runner({"path": "/tmp/proj"}, cfg={"x": 1})
+
+
+@pytest.mark.parametrize("bad_cfg", ["not-a-dict", 5, ["x"], True, ("t",)])
+def test_default_runner_unsupported_cfg_type_fails_explicitly(monkeypatch, bad_cfg):
+    # Only cfg is None selects legacy resolution; any other non-dict
+    # type must fail explicitly WITHOUT launching the subprocess.
+    launched = []
+
+    monkeypatch.setattr(
+        queue_runner.subprocess,
+        "run",
+        lambda args, cwd=None, **kw: launched.append(args),
+    )
+    with pytest.raises(TypeError):
+        queue_runner._default_runner({"path": "/tmp/proj"}, cfg=bad_cfg)
+    assert launched == []  # the subprocess must never launch
 
 
 def test_default_runner_returns_nonzero(monkeypatch):

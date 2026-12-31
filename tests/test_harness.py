@@ -865,3 +865,94 @@ def test_chat_completion_payload_unchanged_without_max_tokens(monkeypatch):
         payload = _json.loads(req.data)
         assert "max_tokens" not in payload
         assert set(payload) == {"model", "messages", "temperature", "top_p"}
+
+
+# ---------------------------------------------------------------------------
+# Configuration handoff CLI: --config explicit-path parsing + error contracts.
+# ---------------------------------------------------------------------------
+
+HARNESS_CLI = str(Path(harness.__file__).resolve())
+
+
+def test_cli_config_path_parses_explicit_value():
+    assert harness._cli_config_path([]) is None
+    assert harness._cli_config_path(["--doctor"]) is None
+    assert harness._cli_config_path(["--config", "/tmp/cfg.json"]) == "/tmp/cfg.json"
+    assert harness._cli_config_path(
+        ["--doctor", "--config", "/tmp/cfg.json"]) == "/tmp/cfg.json"
+
+
+def test_cli_config_path_rejects_missing_value():
+    with pytest.raises(ValueError):
+        harness._cli_config_path(["--config"])
+    with pytest.raises(ValueError):
+        harness._cli_config_path(["--config", "--doctor"])
+
+
+def test_cli_config_path_rejects_empty_and_whitespace_values():
+    # An explicitly supplied empty/whitespace-only path must never be
+    # treated as "absent" (which would trigger legacy disk resolution).
+    with pytest.raises(ValueError):
+        harness._cli_config_path(["--config", ""])
+    with pytest.raises(ValueError):
+        harness._cli_config_path(["--config", "   "])
+
+
+def test_cli_empty_config_path_never_falls_back_to_disk(tmp_path):
+    # A valid on-disk config is present; an explicitly supplied empty
+    # --config value must fail explicitly instead of silently using it.
+    import copy
+    import json as _json
+    cfg = copy.deepcopy(config.DEFAULT_CONFIG)
+    (tmp_path / "harness_config.json").write_text(
+        _json.dumps(cfg), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, HARNESS_CLI, "--config", ""],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode == 2
+    assert "--config requires" in result.stderr
+
+
+def test_cli_whitespace_config_path_fails_explicitly(tmp_path):
+    result = subprocess.run(
+        [sys.executable, HARNESS_CLI, "--config", "   "],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode == 2
+    assert "--config requires" in result.stderr
+
+
+def test_cli_missing_config_file_fails_explicitly(tmp_path):
+    result = subprocess.run(
+        [sys.executable, HARNESS_CLI, "--config", str(tmp_path / "nope.json")],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode != 0
+    assert "FileNotFoundError" in result.stderr or "No such file" in result.stderr
+
+
+def test_cli_config_without_value_fails_explicitly(tmp_path):
+    result = subprocess.run(
+        [sys.executable, HARNESS_CLI, "--config"],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode == 2
+    assert "--config requires a path" in result.stderr
+
+
+def test_cli_invalid_config_file_fails_explicitly(tmp_path):
+    import json as _json
+    bad = tmp_path / "bad_config.json"
+    bad.write_text(_json.dumps({"state_file": ""}), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, HARNESS_CLI, "--config", str(bad)],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode != 0
+    assert "invalid harness config" in result.stderr
+
+
+def test_cli_doctor_precedence_with_malformed_config_arg(tmp_path):
+    # --doctor keeps its pre-config-load precedence even when a malformed
+    # --config argument is present (existing supported CLI behavior).
+    result = subprocess.run(
+        [sys.executable, HARNESS_CLI, "--doctor", "--config"],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode in (0, 1)
+    assert "--config requires a path" not in result.stderr
