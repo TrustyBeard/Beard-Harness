@@ -1311,7 +1311,8 @@ def test_architect_expand_scope_rejects_bad_payloads():
         dashboard.architect_expand_scope({"target_path": "/tmp/x"})
 
 
-def test_architect_expand_scope_success(tmp_path, monkeypatch):
+def test_architect_expand_scope_success(tmp_path,
+                                        monkeypatch, hermetic_config):
     captured = {}
 
     def _fake_expand(target, ideas, chat, run_cmd=None):
@@ -1330,7 +1331,9 @@ def test_architect_expand_scope_success(tmp_path, monkeypatch):
     assert captured["chat_reply"] == "chat-reply"
 
 
-def test_architect_expand_scope_feature_ideas_alias(tmp_path, monkeypatch):
+def test_architect_expand_scope_feature_ideas_alias(tmp_path,
+                                                    monkeypatch,
+                                                    hermetic_config):
     captured = {}
     monkeypatch.setattr(ac, "expand_architecture_scope",
                         lambda target, ideas, chat, run_cmd=None:

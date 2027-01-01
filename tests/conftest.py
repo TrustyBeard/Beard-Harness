@@ -45,3 +45,19 @@ def _hermetic_thermal_guard(monkeypatch):
         return
     monkeypatch.setattr(dashboard, "thermal_guard", lambda cfg: None,
                         raising=False)
+
+
+@pytest.fixture()
+def hermetic_config(tmp_path, monkeypatch):
+    """AR-004: real configuration resolution for operations whose
+    subject-under-test is not configuration provisioning.
+
+    A minimal valid configuration (``{}``: the authoritative loader
+    deep-merges it onto the documented defaults and validates it) is
+    written into an isolated temporary CWD, so the strict resolver runs
+    end-to-end against a real file through the supported CWD-relative
+    mechanism; machine-local configuration is never consulted. Tests
+    exercising missing/invalid configuration must not request this
+    fixture - their AR-004 failure semantics stay untouched."""
+    (tmp_path / "harness_config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)

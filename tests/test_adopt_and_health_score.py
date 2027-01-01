@@ -107,7 +107,9 @@ def _target(tmp_path, name="proj", extra_config=None):
 def srv(tmp_path):
     (tmp_path / "harness_config.json").write_text(
         json.dumps({"roles_mode": "manual"}), encoding="utf-8")
-    server = dashboard.create_server("127.0.0.1", 0, root=str(tmp_path))
+    server = dashboard.create_server(
+        "127.0.0.1", 0, root=str(tmp_path),
+        config_path=str(tmp_path / "harness_config.json"))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server, tmp_path

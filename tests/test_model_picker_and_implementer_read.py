@@ -333,7 +333,8 @@ def _chat_recorder(monkeypatch):
     return recorded
 
 
-def test_override_routes_chat_to_selected_endpoint(monkeypatch):
+def test_override_routes_chat_to_selected_endpoint(monkeypatch,
+                                                   hermetic_config):
     recorded = _chat_recorder(monkeypatch)
     reply = dashboard.architect_chat_send(
         [_msg("user", "idea")], model_override=dict(OVERRIDE))
@@ -344,7 +345,7 @@ def test_override_routes_chat_to_selected_endpoint(monkeypatch):
     assert recorded["temperature"] == 0.35
 
 
-def test_override_suppresses_studio_guide(monkeypatch):
+def test_override_suppresses_studio_guide(monkeypatch, hermetic_config):
     recorded = _chat_recorder(monkeypatch)
     monkeypatch.setattr(dashboard, "studio_guide_endpoint",
                         lambda cfg: {"url": "http://guide/v1/chat/completions",
@@ -366,7 +367,8 @@ def test_override_malformed_raises_value_error(monkeypatch):
                                           model_override=bad)
 
 
-def test_override_omitted_keeps_frozen_planner_path(monkeypatch):
+def test_override_omitted_keeps_frozen_planner_path(monkeypatch,
+                                                    hermetic_config):
     recorded = {}
 
     def fake_chat(url, model, messages, temperature=None, timeout=None, **kw):
@@ -408,7 +410,8 @@ def test_chat_route_override_passthrough(base_url, monkeypatch):
     assert recorded["model"] == OVERRIDE["model"]
 
 
-def test_chat_send_with_role_override_passthrough(monkeypatch):
+def test_chat_send_with_role_override_passthrough(monkeypatch,
+                                                  hermetic_config):
     recorded = _chat_recorder(monkeypatch)
     reply = dashboard._chat_send_with_role(
         [_msg("user", "idea")], None, None, dict(OVERRIDE))

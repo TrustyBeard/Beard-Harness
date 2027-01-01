@@ -6,6 +6,7 @@ One newest-first entry per completed ticket, maintained automatically under '## 
 
 ## [Unreleased]
 
+- AR-004A — Clean-checkout test isolation: remove machine-local configuration dependencies from 17 existing tests through isolated real configuration resolution and explicit server fixture provisioning; preserve all assertions, including HTTP 423 write-guard verification; 2479 tests passed in a clean checkout.
 - AR-004 — Dashboard configuration fallback integrity: classified config resolution (ok/missing/malformed/unreadable/invalid/error) with config.load_config remaining the validity authority; retired the silent _load_config_file/_default_config concealment; required operations fail with actionable ConfigError diagnostics and dependent nonexecution; restricted-mode recovery binding on documented loopback constants; /api/state and /api/roles re-resolve per request; status banner surfaces the diagnostic
 - T100 — Run the full test suite on Linux in GitHub Actions (3.11/3.14 matrix, pinned pytest==9.2.0, read-only permissions); T100A corrective: isolate guide tests from machine-local harness_config.json
 - T99 — test-suite hermeticity: repo-local git identity in fixtures + ensure_server seam stub in chat tests (runs without user git config or engine dir)

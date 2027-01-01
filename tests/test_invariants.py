@@ -418,7 +418,8 @@ def test_architect_compile_routes_through_continuation_seam():
     assert "prepare_target" in cont_src
 
 
-def test_architect_compile_never_calls_compile_project_directly(monkeypatch):
+def test_architect_compile_never_calls_compile_project_directly(monkeypatch,
+                                                                hermetic_config):
     """§6.3 behavioral: with both seams available the routing recorder sees
     the continuation only."""
     import architect_compiler as ac

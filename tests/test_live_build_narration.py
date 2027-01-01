@@ -514,7 +514,8 @@ def test_context_block_sanitizes_machine_facts(tmp_path):
     assert "Bob" not in block
 
 
-def test_chat_send_none_target_prompt_has_no_block(monkeypatch):
+def test_chat_send_none_target_prompt_has_no_block(monkeypatch,
+                                                   hermetic_config):
     captured = _capture_system_prompt(monkeypatch)
     dashboard.architect_chat_send(
         [{"role": "user", "content": "hi"}],
@@ -524,7 +525,8 @@ def test_chat_send_none_target_prompt_has_no_block(monkeypatch):
     assert "<user_profile>" not in sys_prompt
 
 
-def test_chat_send_active_target_injects_block(monkeypatch, tmp_path):
+def test_chat_send_active_target_injects_block(monkeypatch,
+                                               tmp_path, hermetic_config):
     captured = _capture_system_prompt(monkeypatch)
     target = _active_target(tmp_path)
     dashboard.architect_chat_send(
@@ -534,7 +536,8 @@ def test_chat_send_active_target_injects_block(monkeypatch, tmp_path):
     assert "<live_build_status>" in sys_prompt
 
 
-def test_chat_send_block_helper_never_raises(monkeypatch, tmp_path):
+def test_chat_send_block_helper_never_raises(monkeypatch,
+                                             tmp_path, hermetic_config):
     captured = _capture_system_prompt(monkeypatch)
     target = _active_target(tmp_path)
 
@@ -549,7 +552,8 @@ def test_chat_send_block_helper_never_raises(monkeypatch, tmp_path):
     assert "<live_build_status>" not in sys_prompt
 
 
-def test_chat_send_missing_target_no_block(monkeypatch, tmp_path):
+def test_chat_send_missing_target_no_block(monkeypatch,
+                                           tmp_path, hermetic_config):
     captured = _capture_system_prompt(monkeypatch)
     dashboard.architect_chat_send(
         [{"role": "user", "content": "hi"}],

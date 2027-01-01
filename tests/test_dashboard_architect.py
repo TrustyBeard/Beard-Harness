@@ -132,7 +132,8 @@ def test_compile_ok(monkeypatch, base_url, tmp_path):
     assert isinstance(recorded["cfg"], dict) and recorded["cfg"]
 
 
-def test_compile_result_surfaces_worktree_backup_branch(monkeypatch):
+def test_compile_result_surfaces_worktree_backup_branch(monkeypatch,
+                                                        hermetic_config):
     # architect_compile must normalize a continuation dict so callers/JS
     # get backup_dir, worktree_path and branch (even if the compiler
     # only returned target/mode).

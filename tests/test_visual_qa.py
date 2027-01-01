@@ -551,7 +551,9 @@ def _post(url, payload):
 def vqa_server(tmp_path):
     (tmp_path / "tasks.json").write_text(
         json.dumps({"tickets": []}), encoding="utf-8")
-    srv = dashboard.create_server("127.0.0.1", 0, root=str(tmp_path))
+    srv = dashboard.create_server("127.0.0.1", 0,
+                                  cfg=copy.deepcopy(config.DEFAULT_CONFIG),
+                                  root=str(tmp_path))
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:

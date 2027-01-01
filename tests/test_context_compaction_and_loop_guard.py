@@ -384,7 +384,8 @@ def test_compact_empty_and_system_only():
 # ---------- B: dashboard.architect_chat_send wiring -------------------------
 
 def test_chat_send_compacts_big_transcript_before_dispatch(monkeypatch,
-                                                           capsys):
+                                                           capsys,
+                                                           hermetic_config):
     rec = _ChatRecorder()
     monkeypatch.setattr(dashboard, "_planner_chat_completion", rec)
     monkeypatch.setattr(dashboard, "studio_guide_endpoint", lambda cfg: None)
@@ -413,7 +414,9 @@ def test_chat_send_compacts_big_transcript_before_dispatch(monkeypatch,
     assert events == [COMPACT_DOMAIN]
 
 
-def test_chat_send_small_transcript_stays_byte_identical(monkeypatch, capsys):
+def test_chat_send_small_transcript_stays_byte_identical(monkeypatch,
+                                                         capsys,
+                                                         hermetic_config):
     rec = _ChatRecorder()
     monkeypatch.setattr(dashboard, "_planner_chat_completion", rec)
     monkeypatch.setattr(dashboard, "studio_guide_endpoint", lambda cfg: None)

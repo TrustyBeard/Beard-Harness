@@ -9,6 +9,7 @@ the dashboard 423 + pop-up warning-modal contract, and the default runner
 command shape. The nested-pytest runner seam is always injected; no test
 spawns a real subprocess pytest. Loopback HTTP only; no real sleeps.
 """
+import copy
 import inspect
 import json
 import shutil
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import config
 import dashboard
 import write_guard
 
@@ -288,7 +290,9 @@ def blocked_server(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard, "rollback_last_merge", boom)
     monkeypatch.setattr(dashboard, "architect_compile", boom)
     monkeypatch.setattr(dashboard, "architect_custom_architecture", boom)
-    srv = dashboard.create_server("127.0.0.1", 0, root=str(tmp_path))
+    srv = dashboard.create_server("127.0.0.1", 0,
+                                  cfg=copy.deepcopy(config.DEFAULT_CONFIG),
+                                  root=str(tmp_path))
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
