@@ -1342,15 +1342,19 @@ def test_architect_expand_scope_feature_ideas_alias(tmp_path, monkeypatch):
     assert captured["ideas"] == "alias ideas"
 
 
-def test_architect_expand_scope_config_fallback(tmp_path, monkeypatch):
+def test_architect_expand_scope_config_failure_blocks(tmp_path, monkeypatch):
     def _boom(path=None):
-        raise RuntimeError("config unreadable")
-    monkeypatch.setattr(dashboard, "_load_config_file", _boom)
+        raise dashboard.ConfigError(dashboard.CONFIG_ERROR,
+                                    "config unreadable")
+    monkeypatch.setattr(dashboard, "_require_config", _boom)
     monkeypatch.setattr(ac, "expand_architecture_scope",
                         lambda target, ideas, chat, run_cmd=None: {"ok": True})
-    res = dashboard.architect_expand_scope(
-        {"target_path": str(tmp_path), "ideas": "x"})
-    assert res["ok"] is True  # _load_config_file raised -> _default_config()
+    # AR-004 (O-3): the retired concealment expectation (the loader
+    # raising -> _default_config() -> ok True) is replaced by an
+    # actionable block before any compiler side effect.
+    with pytest.raises(dashboard.ConfigError):
+        dashboard.architect_expand_scope(
+            {"target_path": str(tmp_path), "ideas": "x"})
 
 
 # --------------------------------------------------------------------------

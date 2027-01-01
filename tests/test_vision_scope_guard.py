@@ -94,7 +94,7 @@ def _git_repo(tmp_path, extra_files=None):
 def _record_chat(monkeypatch, reply="reply"):
     """Patch the chat seams; the fake completion always returns ``reply``."""
     recorded = {}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
 
     def fake_completion(cfg, messages, role=None):
@@ -598,7 +598,7 @@ def test_expand_seam_passes_force_override(monkeypatch, tmp_path):
         return {"ok": True}
 
     monkeypatch.setattr(ac, "expand_architecture_scope", fake_expand)
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     dashboard.architect_expand_scope(
         {"target_path": str(tmp_path), "ideas": "x", "force_override": True})
@@ -608,10 +608,10 @@ def test_expand_seam_passes_force_override(monkeypatch, tmp_path):
 def test_expand_route_passes_scope_blocked_dict(monkeypatch, base_url,
                                                 tmp_path):
     monkeypatch.setattr(dashboard, "architect_expand_scope",
-                        lambda payload: {"ok": False, "scope_blocked": True,
-                                         "warning": "w",
-                                         "lean_alternative": "l",
-                                         "requires_override": True})
+                        lambda payload, cfg=None: {"ok": False, "scope_blocked": True,
+                                                   "warning": "w",
+                                                   "lean_alternative": "l",
+                                                   "requires_override": True})
     status, body = _request("POST", base_url + "/api/architect/expand-scope",
                             {"target_path": str(tmp_path), "ideas": "x"})
     assert status == 200 and body["scope_blocked"] is True

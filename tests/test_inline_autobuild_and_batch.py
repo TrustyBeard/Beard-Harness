@@ -104,7 +104,7 @@ def _js_region(script, start_marker, end_marker):
 
 def _scripted_reply(monkeypatch, reply_text):
     """Patch both chat seams (T30/T47 precedent) with a fixed reply."""
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     monkeypatch.setattr(
         dashboard, "_planner_chat_completion",
@@ -322,11 +322,11 @@ def test_auto_build_absent_without_spec_marker(monkeypatch, base_url,
 
 def test_auto_build_attaches_to_dict_reply_branch(monkeypatch, base_url,
                                                   tmp_path):
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     monkeypatch.setattr(
         dashboard, "_chat_send_with_role",
-        lambda messages, role, target_path:
+        lambda messages, role, target_path, cfg=None:
             {"reply": SPEC_REPLY, "role": "architect"})
     status, body = _request("POST", base_url + "/api/architect/chat",
                             {"messages": [{"role": "user",

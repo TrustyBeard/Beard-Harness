@@ -10,6 +10,14 @@ let queuePaths = [];
 let dragName = null;
 let lastState = null;
 let currentLang = "en";
+// AR-004: operation-outcome layers kept distinct from execution state.
+let visualQaRefusal = null;      // retained GUI-Tester launch refusal
+let visualQaPollGen = 0;         // invalidates outstanding state polls
+let lastConfigStatus = null;     // authoritative configuration status
+let rolesCatalogLoaded = false;  // a successful catalog load happened
+let chatRoleEstablished = false; // the user established a selection
+let chatRoleTracked = false;     // the change listener is attached
+const CHAT_ROLE_UNAVAILABLE = "__unavailable__"; // lost established selection
 
 // §17.3: built-in localization core (en/de/es). I18N is embedded from
 // dashboard.I18N_CATALOG; every data-i18n / data-i18n-ph attribute below
@@ -162,6 +170,20 @@ async function loadState() {
     const resp = await fetch("/api/state");
     const data = await resp.json();
     lastState = data;
+    // AR-004: model-selection availability follows the authoritative
+    // configuration status - deterioration disables the retained catalog,
+    // a not-ok -> ok recovery transition repopulates it automatically,
+    // and a failed catalog load is retried while the config is healthy.
+    const cfgStatus = data.config_status
+      || (data.config_error ? "error" : "ok");
+    if (cfgStatus !== "ok") {
+      setRolesUnavailable();
+    } else if (lastConfigStatus && lastConfigStatus !== "ok") {
+      loadRoles();
+    } else if (!rolesCatalogLoaded) {
+      loadRoles();
+    }
+    lastConfigStatus = cfgStatus;
     const gpu = data.gpu || {};
     const thermalPaused = !!(data.runtime && data.runtime.thermal_paused);
     const cfg = data.config || {};
@@ -202,10 +224,14 @@ async function loadState() {
         "<div class=\"kpi-sub\">Plans and reviews</div>" +
       "</div>";
 
+    // AR-004: a failed configuration resolution replaces the running
+    // banner with the actionable diagnostic (config is null then).
     document.getElementById("status-banner").textContent =
-      "Running - " + doneCount + " of " + tasks.length + " tasks done - " +
-      (cutoff ? "stops at " + cutoff : "no stop time") +
-      (gpu.available ? " - Graphics " + gpu.temperature_c + "C" : "");
+      data.config_error
+        ? "Configuration problem - " + data.config_error
+        : "Running - " + doneCount + " of " + tasks.length + " tasks done - " +
+          (cutoff ? "stops at " + cutoff : "no stop time") +
+          (gpu.available ? " - Graphics " + gpu.temperature_c + "C" : "");
 
     renderTickets(tasks);
     renderQueue(data.queue || []);
@@ -557,11 +583,41 @@ async function checkRepoHygiene() {
   }
 }
 
+function setRolesUnavailable() {
+  // AR-004: the retained catalog stays visible but the select is
+  // disabled - availability follows the configuration, not the catalog.
+  const sel = document.getElementById("chat-role");
+  if (sel) sel.disabled = true;
+}
+
+function setRolesAvailable() {
+  const sel = document.getElementById("chat-role");
+  if (sel) sel.disabled = false;
+}
+
 async function loadRoles() {
+  const sel = document.getElementById("chat-role");
+  if (!sel) return;
+  if (!chatRoleTracked) {
+    chatRoleTracked = true;
+    sel.addEventListener("change", function () {
+      chatRoleEstablished = true;
+    });
+  }
   try {
     const resp = await fetch("/api/roles");
     const data = await resp.json();
-    const sel = document.getElementById("chat-role");
+    if (resp.ok === false || !data || !data.roles) {
+      // AR-004: a failed catalog load never empties the select - it marks
+      // the retained catalog unavailable instead (fail closed), and it
+      // invalidates catalog freshness so the next healthy configuration
+      // poll retries the request (final bounded lifecycle correction).
+      rolesCatalogLoaded = false;
+      setRolesUnavailable();
+      return;
+    }
+    const prevValue = sel.value;
+    const hadOptions = sel.options.length > 0;
     let html = "";
     (data.roles || []).forEach(function (r) {
       html += "<option value=\"" + esc(r.role) + "\">" + esc(roleLabel(r.role)) +
@@ -577,8 +633,8 @@ async function loadRoles() {
     let discoveredHtml = "";
     discovered.forEach(function (m) {
       if (!m || !m.url || !m.model_id) return;
-      discoveredHtml += "<option value=\"discovered::\"" + esc(m.model_id) +
-        "\" data-url=\"" + esc(m.url) + \">\"" + esc(m.model_id) +
+      discoveredHtml += "<option value=\"discovered::" + esc(m.model_id) +
+        "\" data-url=\"" + esc(m.url) + "\">" + esc(m.model_id) +
         " - " + esc(m.engine || "local") + "</option>";
     });
     if (discoveredHtml) {
@@ -586,8 +642,42 @@ async function loadRoles() {
         "</optgroup>";
     }
     sel.innerHTML = html;
+    // AR-004: restore the established selection intent - a configured
+    // role value or an explicit discovered::<id> selection - by exact
+    // match; a different model is never silently substituted.
+    let restored = false;
+    if (prevValue) {
+      for (let i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === prevValue) {
+          sel.selectedIndex = i;
+          restored = true;
+          break;
+        }
+      }
+    }
+    if (!restored && prevValue && hadOptions && chatRoleEstablished) {
+      // The established selection is no longer available: communicate
+      // the condition and require an explicit replacement selection -
+      // the initial default may fall back freely, an established one
+      // may not.
+      const ph = document.createElement("option");
+      ph.value = CHAT_ROLE_UNAVAILABLE;
+      ph.textContent = "The previously selected model (" + prevValue +
+        ") is no longer available - choose a model";
+      sel.insertBefore(ph, sel.options[0] || null);
+      sel.value = CHAT_ROLE_UNAVAILABLE;
+    }
+    rolesCatalogLoaded = true;
+    // AR-004: an outstanding catalog response must not re-enable
+    // selection against a newer invalid configuration state.
+    if (!lastConfigStatus || lastConfigStatus === "ok") setRolesAvailable();
   } catch (e) {
-    // keep the default planner routing when the catalog is unavailable
+    // AR-004: fail closed - keep the retained options but mark them
+    // unavailable; the authoritative config status in loadState drives
+    // recovery. Freshness is invalidated too, so a healthy poll retries
+    // the failed request (final bounded lifecycle correction).
+    rolesCatalogLoaded = false;
+    setRolesUnavailable();
   }
 }
 
@@ -733,10 +823,60 @@ function submitQueueOrder(runNow) {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(body)
-  }).then(function (resp) { return resp.json(); })
-    .then(function () { loadState(); })
+  }).then(function (resp) {
+    return resp.json().then(function (data) {
+      return {ok: resp.ok, status: resp.status, data: data};
+    });
+  })
+    .then(function (result) {
+      const data = result.data;
+      // AR-004: a blocked runner launch is an operation outcome - the
+      // actionable warning is presented in the queue pane next to the
+      // runner controls (#runner-output), so its visibility never
+      // depends on the collapsible Advanced section being expanded.
+      // The element is dedicated to runner outcomes: no polling or
+      // ordinary queue render path touches it, so a refusal remains
+      // visible through polls and ordinary queue edits until the next
+      // runner-related result. No module-level mirror exists - the DOM
+      // outcome element is the single source of the warning.
+      const out = document.getElementById("runner-output");
+      if (data && data.runner_started === false && data.runner_warning) {
+        if (out) out.innerHTML = "<span class=\"err-text\">" +
+          esc(data.runner_warning) + "</span>";
+      } else if (runNow) {
+        // Supersede requires BOTH HTTP-level and application-level
+        // success under the frozen contract (200 + ok:true, and never a
+        // refusal-shaped body); an unexpected or malformed response
+        // communicates its actual outcome instead of silently clearing
+        // a retained refusal.
+        if (result.ok && data && data.ok === true &&
+            data.runner_started !== false) {
+          // The frozen healthy body carries no runner_started field,
+          // so a successful request never claims that execution is
+          // running - the retained outcome is simply cleared.
+          if (out && out.textContent) out.textContent = "";
+        } else {
+          if (out) out.innerHTML = "<span class=\"err-text\">" +
+            esc((data && data.error) ||
+                (result.ok
+                  ? "the queue runner request returned an unexpected response"
+                  : "the queue runner request failed (HTTP " + result.status +
+                    ")")) + "</span>";
+        }
+      }
+      loadState();
+    })
     .catch(function (e) {
-      document.getElementById("runtime-output").textContent = String(e);
+      // A transport failure of a runner request is a runner outcome in
+      // the queue pane; an ordinary reorder failure stays a runtime
+      // diagnostic in its existing location.
+      if (runNow) {
+        const out = document.getElementById("runner-output");
+        if (out) out.innerHTML = "<span class=\"err-text\">" +
+          esc("the queue runner request failed: " + String(e)) + "</span>";
+      } else {
+        document.getElementById("runtime-output").textContent = String(e);
+      }
     });
 }
 
@@ -1151,6 +1291,17 @@ async function sendChat() {
   btn.disabled = true;
   if (thinking) thinking.style.display = "block";
   const roleSel = document.getElementById("chat-role");
+  // AR-004: an established selection that is no longer available requires
+  // an explicit replacement - sending is blocked with a communicated
+  // condition instead of silently substituting a different model.
+  if (roleSel && roleSel.value === CHAT_ROLE_UNAVAILABLE) {
+    chatHistory.push({role: "assistant", content: "The previously selected model is no longer available - choose a model in the Helper selection before sending."});
+    renderChat();
+    btn.disabled = false;
+    if (thinking) thinking.style.display = "none";
+    input.focus();
+    return;
+  }
   const body = {messages: chatHistory};
   // T94 (§44): a Discovered Models selection routes through an explicit
   // model_override endpoint instead of the configured role.
@@ -1547,6 +1698,10 @@ function dismissWriteGuard() {
 
 function renderVisualQaState(state) {
   if (!state) return;
+  // AR-004: a retained operation refusal is not execution state - no
+  // state render (including an outstanding in-flight response) may
+  // overwrite it.
+  if (visualQaRefusal) return;
   const status = document.getElementById('visual-qa-status');
   const caption = document.getElementById('visual-qa-caption');
   const shot = document.getElementById('visual-qa-screenshot');
@@ -1573,9 +1728,13 @@ function renderVisualQaState(state) {
 }
 
 async function pollVisualQaState() {
+  const gen = visualQaPollGen;
   try {
     const resp = await fetch('/api/visual-qa/state');
     const state = await resp.json();
+    // AR-004: discard outstanding responses that predate a newer
+    // refusal or run attempt.
+    if (gen !== visualQaPollGen || visualQaRefusal) return;
     renderVisualQaState(state);
     if (!state.running && visualQaTimer) {
       clearInterval(visualQaTimer);
@@ -1586,6 +1745,10 @@ async function pollVisualQaState() {
 
 async function runVisualQa() {
   const status = document.getElementById('visual-qa-status');
+  // AR-004: a new attempt dismisses a retained refusal; the generation
+  // counter invalidates any outstanding state poll.
+  visualQaRefusal = null;
+  visualQaPollGen++;
   if (status) status.textContent = 'Starting the live walkthrough...';
   try {
     const resp = await fetch('/api/visual-qa/run', {
@@ -1597,8 +1760,24 @@ async function runVisualQa() {
     if (data && data.write_guard_blocked) {
       showWriteGuardModal(data.error || 'The built-in safety tests did not pass, so nothing was saved.');
     }
+    // AR-004: distinguish execution state from operation outcome - a
+    // refused launch is an outcome retained until dismissal or a
+    // subsequent operation. No execution exists to poll, so the poll
+    // loop must never start: idle state rendering would erase the
+    // refusal (browser acceptance defect 1).
+    if (resp.ok === false) {
+      visualQaRefusal = 'The live test could not start: ' +
+        String((data && data.error) ||
+          ('the server refused the request (HTTP ' + resp.status + ')'));
+      if (status) status.textContent = visualQaRefusal;
+      if (visualQaTimer) { clearInterval(visualQaTimer); visualQaTimer = null; }
+      return;
+    }
   } catch (e) {
-    if (status) status.textContent = 'The live test could not start: ' + String(e);
+    visualQaRefusal = 'The live test could not start: ' + String(e);
+    if (status) status.textContent = visualQaRefusal;
+    if (visualQaTimer) { clearInterval(visualQaTimer); visualQaTimer = null; }
+    return;
   }
   if (visualQaTimer) clearInterval(visualQaTimer);
   visualQaTimer = setInterval(pollVisualQaState, 1000);
@@ -1607,6 +1786,13 @@ async function runVisualQa() {
 
 async function stopVisualQa() {
   const status = document.getElementById('visual-qa-status');
+  // AR-004 (final bounded lifecycle correction): a refused launch is an
+  // operation outcome, not proof that no execution exists - a retained
+  // refusal must never prevent the independent Stop request from
+  // reaching the server. Dismissal keeps the asynchronous response
+  // protections: the generation bump invalidates outstanding polls.
+  const gen = ++visualQaPollGen;
+  visualQaRefusal = null;
   if (status) status.textContent = 'Stopping after the current step...';
   try {
     await fetch('/api/visual-qa/stop', {
@@ -1614,7 +1800,45 @@ async function stopVisualQa() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({})
     });
-  } catch (e) { /* the poll loop will surface the final state */ }
+  } catch (e) { /* reconciled against the authoritative state below */ }
+  // AR-004 (unified outcome reconciliation): every Stop - regardless
+  // of whether a launch refusal was previously retained - reconciles
+  // its outcome against the authoritative persisted state. No active
+  // polling loop is assumed to exist (a repeated Stop while idle has
+  // none), and a refusal is never treated as execution-state evidence:
+  // a refused launch may have masked a live execution, so the state
+  // read is the single source of truth for any claim.
+  try {
+    const resp = await fetch('/api/visual-qa/state');
+    const state = await resp.json();
+    if (gen !== visualQaPollGen) return;  // superseded by a newer operation
+    // An execution-state claim requires HTTP success AND an explicit
+    // boolean state.running; absent or malformed evidence is never a
+    // not-running proof (review finding: evidence validity).
+    if (!resp.ok || !state || typeof state.running !== "boolean") {
+      throw new Error("execution-state evidence unavailable");
+    }
+    if (state.running === true) {
+      // authoritative evidence: an execution exists - surface the live
+      // state and resume polling so the stop outcome is presented.
+      if (!visualQaTimer) {
+        visualQaTimer = setInterval(pollVisualQaState, 1000);
+      }
+      renderVisualQaState(state);
+    } else if (status && state.running === false) {
+      // Only the explicit boolean false establishes the not-running
+      // outcome (every other shape was rejected above) - the claim is
+      // grounded in the persisted state, not in the retained refusal.
+      status.textContent = 'No walkthrough is running.';
+    }
+  } catch (e) {
+    // An unsuccessful, malformed or unreachable state response leaves
+    // execution state unconfirmed - surfaced as such, never as a false
+    // absence claim and never as an indefinite stopping claim. The
+    // generation guard keeps a superseded operation from writing.
+    if (gen !== visualQaPollGen) return;
+    if (status) status.textContent = 'Execution state unconfirmed - the walkthrough state could not be verified.';
+  }
 }
 
 function copyVisualQaPrompt() {

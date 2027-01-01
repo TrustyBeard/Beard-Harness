@@ -35,8 +35,11 @@ def _fake_gpu_fail(cmd, timeout=None):
 
 @pytest.fixture
 def running_server(tmp_path):
+    # AR-004: an injected configuration meets the same authority as a
+    # file - dashboard.port must be a real port - so the ephemeral bind
+    # comes from the explicit port=0 argument below, not from the cfg.
     cfg = {
-        "dashboard": {"host": "127.0.0.1", "port": 0},
+        "dashboard": {"host": "127.0.0.1"},
         "state_file": ".harness_state.json",
     }
     (tmp_path / "tasks.json").write_text(json.dumps({
@@ -83,7 +86,9 @@ def running_server(tmp_path):
 
 @pytest.fixture
 def empty_server(tmp_path):
-    cfg = {"dashboard": {"host": "127.0.0.1", "port": 0},
+    # AR-004: dashboard.port inside an injected configuration must be a
+    # real port - the ephemeral bind stays in the explicit port=0 below.
+    cfg = {"dashboard": {"host": "127.0.0.1"},
            "state_file": ".harness_state.json"}
     server = dashboard.create_server(
         cfg, host="127.0.0.1", port=0, root=tmp_path, gpu_runner=_fake_gpu_fail
@@ -332,8 +337,10 @@ def test_build_state_enriches_tickets(tmp_path):
 
 
 def test_create_server_binds_port_zero(tmp_path):
+    # AR-004: the ephemeral bind stays in the explicit port=0 argument;
+    # dashboard.port inside an injected configuration must be a real port.
     server = dashboard.create_server(
-        {"dashboard": {"host": "127.0.0.1", "port": 0}},
+        {"dashboard": {"host": "127.0.0.1"}},
         host="127.0.0.1", port=0, root=tmp_path,
     )
     try:

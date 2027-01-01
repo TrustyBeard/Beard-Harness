@@ -169,7 +169,7 @@ def _recording_run_cmd(monkeypatch, repo, verify_rc=0,
 def _scripted_chat(monkeypatch, replies):
     """Patch the chat seam with scripted replies; record every call."""
     recorded = {"calls": 0, "messages": []}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
 
     def fake_completion(cfg, messages, role=None):

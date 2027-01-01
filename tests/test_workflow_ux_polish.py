@@ -446,7 +446,14 @@ def test_create_server_registers_atexit_cleanup(tmp_path, monkeypatch):
     srv = dashboard.create_server("127.0.0.1", 0, cfg={}, root=str(tmp_path))
     try:
         assert registered and registered[-1][0] is dashboard._atexit_cleanup
-        assert registered[-1][1] == ({},)
+        # AR-004 (D1): the injected {} is deep-merged onto the documented
+        # defaults before ownership, so the registered cleanup guard
+        # carries the merged effective configuration - equal to the
+        # defaults, but an owned snapshot rather than the module object.
+        registered_cfg = registered[-1][1][0]
+        assert isinstance(registered_cfg, dict)
+        assert registered_cfg == config.DEFAULT_CONFIG
+        assert registered_cfg is not config.DEFAULT_CONFIG
     finally:
         srv.server_close()
 

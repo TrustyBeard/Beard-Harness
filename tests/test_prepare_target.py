@@ -150,7 +150,7 @@ def test_architect_compile_expands_tilde(monkeypatch):
                 "written": ["ARCHITECTURE.md"], "errors": [], "merged": False}
 
     monkeypatch.setattr(ac, "compile_project_continuation", fake_continuation)
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     monkeypatch.setattr(
         os.path, "expanduser",

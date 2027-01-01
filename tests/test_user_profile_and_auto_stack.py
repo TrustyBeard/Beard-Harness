@@ -381,7 +381,7 @@ def test_infer_never_raises_and_is_deterministic(tmp_path, monkeypatch):
 def _scripted_chat(monkeypatch, replies):
     """Patch the chat seam with scripted replies; record every call."""
     recorded = {"calls": 0, "messages": []}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
 
     def fake_completion(cfg, messages, role=None):
@@ -568,7 +568,9 @@ def _request(port, method="GET", path="/", body=None):
 
 @pytest.fixture
 def profile_server(tmp_path):
-    cfg = {"dashboard": {"host": "127.0.0.1", "port": 0},
+    # AR-004: dashboard.port inside an injected configuration must be a
+    # real port - the ephemeral bind stays in the explicit port=0 below.
+    cfg = {"dashboard": {"host": "127.0.0.1"},
            "state_file": ".harness_state.json"}
     server = dashboard.create_server(
         cfg, host="127.0.0.1", port=0, root=tmp_path,

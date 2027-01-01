@@ -181,15 +181,15 @@ def test_expand_scope_route_shapes(base_url, monkeypatch):
     assert body.get("status") == 400
     # 200 happy path through the stubbed seam
     monkeypatch.setattr(dashboard, "architect_expand_scope",
-                        lambda payload: {"ok": True,
-                                         "written": ["ARCHITECTURE.md"],
-                                         "merged": True})
+                        lambda payload, cfg=None: {"ok": True,
+                                                   "written": ["ARCHITECTURE.md"],
+                                                   "merged": True})
     status, body = _request("POST", base_url + "/api/architect/expand-scope",
                             {"target_path": "/tmp/x", "ideas": "add dark mode"})
     assert status == 200
     assert body["ok"] is True
     # 423 on a write-guard refusal
-    def _blocked(payload):
+    def _blocked(payload, cfg=None):
         raise write_guard.WriteGuardError("gate failed")
     monkeypatch.setattr(dashboard, "architect_expand_scope", _blocked)
     status, body = _request("POST", base_url + "/api/architect/expand-scope",

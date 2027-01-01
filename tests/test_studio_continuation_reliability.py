@@ -474,7 +474,7 @@ def test_compile_endpoint_distills_chatter_compactly(monkeypatch, base_url,
     captured = {}
     monkeypatch.setattr(ac, "compile_project_continuation",
                         _ok_continuation(captured))
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     noisy = ("user: I want a CLI greeting tool\n"
              "user: Thanks!\n"

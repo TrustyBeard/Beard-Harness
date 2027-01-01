@@ -752,7 +752,7 @@ def isolated_chat_config(monkeypatch):
     complete dict so the guide-injection tests never depend on a
     machine-local harness_config.json (absent on a clean checkout)."""
     cfg = _cfg()
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda *a, **k: copy.deepcopy(cfg))
     return cfg
 

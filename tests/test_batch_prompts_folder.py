@@ -523,7 +523,8 @@ def test_chat_route_emits_batch_flag_only_when_triggered(monkeypatch,
     root = _project(tmp_path, prompts={"a.md": "Build a.\n"})
     plain = _project(tmp_path / "plain")
     monkeypatch.setattr(dashboard, "_chat_send_with_role",
-                        lambda messages, role, target_path=None: {"reply": "done"})
+                        lambda messages, role, target_path=None,
+                        cfg=None: {"reply": "done"})
     status, body = _request("POST", base_url + "/api/architect/chat",
                             {"messages": [{"role": "user",
                                            "content": "just build it"}],
@@ -532,7 +533,8 @@ def test_chat_route_emits_batch_flag_only_when_triggered(monkeypatch,
     assert body["reply"] == "done"
     assert body["batch_prompts"] is True
     monkeypatch.setattr(dashboard, "_chat_send_with_role",
-                        lambda messages, role, target_path=None: "strdone")
+                        lambda messages, role, target_path=None,
+                        cfg=None: "strdone")
     status, body2 = _request("POST", base_url + "/api/architect/chat",
                              {"messages": [{"role": "user",
                                             "content": "just build it"}],
@@ -546,7 +548,8 @@ def test_chat_route_emits_batch_flag_only_when_triggered(monkeypatch,
     assert status == 200
     assert body3 == {"reply": "strdone"}
     monkeypatch.setattr(dashboard, "_chat_send_with_role",
-                        lambda messages, role, target_path=None:
+                        lambda messages, role, target_path=None,
+                        cfg=None:
                         {"reply": "<spec>plan</spec>"})
     status, body4 = _request("POST", base_url + "/api/architect/chat",
                              {"messages": [{"role": "user",

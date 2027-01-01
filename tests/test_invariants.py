@@ -489,7 +489,7 @@ def _wire_invariant_compile(tmp_path, monkeypatch):
     cfg = {"runtime": {"chat_timeout_sec": 30, "cmd_timeout_sec": 60},
            "verify": {"sanity_collect_cmd":
                       shlex.quote(sys.executable) + " -m pytest --collect-only -q"}}
-    monkeypatch.setattr(dashboard, "_load_config_file", lambda path=None: cfg)
+    monkeypatch.setattr(dashboard, "_require_config", lambda path=None: cfg)
     monkeypatch.setattr(dashboard, "ensure_server", lambda cfg_, role, **kw: None)
     monkeypatch.setattr(dashboard, "resolve_endpoint",
                         lambda cfg_, role: ("http://127.0.0.1:9/v1/chat/completions", "m"))

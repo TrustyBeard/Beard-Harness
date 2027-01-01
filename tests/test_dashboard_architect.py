@@ -55,8 +55,11 @@ def test_page_has_architect_studio_tab(base_url):
 def test_chat_returns_reply(monkeypatch, base_url):
     seen = {}
 
-    def fake_send(messages):
+    def fake_send(messages, cfg=None):
+        # AR-004: the route propagates the server-owned configuration to
+        # the seam; a single-positional-arg direct call still works.
         seen["messages"] = messages
+        seen["cfg"] = cfg
         return "fake-reply"
 
     monkeypatch.setattr(dashboard, "architect_chat_send", fake_send)
@@ -64,6 +67,7 @@ def test_chat_returns_reply(monkeypatch, base_url):
                             {"messages": [{"role": "user", "content": "idea"}]})
     assert status == 200 and body == {"reply": "fake-reply"}
     assert seen["messages"] == [{"role": "user", "content": "idea"}]
+    assert isinstance(seen["cfg"], dict) and seen["cfg"]
 
 
 def test_chat_default_wiring_uses_planner_and_system_prompt(monkeypatch, base_url):
@@ -93,7 +97,7 @@ def test_chat_400_on_bad_body(base_url):
 
 
 def test_chat_502_on_model_failure(monkeypatch, base_url):
-    def boom(messages):
+    def boom(messages, cfg=None):
         raise RuntimeError("model down")
 
     monkeypatch.setattr(dashboard, "architect_chat_send", boom)
@@ -110,8 +114,9 @@ def test_chat_get_is_405(base_url):
 def test_compile_ok(monkeypatch, base_url, tmp_path):
     recorded = {}
 
-    def fake_compile(payload):
+    def fake_compile(payload, cfg=None):
         recorded["payload"] = payload
+        recorded["cfg"] = cfg
         return {"ok": True, "errors": [], "written": ["ARCHITECTURE.md"]}
 
     monkeypatch.setattr(dashboard, "architect_compile", fake_compile)
@@ -123,6 +128,8 @@ def test_compile_ok(monkeypatch, base_url, tmp_path):
     assert status == 200
     assert body["ok"] is True and body["written"] == ["ARCHITECTURE.md"]
     assert recorded["payload"]["target_path"] == target
+    # AR-004: the route propagates the server-owned configuration.
+    assert isinstance(recorded["cfg"], dict) and recorded["cfg"]
 
 
 def test_compile_result_surfaces_worktree_backup_branch(monkeypatch):
@@ -155,7 +162,7 @@ def test_compile_400_missing_fields(base_url):
 
 
 def test_compile_502_on_failure(monkeypatch, base_url, tmp_path):
-    def boom(payload):
+    def boom(payload, cfg=None):
         raise RuntimeError("compile exploded")
 
     monkeypatch.setattr(dashboard, "architect_compile", boom)
@@ -216,9 +223,10 @@ def test_chat_handler_forwards_target_path_to_seam(monkeypatch, base_url,
                                                    tmp_path):
     recorded = {}
 
-    def fake_send(messages, target_path=None):
+    def fake_send(messages, target_path=None, cfg=None):
         recorded["messages"] = messages
         recorded["target_path"] = target_path
+        recorded["cfg"] = cfg
         return "fake-reply"
 
     monkeypatch.setattr(dashboard, "architect_chat_send", fake_send)
@@ -227,3 +235,5 @@ def test_chat_handler_forwards_target_path_to_seam(monkeypatch, base_url,
                              "target_path": str(tmp_path)})
     assert status == 200 and body == {"reply": "fake-reply"}
     assert recorded["target_path"] == str(tmp_path)
+    # AR-004: the route propagates the server-owned configuration.
+    assert isinstance(recorded["cfg"], dict) and recorded["cfg"]

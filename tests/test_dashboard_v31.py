@@ -145,7 +145,7 @@ def test_queue_reorder_bad_shapes(monkeypatch, base_url, tmp_path):
 
 def test_chat_role_routing(monkeypatch, base_url):
     recorded = {}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     monkeypatch.setattr(dashboard, "ensure_server",
                         lambda cfg, role, **kw: recorded.setdefault("role", role))
@@ -175,9 +175,13 @@ def test_chat_invalid_role_400(base_url):
 
 def test_chat_frozen_one_arg_seam(monkeypatch, base_url):
     seen = []
+    seen_cfg = []
 
-    def fake_send(messages):  # frozen pre-v3.1 one-arg signature
+    def fake_send(messages, cfg=None):
+        # AR-004: the additive trailing cfg parameter extends the frozen
+        # seam; a single-positional-arg direct call still works.
         seen.append(messages)
+        seen_cfg.append(cfg)
         return "legacy-reply"
 
     monkeypatch.setattr(dashboard, "architect_chat_send", fake_send)
@@ -186,6 +190,17 @@ def test_chat_frozen_one_arg_seam(monkeypatch, base_url):
                              "role": "implementer"})
     assert status == 200 and body == {"reply": "legacy-reply"}
     assert seen == [[{"role": "user", "content": "x"}]]
+    # AR-004: the server-owned configuration is propagated to the seam.
+    assert isinstance(seen_cfg[0], dict) and seen_cfg[0]
+    # AR-004: over HTTP a genuinely config-less seam is now refused
+    # loudly (the frozen one-arg contract remains for direct calls).
+    monkeypatch.setattr(dashboard, "architect_chat_send",
+                        lambda messages: "legacy-reply")
+    status, body = _request("POST", base_url + "/api/architect/chat",
+                            {"messages": [{"role": "user", "content": "x"}],
+                             "role": "implementer"})
+    assert status == 502 and body["status"] == 502
+    assert "config" in body["error"]
 
 
 def test_compile_mode_advisory_always_continuation(monkeypatch, base_url, tmp_path):
@@ -204,7 +219,7 @@ def test_compile_mode_advisory_always_continuation(monkeypatch, base_url, tmp_pa
 
     monkeypatch.setattr(architect_compiler, "compile_project_continuation", fake_continuation)
     monkeypatch.setattr(architect_compiler, "compile_project", fake_compile)
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     target = str(tmp_path / "proj")
     status, body = _request("POST", base_url + "/api/architect/compile",

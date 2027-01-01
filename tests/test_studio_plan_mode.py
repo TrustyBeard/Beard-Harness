@@ -248,7 +248,7 @@ def test_compile_endpoint_distills_approved_plan_and_writes_artifact(
     captured = {}
     monkeypatch.setattr(ac, "compile_project_continuation",
                         _ok_continuation(captured))
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     target = tmp_path / "proj"
     noisy = ("user: Thanks!\nassistant: " + ac.CONSENSUS_OPENING + "\n"
@@ -272,7 +272,7 @@ def test_compile_without_approved_flag_passes_transcript_verbatim(
     captured = {}
     monkeypatch.setattr(ac, "compile_project_continuation",
                         _ok_continuation(captured))
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     transcript = "user: hello\nassistant: world"
     target = tmp_path / "plain"

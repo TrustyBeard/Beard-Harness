@@ -587,15 +587,19 @@ def test_gui_tester_tab_and_panel_markers():
 def test_visual_qa_routes_round_trip(vqa_server, monkeypatch):
     _srv, base, tmp_path = vqa_server
     started = threading.Event()
+    seen_cfg = []
 
-    def fake_start(payload=None, root=None):
+    def fake_start(payload=None, root=None, cfg=None):
         started.set()
+        # AR-004: the route propagates the server-owned configuration.
+        seen_cfg.append(cfg)
         return {"ok": True, "started": True}
 
     monkeypatch.setattr(dashboard, "visual_qa_start", fake_start)
     status, body = _post(base + "/api/visual-qa/run", {})
     assert status == 200 and body["started"] is True
     assert started.wait(timeout=5)
+    assert isinstance(seen_cfg[0], dict) and seen_cfg[0]
     visual_qa.write_state({
         "running": True,
         "caption": "Step 4/9: Clicking 'Your Tasks'...",
@@ -641,7 +645,7 @@ def test_visual_qa_start_runs_the_walkthrough_in_a_thread(
         return {"ok": True, "steps": 1}
 
     monkeypatch.setattr(visual_qa, "run_visual_qa", fake_run)
-    monkeypatch.setattr(dashboard, "_load_config_file", lambda path=None: {})
+    monkeypatch.setattr(dashboard, "_require_config", lambda path=None: {})
     out = dashboard.visual_qa_start({}, root=str(tmp_path))
     assert out == {"ok": True, "started": True}
     assert started.wait(timeout=5)
@@ -658,7 +662,7 @@ def test_visual_qa_start_refuses_concurrent_runs(tmp_path, monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr(visual_qa, "run_visual_qa", fake_run)
-    monkeypatch.setattr(dashboard, "_load_config_file", lambda path=None: {})
+    monkeypatch.setattr(dashboard, "_require_config", lambda path=None: {})
     first = dashboard.visual_qa_start({}, root=str(tmp_path))
     assert first["started"] is True
     second = dashboard.visual_qa_start({}, root=str(tmp_path))
@@ -676,7 +680,7 @@ def test_visual_qa_start_ensures_the_visual_qa_server_when_configured(
     calls = []
     monkeypatch.setattr(dashboard, "ensure_server",
                         lambda cfg, role: calls.append(role))
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: {"roles": {
                             "visual_qa": {"managed_by_harness": True}}})
     monkeypatch.setattr(visual_qa, "run_visual_qa",

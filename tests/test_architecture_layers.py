@@ -382,7 +382,7 @@ def test_conditional_custom_rules_branch(monkeypatch):
                 "written": [], "errors": [], "merged": False}
 
     monkeypatch.setattr(ac, "compile_project_continuation", fake_continuation)
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     dashboard.architect_compile({"transcript": "idea", "target_path": "/x"})
     dashboard.architect_compile({"transcript": "idea", "target_path": "/x",

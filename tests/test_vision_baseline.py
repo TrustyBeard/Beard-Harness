@@ -57,7 +57,7 @@ def _request(method, url, payload=None):
 def _record_chat(monkeypatch, reply="reply"):
     """Patch the chat seams; the fake completion always returns ``reply``."""
     recorded = {}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
 
     def fake_completion(cfg, messages, role=None):

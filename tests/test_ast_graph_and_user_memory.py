@@ -83,7 +83,7 @@ def _events(monkeypatch):
 def _scripted_chat(monkeypatch, root):
     """Patch the chat seams + the harness-root resolver; record dispatches."""
     recorded = {"calls": 0, "messages": []}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     monkeypatch.setattr(dashboard, "_harness_root_dir", lambda: str(root))
     monkeypatch.setattr(dashboard, "studio_guide_endpoint", lambda cfg: None)
@@ -669,10 +669,12 @@ def _request(port, method="GET", path="/", body=None):
 @pytest.fixture
 def prefs_server(tmp_path, monkeypatch):
     # Hermetic config seam: no user_preferences_file key -> default name.
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: {"dashboard": {"host": "127.0.0.1",
                                                          "port": 0}})
-    cfg = {"dashboard": {"host": "127.0.0.1", "port": 0},
+    # AR-004: dashboard.port inside an injected configuration must be a
+    # real port - the ephemeral bind stays in the explicit port=0 below.
+    cfg = {"dashboard": {"host": "127.0.0.1"},
            "state_file": ".harness_state.json"}
     server = dashboard.create_server(
         cfg, host="127.0.0.1", port=0, root=tmp_path,

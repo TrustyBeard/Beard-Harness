@@ -388,18 +388,26 @@ def test_score_missing_target(tmp_path):
 
 def test_adopt_route(srv, monkeypatch):
     server, root = srv
-    monkeypatch.setattr(dashboard, "architect_adopt",
-                        lambda payload: {"ok": True, "mode": "worktree",
-                                         "merged": True, "role": None})
+    seen_cfg = []
+
+    def fake_adopt(payload, cfg=None):
+        # AR-004: the route propagates the server-owned configuration to
+        # the seam; the explicit cfg parameter extends the frozen double.
+        seen_cfg.append(cfg)
+        return {"ok": True, "mode": "worktree",
+                "merged": True, "role": None}
+
+    monkeypatch.setattr(dashboard, "architect_adopt", fake_adopt)
     status, body = _post(server, "/api/architect/adopt",
                          {"target_path": str(root)})
     assert status == 200 and body["ok"] is True
+    assert seen_cfg == [server.config]
     status2, _ = _post(server, "/api/architect/adopt", {})
     assert status2 == 400
     status3, _ = _post(server, "/api/architect/adopt", {"target_path": 5})
     assert status3 == 400
 
-    def boom(payload):
+    def boom(payload, cfg=None):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(dashboard, "architect_adopt", boom)
@@ -407,7 +415,7 @@ def test_adopt_route(srv, monkeypatch):
                        {"target_path": str(root)})
     assert status4 == 502
 
-    def guarded(payload):
+    def guarded(payload, cfg=None):
         raise dashboard.write_guard.WriteGuardError("locked")
 
     monkeypatch.setattr(dashboard, "architect_adopt", guarded)
@@ -574,7 +582,7 @@ def test_score_deep_untracked_file_skipped(tmp_path):
 
 def test_architect_adopt_seam_body(tmp_path, monkeypatch):
     """Drives the real dashboard.architect_adopt seam body end to end."""
-    monkeypatch.setattr(dashboard, "_load_config_file", lambda: {})
+    monkeypatch.setattr(dashboard, "_require_config", lambda: {})
     monkeypatch.setattr(dashboard, "_planner_chat_completion",
                         lambda cfg, msgs, role=None: "chat-reply")
     chats = []
@@ -597,11 +605,15 @@ def test_architect_adopt_seam_body(tmp_path, monkeypatch):
         dashboard.architect_adopt({"target_path": "  "})
 
     def config_boom():
-        raise RuntimeError("no config")
+        raise dashboard.ConfigError(dashboard.CONFIG_ERROR, "no config")
 
-    monkeypatch.setattr(dashboard, "_load_config_file", config_boom)
-    assert dashboard.architect_adopt(
-        {"target_path": str(tmp_path)}) == {"ok": True, "merged": True}
+    # AR-004 (O-3): the retired concealment expectation (a failing
+    # config load silently continuing on _default_config() and returning
+    # ok) is replaced by an actionable block of the required operation.
+    monkeypatch.setattr(dashboard, "_require_config", config_boom)
+    with pytest.raises(dashboard.ConfigError):
+        dashboard.architect_adopt({"target_path": str(tmp_path)})
+    monkeypatch.setattr(dashboard, "_require_config", lambda: {})
     monkeypatch.setattr(ac, "adopt_existing_project",
                         lambda t, c, run_cmd=None: "junk")
     assert dashboard.architect_adopt(

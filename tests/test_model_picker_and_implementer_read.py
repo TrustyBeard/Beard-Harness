@@ -12,6 +12,7 @@ network.
 """
 import copy
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -758,3 +759,91 @@ def test_studio_picker_js_pins():
     assert "data-url" in html
     # The frozen dropdown control id stays intact.
     assert 'getElementById("chat-role")' in html
+
+
+# --- discovered-model option construction: JS validity regression (AR-004) ----
+
+# Sample discovered-model facts used to evaluate the option-construction
+# statement; esc() is identity here because the samples carry no HTML
+# special characters (the real esc() call sites are untouched).
+_OPTION_ESC_SAMPLES = {
+    "m.model_id": "colibri-local",
+    "m.url": COLIBRI_URL,
+    'm.engine || "local"': "vLLM",
+}
+
+
+def _eval_js_concat(statement):
+    """Evaluate one JS ``+``-concatenation of double-quoted string literals
+    and ``esc(...)`` calls with the sample facts above. Raises AssertionError
+    on any character that is not whitespace, ``+``, a valid string literal or
+    an ``esc(...)`` call - e.g. the original defect's bare backslash sitting
+    outside a string literal (a JavaScript SyntaxError in the served page)."""
+    parts = []
+    i = 0
+    n = len(statement)
+    while i < n:
+        char = statement[i]
+        if char in " \t\n\r":
+            i += 1
+            continue
+        if char == "+":
+            i += 1
+            continue
+        if char == '"':
+            buf = []
+            j = i + 1
+            while j < n:
+                ch = statement[j]
+                if ch == "\\":
+                    if j + 1 >= n:
+                        raise AssertionError(
+                            "truncated escape in JS string literal")
+                    nxt = statement[j + 1]
+                    buf.append({'"': '"', "\\": "\\",
+                                "n": "\n", "t": "\t"}.get(nxt, nxt))
+                    j += 2
+                    continue
+                if ch == '"':
+                    break
+                buf.append(ch)
+                j += 1
+            if j >= n:
+                raise AssertionError("unterminated JS string literal in the "
+                                     "discovered-model option construction")
+            parts.append("".join(buf))
+            i = j + 1
+            continue
+        if statement.startswith("esc(", i):
+            close = statement.find(")", i)
+            if close < 0:
+                raise AssertionError("unterminated esc(...) call")
+            arg = statement[i + 4:close].strip()
+            if arg not in _OPTION_ESC_SAMPLES:
+                raise AssertionError("unexpected esc() argument %r - update "
+                                     "the sample facts" % arg)
+            parts.append(_OPTION_ESC_SAMPLES[arg])
+            i = close + 1
+            continue
+        raise AssertionError(
+            "discovered-model option construction is not valid JS: unexpected "
+            "character %r at offset %d" % (char, i))
+    return "".join(parts)
+
+
+def test_discovered_model_option_construction_is_valid_js():
+    # Regression: the original construction carried a bare backslash outside
+    # a string literal (\">\") - a JavaScript SyntaxError at the served page
+    # that broke the whole Studio script - and it closed the value attribute
+    # before the model id, so the option value/data-url/label were malformed.
+    # The statement must tokenize cleanly as JS string literals + esc() calls
+    # and produce exactly the correct option markup (value "discovered::<id>",
+    # data-url attribute, "<id> - <engine>" label). Expected RED pre-fix.
+    script = dashboard.index_html()
+    match = re.search(r"discoveredHtml \+=(.*?);", script, re.DOTALL)
+    assert match, "discovered-model option construction not found"
+    option_html = _eval_js_concat(match.group(1))
+    assert option_html == (
+        '<option value="discovered::colibri-local"'
+        ' data-url="' + COLIBRI_URL + '"'
+        '>colibri-local - vLLM</option>')

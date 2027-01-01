@@ -857,9 +857,12 @@ def test_execute_ticket_signature_frozen():
 
 def test_chat_send_validation_frozen():
     # T94 (§44): the trailing model_override picker kwarg extends the
-    # frozen parameter list; the validation behavior below is unchanged.
+    # frozen parameter list; AR-004 adds the trailing cfg parameter
+    # (server-owned configuration propagation) additively. The
+    # validation behavior below is unchanged - direct calls keep the
+    # frozen one-arg form (cfg defaults to None).
     assert list(inspect.signature(dashboard.architect_chat_send).parameters) == [
-        "messages", "role", "target_path", "model_override"]
+        "messages", "role", "target_path", "model_override", "cfg"]
     with pytest.raises(ValueError):
         dashboard.architect_chat_send([])
     with pytest.raises(ValueError):

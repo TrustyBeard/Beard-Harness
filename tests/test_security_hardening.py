@@ -111,7 +111,9 @@ def _raw_request(port, head):
 
 @pytest.fixture
 def http_server(tmp_path):
-    cfg = {"dashboard": {"host": "127.0.0.1", "port": 0},
+    # AR-004: dashboard.port inside an injected configuration must be a
+    # real port - the ephemeral bind stays in the explicit port=0 below.
+    cfg = {"dashboard": {"host": "127.0.0.1"},
            "state_file": ".harness_state.json"}
     server = dashboard.create_server(cfg, host="127.0.0.1", port=0,
                                      root=tmp_path)
@@ -570,7 +572,9 @@ def test_validate_bind_host_allows_explicit_optin():
 
 
 def test_create_server_refuses_non_loopback_bind(tmp_path):
-    cfg = {"dashboard": {"host": "0.0.0.0", "port": 0},
+    # AR-004: the ephemeral bind stays in the explicit port=0 argument;
+    # dashboard.port inside an injected configuration must be a real port.
+    cfg = {"dashboard": {"host": "0.0.0.0"},
            "state_file": ".harness_state.json"}
     with pytest.raises(ValueError) as excinfo:
         dashboard.create_server(cfg, host=None, port=0, root=tmp_path)
@@ -578,7 +582,7 @@ def test_create_server_refuses_non_loopback_bind(tmp_path):
 
 
 def test_create_server_allows_opted_in_non_loopback(tmp_path):
-    cfg = {"dashboard": {"host": "0.0.0.0", "port": 0,
+    cfg = {"dashboard": {"host": "0.0.0.0",
                          "allow_non_loopback": True},
            "state_file": ".harness_state.json"}
     server = dashboard.create_server(cfg, host=None, port=0, root=tmp_path)
@@ -589,7 +593,10 @@ def test_create_server_allows_opted_in_non_loopback(tmp_path):
 
 
 def test_create_server_defaults_to_loopback(tmp_path):
-    cfg = {"dashboard": {"port": 0}, "state_file": ".harness_state.json"}
+    # AR-004: no host in the injected configuration; the ephemeral bind
+    # stays in the explicit port=0 argument (dashboard.port must be a
+    # real port inside an injected configuration).
+    cfg = {"dashboard": {}, "state_file": ".harness_state.json"}
     server = dashboard.create_server(cfg, host=None, port=0, root=tmp_path)
     try:
         assert server.host == "127.0.0.1"

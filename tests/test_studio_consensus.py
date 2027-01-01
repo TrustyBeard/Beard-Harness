@@ -85,7 +85,7 @@ def test_system_prompt_embeds_framing_and_consensus_flow():
 
 def test_chat_seam_prepends_consensus_system_prompt(monkeypatch):
     recorded = {}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
 
     def fake_completion(cfg, messages, role=None):
@@ -115,7 +115,7 @@ def test_compile_passes_consensus_transcript_verbatim(monkeypatch, base_url,
                 "written": ["ARCHITECTURE.md"], "errors": [], "merged": False}
 
     monkeypatch.setattr(ac, "compile_project_continuation", fake_continuation)
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     transcript = ("user: I want a tiny CLI tool.\n"
                   "assistant: " + ac.CONSENSUS_OPENING + "\n"
@@ -206,7 +206,7 @@ def _seed_t47_project(root):
 def _record_chat(monkeypatch):
     """Patch the chat seams and return the dict recording messages."""
     recorded = {}
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
 
     def fake_completion(cfg, messages, role=None):

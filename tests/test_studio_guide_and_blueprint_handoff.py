@@ -284,7 +284,7 @@ def test_format_prompt_route_and_ui(base_url, monkeypatch):
 
 
 def test_format_prompt_seam_body(tmp_path, monkeypatch):
-    monkeypatch.setattr(dashboard, "_load_config_file", lambda: {})
+    monkeypatch.setattr(dashboard, "_require_config", lambda: {})
     out = dashboard.architect_format_prompt(
         {"request": "Build a CLI todo app", "target_path": str(tmp_path)})
     assert out["ok"] is True
@@ -517,7 +517,7 @@ def test_guide_chat_completion_routes_and_raises(monkeypatch):
 
 
 def test_chat_guide_routing_and_fallback(tmp_path, monkeypatch):
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda *a, **k: {"roles_mode": "manual"})
     seen = []
     monkeypatch.setattr(dashboard, "studio_guide_endpoint",
@@ -675,14 +675,14 @@ def test_adopt_route_still_routes(base_url, monkeypatch):
     """T70 regression guard: the adopt route keeps routing (200/400/423/
     502) after the format-prompt/handoff routes were added beside it."""
     monkeypatch.setattr(dashboard, "architect_adopt",
-                        lambda payload: {"ok": True, "mode": "x"})
+                        lambda payload, cfg=None: {"ok": True, "mode": "x"})
     status, body = _request("POST", base_url + "/api/architect/adopt",
                             {"target_path": "/tmp"})
     assert status == 200 and body["ok"] is True
     status, _ = _request("POST", base_url + "/api/architect/adopt", {})
     assert status == 400
 
-    def blocked(payload):
+    def blocked(payload, cfg=None):
         raise write_guard.WriteGuardError("locked")
 
     monkeypatch.setattr(dashboard, "architect_adopt", blocked)
@@ -690,7 +690,7 @@ def test_adopt_route_still_routes(base_url, monkeypatch):
                             {"target_path": "/tmp"})
     assert status == 423 and body["write_guard_blocked"] is True
 
-    def boom(payload):
+    def boom(payload, cfg=None):
         raise RuntimeError("down")
 
     monkeypatch.setattr(dashboard, "architect_adopt", boom)

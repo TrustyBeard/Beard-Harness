@@ -74,6 +74,8 @@ __all__ = [
     "TASKS_FILENAME",
     "QUEUE_FILE",
     "DashboardHandler",
+    "ConfigError",
+    "ConfigState",
     "render_markdown",
     "markdown_to_html",
     "build_state",
@@ -222,22 +224,137 @@ except Exception:  # pragma: no cover
     _architect_compiler_module = None
 
 
-def _default_config():
-    return {
-        "dashboard": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
-        "state_file": DEFAULT_STATE_FILE,
-    }
+DEFAULT_CONFIG_PATH = "harness_config.json"
+
+# AR-004 correction: the process-wide mutable active-path global was
+# REMOVED. Configuration ownership is server-scoped: ``create_server``
+# pins the effective source on the server object and every HTTP route
+# consumes it explicitly. Direct (non-server) calls keep the stateless
+# documented default below - one single authority, never a second one.
+
+# AR-004 configuration classifications. Validity is judged solely by the
+# authoritative ``config.load_config``; these labels only describe its
+# outcome to the dashboard's consumers.
+CONFIG_OK = "ok"
+CONFIG_MISSING = "missing"
+CONFIG_MALFORMED = "malformed"
+CONFIG_UNREADABLE = "unreadable"
+CONFIG_INVALID = "invalid"
+CONFIG_ERROR = "error"
 
 
-def _load_config_file(path=None):
-    if _config_module is not None and hasattr(_config_module, "load_config"):
-        try:
-            cfg = _config_module.load_config(path or "harness_config.json")
-            if isinstance(cfg, dict):
-                return cfg
-        except Exception:
-            pass
-    return _default_config()
+def _effective_config_path(path=None):
+    """The path a file-based consumer resolves: the explicit argument
+    wins, else the documented default (CWD-relative for direct calls).
+    Stateless - no process-wide path is consulted (AR-004 correction)."""
+    return path or DEFAULT_CONFIG_PATH
+
+
+class ConfigState:
+    """The outcome of one dashboard-side configuration resolution (AR-004).
+
+    ``cfg`` is the resolved configuration dict only when ``status`` is
+    ``ok``; it is None for every failure status, so invalid configuration
+    is never represented as successfully resolved configuration.
+    ``error`` carries the actionable diagnostic for failures."""
+
+    __slots__ = ("status", "cfg", "error")
+
+    def __init__(self, status, cfg=None, error=None):
+        self.status = status
+        self.cfg = cfg
+        self.error = error
+
+    @classmethod
+    def resolved(cls, cfg):
+        """An ``ok`` state carrying ``cfg`` (injected-cfg servers)."""
+        return cls(CONFIG_OK, cfg=cfg)
+
+    @property
+    def ok(self):
+        return self.status == CONFIG_OK
+
+
+class ConfigError(RuntimeError):
+    """A configuration prerequisite could not be established (AR-004).
+
+    ``status`` names the failure classification; the message carries the
+    actionable diagnostic. Required-operation seams raise it so existing
+    handler error mappings surface it; optional consumers may catch it to
+    apply an authorized consumption-time default."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _resolve_config_state(path=None):
+    """Classify one configuration resolution (AR-004).
+
+    Validity is judged solely by the authoritative ``config.load_config``
+    (deep-merge + ``validate_config``); this function never redefines
+    validity - it maps the loader's actual contract onto the dashboard
+    classifications: FileNotFoundError -> missing; PermissionError /
+    IsADirectoryError / other OSError -> unreadable;
+    json.JSONDecodeError -> malformed; any other ValueError (the
+    validator's channel) -> invalid; anything else -> error (unexpected,
+    not an authoritative validation failure). Never raises."""
+    resolved_path = _effective_config_path(path)
+    loader = (getattr(_config_module, "load_config", None)
+              if _config_module is not None else None)
+    if loader is None:
+        return ConfigState(CONFIG_ERROR, error=(
+            "config module unavailable; cannot resolve harness configuration"))
+    try:
+        cfg = loader(resolved_path)
+    except FileNotFoundError:
+        return ConfigState(CONFIG_MISSING, error=(
+            "harness config not found at %s - run ./setup.sh or copy "
+            "harness_config.example.json to create it"
+            % os.path.abspath(resolved_path)))
+    except PermissionError as exc:
+        return ConfigState(CONFIG_UNREADABLE, error=(
+            "harness config %s is not readable (%s) - check the file "
+            "permissions" % (os.path.abspath(resolved_path), exc)))
+    except IsADirectoryError as exc:
+        return ConfigState(CONFIG_UNREADABLE, error=(
+            "harness config path %s is a directory, not a file"
+            % os.path.abspath(resolved_path)))
+    except OSError as exc:
+        return ConfigState(CONFIG_UNREADABLE, error=(
+            "harness config %s is not readable (%s)"
+            % (os.path.abspath(resolved_path), exc)))
+    except json.JSONDecodeError as exc:
+        return ConfigState(CONFIG_MALFORMED, error=(
+            "harness config %s is not valid JSON (line %d, column %d: %s)"
+            % (os.path.abspath(resolved_path), exc.lineno, exc.colno, exc.msg)))
+    except ValueError as exc:
+        return ConfigState(CONFIG_INVALID, error=(
+            "harness config %s: %s" % (os.path.abspath(resolved_path), exc)))
+    except Exception as exc:
+        return ConfigState(CONFIG_ERROR, error=(
+            "unexpected failure resolving harness config %s (%s: %s)"
+            % (os.path.abspath(resolved_path), type(exc).__name__, exc)))
+    if not isinstance(cfg, dict):
+        return ConfigState(CONFIG_ERROR, error=(
+            "harness config %s resolved to a non-object (%s); the loader "
+            "contract guarantees a dict"
+            % (os.path.abspath(resolved_path), type(cfg).__name__)))
+    return ConfigState(CONFIG_OK, cfg=cfg)
+
+
+def _require_config(path=None):
+    """The strict configuration seam (AR-004, O-3) for operations whose
+    prerequisites cannot be established without valid configuration.
+
+    Returns the resolved dict when ``ok``; otherwise raises ``ConfigError``
+    with the classified, actionable diagnostic. Optional consumers may
+    catch ``ConfigError`` to apply an authorized consumption-time
+    default; a failure is never a resolved configuration."""
+    state = _resolve_config_state(path)
+    if not state.ok:
+        raise ConfigError(state.status, state.error)
+    return state.cfg
 
 
 def _resolve_state_file(cfg, root, state_file=None):
@@ -627,12 +744,23 @@ def read_log_tail(root, name, lines=50):
     return 200, {"name": name, "lines": tail}
 
 
-def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_path=None):
-    """Build the /api/state payload."""
-    if cfg is None:
-        cfg = _load_config_file(config_path or "harness_config.json")
-    if not isinstance(cfg, dict):
-        cfg = _default_config()
+def build_state(cfg=None, root=None, state_file=None, gpu_runner=None,
+                config_path=None, config_state=None):
+    """Build the /api/state payload.
+
+    AR-004 (O-7): ``config_state`` (a ConfigState) describes the current
+    configuration validity for this payload. ``config`` carries the
+    resolved dict only when the state is ``ok``; otherwise it is null and
+    ``config_status``/``config_error`` communicate the failure. Direct
+    callers passing ``cfg`` keep the historical contract: the given dict
+    is reported as resolved. With neither, the effective configuration
+    path is resolved once for this payload."""
+    if config_state is None:
+        if isinstance(cfg, dict):
+            config_state = ConfigState.resolved(cfg)
+        else:
+            config_state = _resolve_config_state(config_path)
+    cfg = config_state.cfg
     root_path = Path(root) if root else Path.cwd()
     resolved = _resolve_state_file(cfg, root_path, state_file)
     state_data = _load_json_file(resolved, {})
@@ -641,6 +769,8 @@ def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_pa
     tasks = [_ticket_view(t, state_data) for t in _load_manifest(root_path)]
     return {
         "config": cfg,
+        "config_status": config_state.status,
+        "config_error": config_state.error,
         "state": state_data,
         "tasks": tasks,
         "gpu": get_gpu_info(runner=gpu_runner),
@@ -656,6 +786,49 @@ def build_state(cfg=None, root=None, state_file=None, gpu_runner=None, config_pa
 
 get_state = build_state
 collect_state = build_state
+
+
+def _current_config_state(server):
+    """The configuration state applicable to display and catalog endpoints
+    (AR-004, O-5; correction: strictly server-scoped).
+
+    A file-based server re-resolves per request so post-startup
+    deterioration and recovery are both recognized; an injected-cfg
+    server keeps its startup snapshot. The startup-bound socket binding
+    (server.host/server.port) never changes with the file. A server
+    object without a configuration source gets an explicit error state -
+    it never silently borrows the process CWD (AR-004 correction)."""
+    source = getattr(server, "config_source_path", None)
+    if source is not None:
+        return _resolve_config_state(source)
+    state = getattr(server, "config_state", None)
+    if isinstance(state, ConfigState):
+        return state
+    cfg = getattr(server, "config", None)
+    if isinstance(cfg, dict):
+        return ConfigState.resolved(cfg)
+    return ConfigState(CONFIG_ERROR, error=(
+        "server has no configuration source; refusing to resolve against "
+        "the process working directory"))
+
+
+def _server_operation_config(server):
+    """Return ``(state, operation_config)`` for one server-owned request
+    (AR-004 correction).
+
+    File-based servers re-resolve their pinned source; the freshly
+    resolved dict is already request-isolated. Injected-cfg servers hand
+    out a deep copy of their startup snapshot, so no downstream consumer
+    can ever mutate the server's configuration (owner requirement:
+    verified with a deliberately mutating consumer)."""
+    source = getattr(server, "config_source_path", None)
+    if source is not None:
+        state = _resolve_config_state(source)
+        return state, (state.cfg if state.ok else None)
+    state = _current_config_state(server)
+    if not state.ok:
+        return state, None
+    return state, copy.deepcopy(state.cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -795,9 +968,9 @@ def _studio_context_block(target_path, cfg=None):
     try:
         if cfg is None:
             try:
-                cfg = _load_config_file()
-            except Exception:
-                cfg = None
+                cfg = _require_config()
+            except ConfigError:
+                cfg = None  # AR-004 (O-6): authorized consumption-time default
         budget_fn = getattr(_architect_compiler_module, "compute_studio_context_budget", None)
         max_chars = (budget_fn(_planner_context_window(cfg))
                      if callable(budget_fn) else _architect_compiler_module.STUDIO_CONTEXT_CLIP)
@@ -916,10 +1089,14 @@ def _harness_root_dir():
 def _preferences_file_name(cfg=None):
     """T93 (§43): the configured user_preferences_file document name from
     the effective config; None degrades to the compiler default.
-    ``_load_config_file`` never raises (internal guards + default
-    fallback), so no wrapper is needed here."""
+    AR-004 (O-6): an unresolvable configuration applies the authorized
+    consumption-time default (None) explicitly; invalid configuration is
+    never treated as a resolved configuration."""
     if cfg is None:
-        cfg = _load_config_file()
+        try:
+            cfg = _require_config()
+        except ConfigError:
+            cfg = None
     if isinstance(cfg, dict):
         cand = cfg.get("user_preferences_file")
         if isinstance(cand, str) and cand.strip():
@@ -1014,7 +1191,7 @@ def restore_checkpoint(payload=None, root=None):
 
 
 def architect_chat_send(messages, role=None, target_path=None,
-                        model_override=None):
+                        model_override=None, cfg=None):
     """Default chat seam: prepend system prompt, route to ``role``.
 
     ``role`` defaults to planner_and_triage; the frozen one-arg call
@@ -1045,10 +1222,12 @@ def architect_chat_send(messages, role=None, target_path=None,
             and model_override.get("model", "").strip()):
         raise ValueError("invalid model_override: expected {'url': ..., "
                          "'model': ...}")
-    try:
-        cfg = _load_config_file()
-    except Exception:
-        cfg = _default_config()
+    if cfg is None:
+        cfg = _require_config()  # AR-004 (O-3): configuration-required op
+    elif not isinstance(cfg, dict):
+        # AR-004 correction: an explicitly supplied operational
+        # configuration must be a resolved dict; junk is never consumed.
+        raise ValueError("cfg must be a resolved configuration dict")
     try:
         system_prompt = _architect_compiler_module.ARCHITECT_SYSTEM_PROMPT
     except Exception as exc:
@@ -1193,12 +1372,19 @@ def architect_chat_send(messages, role=None, target_path=None,
     return reply
 
 
-def _chat_send_with_role(messages, role, target_path=None, model_override=None):
+def _chat_send_with_role(messages, role, target_path=None, model_override=None,
+                         cfg=None):
     """Call the architect_chat_send seam with an optional role, an
     optional target_path (T47) and an optional model_override (T94),
     tolerating the frozen one-arg signature (§11.4): signature-checked,
     never double-called; a seam without the override parameter simply
     drops it so the frozen degradations stay green.
+
+    AR-004 correction: an explicitly supplied ``cfg`` (the owning
+    server's resolved configuration) is propagated to the seam when its
+    signature accepts it; a seam that cannot accept it makes dispatch
+    fail loudly - explicit configuration is never silently dropped and
+    the seam is never left to substitute an independent resolution.
     """
     fn = globals()["architect_chat_send"]
     try:
@@ -1211,25 +1397,33 @@ def _chat_send_with_role(messages, role, target_path=None, model_override=None):
               or any(p.kind == p.VAR_KEYWORD for p in params.values()))
     has_mo = ("model_override" in params
               or any(p.kind is p.VAR_KEYWORD for p in params.values()))
+    has_cfg = ("cfg" in params
+               or any(p.kind == p.VAR_KEYWORD for p in params.values()))
+    if cfg is not None and not has_cfg:
+        raise RuntimeError(
+            "chat seam cannot accept explicit configuration; refusing to "
+            "drop the server-owned config or substitute independent "
+            "resolution")
+    cfg_kw = {"cfg": cfg} if cfg is not None else {}
     if model_override and has_mo:
         if target_path and has_tp and has_role:
             return fn(messages, role, target_path=target_path,
-                      model_override=model_override)
+                      model_override=model_override, **cfg_kw)
         if has_role:
-            return fn(messages, role, model_override=model_override)
-        return fn(messages, model_override=model_override)
+            return fn(messages, role, model_override=model_override, **cfg_kw)
+        return fn(messages, model_override=model_override, **cfg_kw)
     if target_path and has_tp:
         if has_role:
-            return fn(messages, role, target_path=target_path)
-        return fn(messages, target_path=target_path)
+            return fn(messages, role, target_path=target_path, **cfg_kw)
+        return fn(messages, target_path=target_path, **cfg_kw)
     if role is None:
-        return fn(messages)
+        return fn(messages, **cfg_kw)
     if has_role:
-        return fn(messages, role)
-    return fn(messages)
+        return fn(messages, role, **cfg_kw)
+    return fn(messages, **cfg_kw)
 
 
-def architect_adopt(payload):
+def architect_adopt(payload, cfg=None):
     """T69 (§19) default adopt seam: zero-transcript adoption routed
     through adopt_existing_project (worktree + agent/compile-* branch,
     backup, stale-config guard, merge)."""
@@ -1238,10 +1432,12 @@ def architect_adopt(payload):
     target_path = os.path.expanduser(str(payload.get("target_path") or "").strip())
     if not target_path:
         raise ValueError("missing target_path")
-    try:
-        cfg = _load_config_file()
-    except Exception:
-        cfg = _default_config()
+    if cfg is None:
+        cfg = _require_config()  # AR-004 (O-3): configuration-required op
+    elif not isinstance(cfg, dict):
+        # AR-004 correction: an explicitly supplied operational
+        # configuration must be a resolved dict; junk is never consumed.
+        raise ValueError("cfg must be a resolved configuration dict")
 
     def _chat(prompt, **kwargs):
         msgs = ([{"role": "user", "content": prompt}]
@@ -1279,7 +1475,7 @@ def architect_format_prompt(payload):
     return {"ok": True, "prompt": prompt}
 
 
-def architect_compile(payload):
+def architect_compile(payload, cfg=None):
     """Default compile seam (§6.3/§11.4): always route through
     compile_project_continuation (prepare_target worktree isolation); never
     call compile_project directly. "mode" is advisory UI state only."""
@@ -1289,10 +1485,12 @@ def architect_compile(payload):
     target_path = os.path.expanduser(str(payload.get("target_path") or "").strip())
     if transcript is None or not target_path:
         raise ValueError("missing transcript/target_path")
-    try:
-        cfg = _load_config_file()
-    except Exception:
-        cfg = _default_config()
+    if cfg is None:
+        cfg = _require_config()  # AR-004 (O-3): configuration-required op
+    elif not isinstance(cfg, dict):
+        # AR-004 correction: an explicitly supplied operational
+        # configuration must be a resolved dict; junk is never consumed.
+        raise ValueError("cfg must be a resolved configuration dict")
 
     def _chat(prompt, **kwargs):
         if isinstance(prompt, str):
@@ -1669,7 +1867,7 @@ def architect_custom_architecture(payload):
             "seed": True, "target_path": str(root)}
 
 
-def visual_qa_start(payload=None, root=None):
+def visual_qa_start(payload=None, root=None, cfg=None):
     """§15.2/§15.3: launch the native GUI walkthrough on a daemon thread.
 
     Ensures the visual_qa VLM server when the role is harness-managed, then
@@ -1678,7 +1876,19 @@ def visual_qa_start(payload=None, root=None):
     """
     global _VQA_STOP_EVENT, _VQA_THREAD, _VQA_RUNNING
     root_path = root or str(Path.cwd())
-    cfg = _load_config_file()
+    if cfg is None:
+        try:
+            cfg = _require_config()
+        except ConfigError as exc:
+            # AR-004 (O-4): invalid required configuration must not
+            # start a degraded or role-less walkthrough; report the
+            # actionable failure instead (direct-call contract).
+            return {"ok": False, "started": False,
+                    "error": str(exc), "config_status": exc.status}
+    elif not isinstance(cfg, dict):
+        # AR-004 correction: an explicitly supplied operational
+        # configuration must be a resolved dict; junk is never consumed.
+        raise ValueError("cfg must be a resolved configuration dict")
     with _VQA_LOCK:
         if _VQA_RUNNING:
             return {"ok": True, "started": False, "already_running": True}
@@ -1727,6 +1937,15 @@ def visual_qa_stop_requested():
     with _VQA_LOCK:
         event = _VQA_STOP_EVENT
     return bool(event is not None and event.is_set())
+
+
+# AR-004: actionable diagnostic returned when a configuration-dependent
+# queue runner launch is blocked because the owning dashboard
+# configuration is not resolvable/valid. The persisted queue edit stands.
+_RUNNER_BLOCKED_WARNING = (
+    "queue runner not started: dashboard configuration is %s: %s - "
+    "the queue edit was persisted; fix the dashboard configuration to run "
+    "the queue")
 
 
 def spawn_queue_runner():
@@ -2382,7 +2601,7 @@ def extract_next_step_prompt(md):
     return body.strip()
 
 
-def architect_expand_scope(payload):
+def architect_expand_scope(payload, cfg=None):
     """Default scope-expansion seam (§17.1): route through
     architect_compiler.expand_architecture_scope with the planner chat
     seam; the source checkout is only ever touched by the guarded merge."""
@@ -2397,10 +2616,12 @@ def architect_expand_scope(payload):
     ideas = str(ideas or "").strip()
     if not target_path or not ideas:
         raise ValueError("target_path and ideas required")
-    try:
-        cfg = _load_config_file()
-    except Exception:
-        cfg = _default_config()
+    if cfg is None:
+        cfg = _require_config()  # AR-004 (O-3): configuration-required op
+    elif not isinstance(cfg, dict):
+        # AR-004 correction: an explicitly supplied operational
+        # configuration must be a resolved dict; junk is never consumed.
+        raise ValueError("cfg must be a resolved configuration dict")
 
     def _chat(prompt, **kwargs):
         return _planner_chat_completion(
@@ -2688,10 +2909,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             try:
                 payload = build_state(
-                    getattr(self.server, "config", None),
                     root=root,
                     state_file=getattr(self.server, "state_file", None),
                     gpu_runner=getattr(self.server, "gpu_runner", None),
+                    config_state=_current_config_state(self.server),
                 )
             except Exception as exc:
                 self._send_json(500, {"error": str(exc), "status": 500})
@@ -2725,10 +2946,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/runtime":
             self._send_json(200, config.load_runtime_overlay(root / config.RUNTIME_FILE))
         elif path == "/api/roles":
-            cfg = getattr(self.server, "config", None)
-            if not isinstance(cfg, dict):
-                cfg = _load_config_file()
-            self._send_json(200, roles_catalog(cfg))
+            state = _current_config_state(self.server)
+            if not state.ok:
+                # AR-004 (O-5): a failed resolution must not report a
+                # stale or empty catalog as if it were valid.
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
+            self._send_json(200, roles_catalog(state.cfg))
         elif path == "/api/report":
             report_path = Path(root) / REPORT_FILENAME
             if not report_path.is_file():
@@ -2898,14 +3124,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": result.get("error", "invalid order"),
                                       "status": 400})
                 return
+            body = {"ok": True, "projects": result["projects"],
+                    "order": result["order"]}
             if isinstance(payload, dict) and payload.get("run_now"):
-                try:
-                    spawn_queue_runner()
-                except Exception as exc:
-                    self._send_json(502, {"error": str(exc), "status": 502})
-                    return
-            self._send_json(200, {"ok": True, "projects": result["projects"],
-                                  "order": result["order"]})
+                # AR-004: launching the queue runner is configuration-
+                # dependent execution. The persisted reorder is preserved
+                # (independent queue editing stays intact); under a
+                # restricted configuration the launch is blocked with an
+                # actionable diagnostic instead.
+                state, _op_cfg = _server_operation_config(self.server)
+                if state.ok:
+                    try:
+                        spawn_queue_runner()
+                    except Exception as exc:
+                        self._send_json(502, {"error": str(exc), "status": 502})
+                        return
+                else:
+                    body["runner_started"] = False
+                    body["config_status"] = state.status
+                    body["runner_warning"] = _RUNNER_BLOCKED_WARNING % (
+                        state.status, state.error)
+            self._send_json(200, body)
             return
         if path == "/api/queue/remove":
             payload = self._read_json_body()
@@ -2962,9 +3201,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             extra = ({"model_override": model_override}
                      if model_override is not None else {})
+            state, op_cfg = _server_operation_config(self.server)
+            if not state.ok:
+                # AR-004 correction: unified exact-endpoint contract.
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
             try:
                 reply = _chat_send_with_role(payload["messages"], role,
-                                             target_path, **extra)
+                                             target_path, cfg=op_cfg,
+                                             **extra)
+            except ConfigError as exc:
+                self._send_json(502, {"error": str(exc),
+                                      "config_status": exc.status,
+                                      "status": 502})
+                return
             except Exception as exc:
                 self._send_json(502, {"error": str(exc), "status": 502})
                 return
@@ -3015,8 +3267,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "target_path required",
                                       "status": 400})
                 return
+            state, op_cfg = _server_operation_config(self.server)
+            if not state.ok:
+                # AR-004 correction: unified exact-endpoint contract.
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
             try:
-                result = architect_adopt(payload)
+                result = architect_adopt(payload, cfg=op_cfg)
+            except ConfigError as exc:
+                self._send_json(502, {"error": str(exc),
+                                      "config_status": exc.status,
+                                      "status": 502})
+                return
             except write_guard.WriteGuardError as exc:
                 self._send_json(423, {"ok": False,
                                       "write_guard_blocked": True,
@@ -3055,6 +3319,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "project_path required",
                                       "status": 400})
                 return
+            state, _op_cfg = _server_operation_config(self.server)
+            if not state.ok:
+                # AR-004: the blueprint handoff is configuration-dependent
+                # execution (merge, queue handoff and runner spawn); block
+                # it with the unified exact-endpoint diagnostic.
+                # Independent queue editing routes keep working.
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
             try:
                 result = handoff_compiled_blueprint(payload)
             except write_guard.WriteGuardError as exc:
@@ -3079,8 +3353,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict) or not payload.get("transcript") or not payload.get("target_path"):
                 self._send_json(400, {"error": "transcript and target_path required", "status": 400})
                 return
+            state, op_cfg = _server_operation_config(self.server)
+            if not state.ok:
+                # AR-004 correction: unified exact-endpoint contract.
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
             try:
-                result = architect_compile(payload)
+                result = architect_compile(payload, cfg=op_cfg)
+            except ConfigError as exc:
+                self._send_json(502, {"error": str(exc),
+                                      "config_status": exc.status,
+                                      "status": 502})
+                return
             except write_guard.WriteGuardError as exc:
                 self._send_json(423, {"ok": False,
                                       "write_guard_blocked": True,
@@ -3192,8 +3478,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "target_path and ideas required",
                                       "status": 400})
                 return
+            state, op_cfg = _server_operation_config(self.server)
+            if not state.ok:
+                # AR-004 correction: unified exact-endpoint contract.
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
             try:
-                result = architect_expand_scope(payload)
+                result = architect_expand_scope(payload, cfg=op_cfg)
+            except ConfigError as exc:
+                self._send_json(502, {"error": str(exc),
+                                      "config_status": exc.status,
+                                      "status": 502})
+                return
             except write_guard.WriteGuardError as exc:
                 self._send_json(423, {"ok": False,
                                       "write_guard_blocked": True,
@@ -3219,11 +3517,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json(502, {"error": "invalid queue result", "status": 502})
                 return
             if payload.get("run_now"):
-                try:
-                    spawn_queue_runner()
-                except Exception as exc:
-                    self._send_json(502, {"error": str(exc), "status": 502})
-                    return
+                # AR-004: launching the queue runner is configuration-
+                # dependent execution. The persisted enqueue is preserved
+                # (independent queue editing stays intact); under a
+                # restricted configuration the launch is blocked with an
+                # actionable diagnostic instead.
+                state, _op_cfg = _server_operation_config(self.server)
+                if state.ok:
+                    try:
+                        spawn_queue_runner()
+                    except Exception as exc:
+                        self._send_json(502, {"error": str(exc), "status": 502})
+                        return
+                else:
+                    result = dict(result)
+                    result["runner_started"] = False
+                    result["config_status"] = state.status
+                    result["runner_warning"] = _RUNNER_BLOCKED_WARNING % (
+                        state.status, state.error)
             self._send_json(200, result)
             return
         if path == "/api/architect/detect-self":
@@ -3336,7 +3647,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                       "status": 409})
             return
         if path == "/api/visual-qa/run":
-            self._send_json(200, visual_qa_start(self._read_json_body()))
+            state, op_cfg = _server_operation_config(self.server)
+            if not state.ok:
+                # AR-004 correction: unified exact-endpoint contract (the
+                # direct-call actionable dict remains the module-seam
+                # contract; the route never swallows it as a 200).
+                self._send_json(502, {"error": state.error,
+                                      "config_status": state.status,
+                                      "status": 502})
+                return
+            self._send_json(200, visual_qa_start(self._read_json_body(),
+                                                 cfg=op_cfg))
             return
         if path == "/api/visual-qa/stop":
             self._send_json(200, visual_qa_stop())
@@ -3694,7 +4015,18 @@ def create_server(*args, **kwargs):
     Accepts both ``create_server(host, port, cfg=...)`` and the legacy
     ``create_server(cfg, host, port, root)`` / ``create_server(cfg, host=..., port=...)``
     positional forms.
-    """
+
+    AR-004 correction: configuration ownership is server-scoped. A
+    file-based server pins its absolute effective source at startup - a
+    later CWD change never redirects it. Explicit CLI/API host/port keep
+    their precedence; an invalid file falls back to the documented
+    loopback recovery binding (warned on stderr with per-field
+    provenance, labeled restricted). Non-loopback binds are refused
+    unless explicitly authorized in config. An injected cfg dict meets
+    the same authority as a file: deep-merged onto the documented
+    defaults and validated through the single ``config.py`` pipeline,
+    then owned as an isolated snapshot. No process-wide configuration
+    state is written."""
     params = _parse_server_args(args, kwargs)
     host = params["host"]
     port = params["port"]
@@ -3704,15 +4036,62 @@ def create_server(*args, **kwargs):
     state_file = params["state_file"]
     gpu_runner = params["gpu_runner"]
     git_runner = params["git_runner"]
+    legacy_int_port = False
+    injected_error = None
     if cfg is not None and not isinstance(cfg, dict):
-        if isinstance(cfg, int) and port is None:
-            port = cfg
-        cfg = None
-    if cfg is None:
-        cfg = _load_config_file(config_path or "harness_config.json")
-    if not isinstance(cfg, dict):
-        cfg = _default_config()
-    dashboard_cfg = cfg.get("dashboard") if isinstance(cfg.get("dashboard"), dict) else {}
+        if isinstance(cfg, int) and not isinstance(cfg, bool) and port is None:
+            port = cfg  # legacy int-cfg port form (preserved)
+            legacy_int_port = True
+            cfg = None
+        else:
+            # AR-004 correction: a non-object injection is a failed
+            # injection - classified, never silently replaced by a
+            # file-based fallback.
+            injected_error = ("injected configuration must be an object "
+                              "(got %s)" % type(cfg).__name__)
+            cfg = None
+    config_state = None
+    config_source_path = None
+    if injected_error is not None:
+        config_state = ConfigState(CONFIG_INVALID, error=injected_error)
+    elif cfg is None:
+        # AR-004 (O-1/O-5, correction): resolve once at startup and pin
+        # the absolute source on the server for its whole lifetime.
+        # Explicit CLI/API host/port keep their precedence; an invalid
+        # file falls back to the documented loopback recovery binding
+        # and the server stays operational in an explicitly labeled
+        # restricted state.
+        config_source_path = str(
+            Path(config_path or DEFAULT_CONFIG_PATH).resolve())
+        config_state = _resolve_config_state(config_source_path)
+        cfg = config_state.cfg
+    else:
+        # AR-004 correction: injected configuration goes through the
+        # same single authority as a file - ``config._deep_merge``
+        # (which deep-copies, so the caller's object is never aliased)
+        # followed by ``config.validate_config``. Unexpected
+        # implementation failures are classified as errors, never
+        # concealed as ordinary invalid configuration.
+        try:
+            merged = config._deep_merge(config.DEFAULT_CONFIG, cfg)
+            errs = config.validate_config(merged)
+        except Exception as exc:
+            config_state = ConfigState(CONFIG_ERROR, error=(
+                "unexpected injected-configuration failure (%s: %s)"
+                % (type(exc).__name__, exc)))
+            merged = None
+        else:
+            if errs:
+                config_state = ConfigState(CONFIG_INVALID, error=(
+                    "invalid injected configuration: "
+                    + "; ".join(errs)))
+            else:
+                config_state = ConfigState.resolved(merged)
+        cfg = config_state.cfg
+    dashboard_cfg = (cfg.get("dashboard")
+                     if isinstance(cfg, dict)
+                     and isinstance(cfg.get("dashboard"), dict)
+                     else {})
     if host is None:
         host = dashboard_cfg.get("host") or DEFAULT_HOST
     if port is None:
@@ -3723,9 +4102,33 @@ def create_server(*args, **kwargs):
         raise ValueError(host_err)
     root_path = Path(root) if root else Path.cwd()
     resolved_state = _resolve_state_file(cfg, root_path, state_file)
+    if config_state is not None and not config_state.ok:
+        # AR-004 correction: the startup diagnostic distinguishes the
+        # actual binding (with per-field provenance), the unavailable
+        # configuration values, and the startup-bound state file.
+        host_origin = ("explicit override" if params["host"] is not None
+                       else "documented loopback default")
+        port_origin = ("explicit override"
+                       if (params["port"] is not None or legacy_int_port)
+                       else "documented default")
+        sys.stderr.write(
+            "warning: dashboard configuration is %s: %s\n"
+            "warning: configuration source: %s\n"
+            "warning: dashboard starting in restricted mode; "
+            "configuration-required operations are blocked until the "
+            "configuration is fixed\n"
+            "warning: actual binding: host %s (%s), port %s (%s)\n"
+            "warning: startup-bound state file: %s - the binding and the "
+            "state file are fixed at startup; repairing the "
+            "configuration does not rebind (restart required)\n"
+            % (config_state.status, config_state.error,
+               config_source_path or "injected configuration",
+               host, host_origin, port, port_origin, resolved_state))
     _register_atexit_cleanup(cfg)
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.config = cfg
+    server.config_state = config_state
+    server.config_source_path = config_source_path
     server.root_dir = root_path
     server.state_file = resolved_state
     server.gpu_runner = gpu_runner
@@ -3773,7 +4176,20 @@ def main(argv=None):
     parser.add_argument("--root", default=None)
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
-    serve(host=args.host, port=args.port, root=args.root, config_path=args.config)
+    try:
+        serve(host=args.host, port=args.port, root=args.root, config_path=args.config)
+    except OSError as exc:
+        # AR-004 (O-1): a failed bind is refused with an actionable
+        # diagnostic instead of a raw traceback.
+        sys.stderr.write(
+            "dashboard startup refused: %s\n"
+            "hint: the bind address may already be in use; stop the "
+            "occupying process or select a different dashboard.port / "
+            "--port\n" % (exc,))
+        return 1
+    except ValueError as exc:
+        sys.stderr.write("dashboard startup refused: %s\n" % (exc,))
+        return 1
     return 0
 
 

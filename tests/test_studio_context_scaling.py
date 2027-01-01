@@ -49,6 +49,29 @@ def base_url(tmp_path):
         thread.join(timeout=5)
 
 
+@pytest.fixture()
+def make_server(tmp_path):
+    """AR-004 (E): inject configuration through the owning server itself -
+    the route then propagates the server-owned config to the chat seam
+    exactly as in production, instead of mocking the resolution seams."""
+    made = []
+
+    def _make(cfg):
+        srv = dashboard.create_server("127.0.0.1", 0,
+                                      cfg=copy.deepcopy(cfg),
+                                      root=str(tmp_path))
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        made.append((srv, thread))
+        return "http://127.0.0.1:%d" % srv.server_address[1]
+
+    yield _make
+    for srv, thread in made:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+
+
 def _request(method, url, payload=None):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method,
@@ -60,12 +83,12 @@ def _request(method, url, payload=None):
         return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
-def _record_chat(monkeypatch, cfg=None):
-    """Patch the chat seams (T47 conventions) and return the recording dict."""
+def _record_chat(monkeypatch):
+    """Patch the completion seam (T47 conventions) and return the
+    recording dict. AR-004: configuration reaches the seam through the
+    owning server (base_url/make_server), never through a mocked
+    _require_config - the route propagates the server-owned config."""
     recorded = {}
-    base_cfg = copy.deepcopy(cfg if cfg is not None else config.DEFAULT_CONFIG)
-    monkeypatch.setattr(dashboard, "_load_config_file",
-                        lambda path=None: copy.deepcopy(base_cfg))
 
     def fake_completion(cfg_, messages, role=None):
         recorded["messages"] = messages
@@ -228,11 +251,12 @@ def test_chat_default_config_keeps_frozen_bound(monkeypatch, base_url,
     assert len(content) <= _frozen_limit(ac.STUDIO_CONTEXT_CLIP)
 
 
-def test_chat_large_context_window_expands_block(monkeypatch, base_url,
+def test_chat_large_context_window_expands_block(monkeypatch, make_server,
                                                  tmp_path):
-    recorded = _record_chat(monkeypatch, cfg=_cfg_with_window(131072))
+    url = make_server(_cfg_with_window(131072))
+    recorded = _record_chat(monkeypatch)
     proj = _seed_arch_project(tmp_path / "chat-big")
-    status, _body = _request("POST", base_url + "/api/architect/chat",
+    status, _body = _request("POST", url + "/api/architect/chat",
                              {"messages": [{"role": "user", "content": "hi"}],
                               "target_path": str(proj)})
     assert status == 200
@@ -246,10 +270,11 @@ def test_chat_large_context_window_expands_block(monkeypatch, base_url,
     assert len(content) > _frozen_limit(ac.STUDIO_CONTEXT_CLIP)
 
 
-def test_chat_midpoint_context_window(monkeypatch, base_url, tmp_path):
-    recorded = _record_chat(monkeypatch, cfg=_cfg_with_window(65536))
+def test_chat_midpoint_context_window(monkeypatch, make_server, tmp_path):
+    url = make_server(_cfg_with_window(65536))
+    recorded = _record_chat(monkeypatch)
     proj = _seed_arch_project(tmp_path / "chat-mid")
-    status, _body = _request("POST", base_url + "/api/architect/chat",
+    status, _body = _request("POST", url + "/api/architect/chat",
                              {"messages": [{"role": "user", "content": "hi"}],
                               "target_path": str(proj)})
     assert status == 200
@@ -261,11 +286,12 @@ def test_chat_midpoint_context_window(monkeypatch, base_url, tmp_path):
     assert len(content) <= limit
 
 
-def test_chat_invalid_context_window_falls_back(monkeypatch, base_url,
+def test_chat_invalid_context_window_falls_back(monkeypatch, make_server,
                                                 tmp_path):
-    recorded = _record_chat(monkeypatch, cfg=_cfg_with_window("huge"))
+    url = make_server(_cfg_with_window("huge"))
+    recorded = _record_chat(monkeypatch)
     proj = _seed_arch_project(tmp_path / "chat-invalid")
-    status, _body = _request("POST", base_url + "/api/architect/chat",
+    status, _body = _request("POST", url + "/api/architect/chat",
                              {"messages": [{"role": "user", "content": "hi"}],
                               "target_path": str(proj)})
     assert status == 200
@@ -276,7 +302,7 @@ def test_chat_invalid_context_window_falls_back(monkeypatch, base_url,
 
 def test_studio_context_block_one_arg_call_unchanged(monkeypatch, tmp_path):
     proj = _seed_arch_project(tmp_path / "one-arg")
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     block = dashboard._studio_context_block(str(proj))
     assert block == ac.studio_context_block(str(proj))

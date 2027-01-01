@@ -312,13 +312,18 @@ def test_state_500_body_masks_machine_paths(probe, monkeypatch):
 
 
 def test_route_exception_returns_json_500(probe, monkeypatch):
-    def raiser(payload=None):
+    seen_cfg = []
+
+    def raiser(payload=None, cfg=None):
+        # AR-004: the route propagates the server-owned configuration.
+        seen_cfg.append(cfg)
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(dashboard, "visual_qa_start", raiser)
     status, raw = _post(probe, "/api/visual-qa/run", {})
     assert status == 500
     assert "kaboom" in json.loads(raw.decode("utf-8")).get("error", "")
+    assert isinstance(seen_cfg[0], dict) and seen_cfg[0]
 
 
 def test_handler_suppresses_python_version(probe):

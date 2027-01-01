@@ -72,7 +72,7 @@ def _request(method, url, payload=None):
 
 def _scripted_reply(monkeypatch, reply_text):
     """Patch both chat seams (T30/T47 precedent) with a fixed reply."""
-    monkeypatch.setattr(dashboard, "_load_config_file",
+    monkeypatch.setattr(dashboard, "_require_config",
                         lambda path=None: copy.deepcopy(config.DEFAULT_CONFIG))
     monkeypatch.setattr(
         dashboard, "_planner_chat_completion",
